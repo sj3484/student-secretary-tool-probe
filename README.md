@@ -34,3 +34,48 @@ passed the probe in `llmagent` (Python 3.11.16). It requested
 `find_tasks({"period": "this_week"})`. The tool returned Linear Algebra Problem
 Set, due 2026-12-06. The final answer included that task and date and excluded
 the following week's reading.
+
+## Gmail and deadline interaction experiments
+
+Install the additional dependencies in a separate checkout directory.
+
+```sh
+conda run -n llmagent python -m pip install --target .experiment-deps -r experiment-requirements.txt
+conda run -n llmagent env PYTHONPATH=.experiment-deps python -m unittest -v
+```
+
+### Gmail
+
+A self-addressed synthetic email, **Student Secretary Test - Homework 3**, was
+sent and read back through the existing Gmail connector. The message ID,
+subject, and body matched. A dedicated Google Cloud test project has Gmail API
+enabled and a Desktop OAuth client. The standalone Python flow reached Google's
+unverified test-app screen and was canceled before any mailbox access was granted. The Python Gmail
+API calls have a fixture test and still need a live authorized run.
+
+To run the direct test, keep a Desktop OAuth client JSON outside this repo.
+If using another inbox, send the sample in `sample_message.py` to that inbox from
+itself. The script requests only `gmail.readonly`, searches for the synthetic
+message, and keeps the resulting access token in memory for that run.
+
+```sh
+conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
+  python gmail_probe.py /path/to/desktop-oauth-client.json
+```
+
+### Deadline clarification
+
+```sh
+conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
+  python -m streamlit run date_interaction.py --server.address 127.0.0.1
+```
+
+Both modes receive the same synthetic “Homework 3 is due next week” email and a
+second email with a clear date. **Ask during import** pauses the batch to ask for
+a date. **Review before planning** saves the clear task, keeps Homework 3 pending,
+and asks for its date when the user requests a plan. Both accept a date only
+after confirmation. The tests check both flows with Streamlit AppTest.
+
+For batch import, the review queue keeps clear tasks visible while the student
+checks the ambiguous one. This is a prototype recommendation based on the two
+flows and has not been evaluated with students.
