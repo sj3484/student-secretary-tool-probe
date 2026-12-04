@@ -1,4 +1,43 @@
-# Student Secretary Tool Probe
+# Student Secretary
+
+The app imports synthetic course emails, saves tasks and their source text to
+SQLite, and uses Gemini 3.5 Flash-Lite through Pydantic AI to select a task
+lookup in chat. The app displays the records and the tool activity.
+
+## Run the app
+
+From this directory, install the dependencies into the local checkout using
+the `llmagent` Conda environment.
+
+```sh
+conda run -n llmagent python -m pip install --target .deps -r requirements.txt
+conda run -n llmagent python -m pip install --target .experiment-deps -r experiment-requirements.txt
+conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps \
+  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false PYDANTIC_AI_NO_BANNER=1 \
+  python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 \
+  --browser.gatherUsageStats false
+```
+
+Open [localhost:8730](http://127.0.0.1:8730), choose **Import sample emails**,
+and ask **What is due this week?** in chat. The demo uses December 4, 2026 as
+its reference date. Chat requires an existing `GEMINI_API_KEY` from a Gemini
+Developer API free-tier project. Use synthetic data when testing chat.
+
+- `app.py` displays the chat, task sources, and activity.
+- `secretary_agent.py` registers the read-only `find_tasks` tool.
+- `tasks.py` parses and saves the sample inbox and queries tasks by date.
+
+Tasks persist in `.local/tasks.sqlite3`. Re-importing the sample inbox skips
+previously imported items. The framework currently supports the sample inbox
+and task lookup. Gmail OAuth and the scheduling interaction are documented in
+the experiments below.
+
+```sh
+conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \
+  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python -m unittest -v
+```
+
+## Original tool-calling probe
 
 This experiment checks whether Pydantic AI can take a student's chat question,
 execute a task lookup, and use the returned data in its answer. The fixture has
@@ -24,8 +63,8 @@ The probe passes when the model calls `find_tasks` once for the current week,
 the tool returns the matching task, and the answer includes its title and date
 while excluding next week's task. The live probe allows up to two model requests.
 
-The lookup uses synthetic in-memory data. This is the first experiment for the
-student secretary. Gmail, task storage, and the app interface are later steps.
+The original probe uses synthetic in-memory data so it can run independently
+of the app.
 
 ## Observed live run
 
@@ -41,7 +80,8 @@ Install the additional dependencies in a separate checkout directory.
 
 ```sh
 conda run -n llmagent python -m pip install --target .experiment-deps -r experiment-requirements.txt
-conda run -n llmagent env PYTHONPATH=.experiment-deps python -m unittest -v
+conda run -n llmagent env PYTHONPATH=.experiment-deps \
+  python -m unittest -v test_date_interaction test_gmail_probe
 ```
 
 ### Gmail
