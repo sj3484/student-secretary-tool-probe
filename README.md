@@ -67,14 +67,16 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
 
 ```sh
 conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
-  python -m streamlit run date_interaction.py --server.address 127.0.0.1
+  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python -m streamlit run \
+  date_interaction.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
 Both modes receive the same synthetic “Homework 3 is due next week” email and a
 second email with a clear date. **Ask during import** pauses the batch to ask for
 a date. **Review before planning** saves the clear task, keeps Homework 3 pending,
 and asks for its date when the user requests a plan. Both accept a date only
-after confirmation. The tests check both flows with Streamlit AppTest.
+after confirmation. Both flows were exercised in a browser and checked with
+Streamlit AppTest.
 
 For batch import, the review queue keeps clear tasks visible while the student
 checks the ambiguous one. This is a prototype recommendation based on the two
