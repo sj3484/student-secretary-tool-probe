@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
-from secretary.agent.planner import replan_stale
+from secretary.agent.planner import parse_availability, replan_stale
 from secretary.agent.secretary_agent import answer_question
 from secretary.pipeline import import_sample_inbox
 from secretary.storage.task_store import latest_plan, list_tasks, resolve_plan, update_task_due
@@ -71,6 +71,46 @@ class PlanningTest(unittest.TestCase):
             ])),
         )
         self.assertIn("400 分钟不在 30 到 360 分钟之间", reply.text)
+
+    def test_spoken_time_budgets_are_parsed(self):
+        cases = {
+            "all day": (360, None, "10:00"),
+            "the whole day": (360, None, "10:00"),
+            "all day Sunday": (360, "sunday", "10:00"),
+            "2 hours": (120, None, None),
+            "1.5 hrs on Saturday from 15:00": (90, "saturday", "15:00"),
+            "90 minutes": (90, None, None),
+            "the whole afternoon": (240, None, "13:00"),
+            "周日一整天": (360, "sunday", "10:00"),
+            "周六下午两个小时": (120, "saturday", "13:00"),
+            "一个半小时": (90, None, None),
+            "半小时": (30, None, None),
+        }
+        for text, (minutes, day, start) in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(
+                    parse_availability(text), {"available_minutes": minutes, "day": day, "start_time": start}
+                )
+        for text in ("not sure", "whenever", "What is due this week?"):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_availability(text))
+
+    def test_all_day_reply_makes_a_draft_without_the_model(self):
+        def no_model(_messages, _info):
+            raise AssertionError("the availability reply should not reach the model")
+
+        self.change_due("Homework 3", date(2026, 12, 8))
+        trace = []
+        reply = answer_question(
+            "all day", self.database, pending_plan=True, model=FunctionModel(no_model), trace=trace
+        )
+        self.assertEqual(reply.planning["status"], "draft")
+        self.assertEqual((reply.planning["day"], reply.planning["start"]), ("2026-12-05", "10:00"))
+        self.assertEqual(trace, [("availability_reply", "parsed")])
+        self.assertEqual(latest_plan(self.database)["status"], "draft")
+
+    def test_availability_question_gives_examples(self):
+        self.assertIn("all day Sunday", self.plan_reply().text)
 
     def test_draft_has_ordered_blocks_and_reports_capacity_conflict(self):
         self.change_due("Homework 3", date(2026, 12, 8))

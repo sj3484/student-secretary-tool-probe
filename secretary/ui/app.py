@@ -249,7 +249,8 @@ def run_chat(question: str) -> tuple[str, str]:
     if reply.planning is not None:
         status = reply.planning["status"]
         st.session_state["pending_plan"] = status in ("needs_availability", "invalid_availability")
-        step = f"propose_plan · {status.replace('_', ' ')}"
+        tool = "Availability reply" if any(name == "availability_reply" for name, _ in trace) else "propose_plan"
+        step = f"{tool} · {status.replace('_', ' ')}"
         if reply.planning.get("reason") and status == "invalid_availability":
             step += f" · {reply.planning['reason']}"
         steps.append(step)

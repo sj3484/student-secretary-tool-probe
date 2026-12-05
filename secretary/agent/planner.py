@@ -13,6 +13,49 @@ from secretary.config import DEMO_DATE
 from secretary.storage.task_store import latest_plan, list_tasks, save_plan_draft
 
 
+# Spoken time budgets, longest first: (pattern, minutes, start time). 360 minutes is the session maximum.
+TIME_OF_DAY = [
+    (r"\b(?:all|whole|full|entire)[ -]day\b|整天|全天", 360, "10:00"),
+    (r"\b(?:all|whole|the)\s+afternoon\b|下午", 240, "13:00"),
+    (r"\b(?:all|whole|the)\s+morning\b|上午|早上", 180, "09:00"),
+    (r"\b(?:all|whole|the)\s+evening\b|晚上", 180, "18:00"),
+]
+CHINESE_NUMBER = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+HOURS = r"(\d+(?:\.\d+)?|[一两二三四五六])\s*个?\s*(半)?\s*(?:hours?|hrs?|h\b|小时|钟头)"
+MINUTES = r"(\d+)\s*(?:minutes?|mins?|分钟)"
+
+
+def parse_availability(text: str) -> dict | None:
+    """Read a time budget such as "2 hours", "90 minutes", "all day", or "周日一下午" from the student's own words.
+
+    Returns propose_plan arguments, or None when the text gives no amount of time.
+    """
+    lowered = text.lower()
+    part_of_day = next(
+        ((minutes, start) for pattern, minutes, start in TIME_OF_DAY if re.search(pattern, lowered)), None
+    )
+    start = part_of_day[1] if part_of_day else None
+    if match := re.search(HOURS, lowered):
+        amount = CHINESE_NUMBER.get(match[1]) or float(match[1])
+        minutes = round((amount + (0.5 if match[2] else 0)) * 60)
+    elif match := re.search(MINUTES, lowered):
+        minutes = int(match[1])
+    elif "半小时" in lowered or re.search(r"\bhalf an hour\b", lowered):
+        minutes = 30
+    elif part_of_day:
+        minutes = part_of_day[0]
+    else:
+        return None
+    if clock := re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", lowered):
+        start = f"{int(clock[1]):02d}:{clock[2]}"
+    day = None
+    if re.search(r"\bsun(?:day)?\b|周日|周天|星期日|星期天|礼拜天", lowered):
+        day = "sunday"
+    elif re.search(r"\bsat(?:urday)?\b|周六|星期六|礼拜六", lowered):
+        day = "saturday"
+    return {"available_minutes": minutes, "day": day, "start_time": start}
+
+
 def invalid(reason: str, reason_zh: str) -> dict:
     """The time budget failed one check; say which one, in both languages."""
     return {"status": "invalid_availability", "reason": reason, "reason_zh": reason_zh}
@@ -151,7 +194,11 @@ def describe_plan(result: dict, question: str) -> str:
             "Give a start time and a 30–360 minute session that ends on the same day."
         )
     prompts = {
-        "needs_availability": ("周末你有多少时间可以学习？", "How much time is available this weekend?"),
+        "needs_availability": (
+            "周末你有多少时间可以学习？例如「周六 14:00 开始 2 小时」或「周日一整天」（一次最多 6 小时）。",
+            "How much time is available this weekend? For example, “2 hours on Saturday from 14:00” "
+            "or “all day Sunday” (one session, up to 6 hours).",
+        ),
         "invalid_availability": (
             "请提供同一天内的开始时间和 30 到 360 分钟的时长。",
             "Give a start time and a 30–360 minute session that ends on the same day.",
