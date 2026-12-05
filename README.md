@@ -1,8 +1,9 @@
 # Student Secretary
 
-The app imports synthetic course emails, saves tasks and their source text to
-SQLite, and uses Gemini 3.5 Flash-Lite through Pydantic AI to select a task
-lookup, task creation, or a weekend plan in chat. The app displays records and tool activity.
+The app imports an official public course schedule or synthetic course emails,
+saves tasks and provenance to SQLite, and uses Gemini through Pydantic AI to
+select a lookup, task creation, or study plan. The app displays task progress,
+plan state, and tool activity.
 
 ## Run the app
 
@@ -18,33 +19,41 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps 
   --browser.gatherUsageStats false
 ```
 
-Open [localhost:8730](http://127.0.0.1:8730), choose **Import sample emails**,
-and ask **What is due this week?** in chat. The demo uses December 4, 2026 as
+Open [localhost:8730](http://127.0.0.1:8730), choose **Import course schedule**,
+and ask **List all my saved assignments and their due dates.** Use **Import
+sample emails** for the date-clarification demonstration. The demo uses December 4, 2026 as
 its reference date. Chat requires an existing `GEMINI_API_KEY` from a Gemini
 Developer API free-tier project. Use synthetic data when testing chat.
 If Gemini 3.5 Flash-Lite reports temporary unavailability, the app can try
 Gemini 3.1 Flash-Lite using the same free-tier project.
 
-- **UI** `app.py` displays chat, task sources, and activity.
+- **UI** `app.py` displays chat, source links, deadline views, task completion, plan status, and activity.
 - **Process** `secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
-- **Data** `tasks.py` stores tasks, draft plans, and confirmation status in SQLite.
+- **Data** `course_source.py` fetches and parses the public course schedule, and `tasks.py` stores tasks and plans in SQLite.
 
 To create a manual task, try **Add a databases assignment due 2026-12-11**.
 If the request says only “next week”, the app asks for an exact date and
 remembers the task title in that browser session. Replying with the date saves
 a task labeled **Manual entry**.
 
-Tasks persist in `.local/tasks.sqlite3`. Re-importing the sample inbox skips
-previously imported items. A manual task with the same title and date is
-saved once. Gmail OAuth and the earlier deadline prototype are documented in
+Tasks persist in `.local/tasks.sqlite3`. Set `STUDENT_SECRETARY_DB` to use a
+different SQLite file. Imports are repeatable. When the public course page is
+unavailable or its layout changes, the app uses the checked-in snapshot and
+labels the source. The live importer can update published dates and preserves
+a user's edited date. A manual task with the same title and date is saved once. Gmail OAuth and the earlier deadline prototype are documented in
 the experiments below.
 
 ```sh
 conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \
-  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python -m unittest -v
+  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python evaluate.py --tests
 ```
 
-## Weekend planning
+The evaluator measures extraction on 32 labeled synthetic messages and runs the
+offline test suite. Exact counts are in `evaluation/results.json`. The three
+observed runtime transcripts are in `evaluation/transcripts.json`.
+See [DEMO.md](DEMO.md) for the 20-minute presentation and live cases.
+
+## Study planning
 
 Import the sample inbox and ask **I have two hours this weekend. Make a study
 plan.** The first attempt will ask for Homework 3's deadline. Open that task,
@@ -53,10 +62,12 @@ blocks and any tasks that could not fit. Choose **Confirm plan** to make it
 official, or **Cancel draft** to end the proposal. An edit to the underlying
 tasks invalidates the draft at confirmation and names the changed tasks.
 
-This version plans one Saturday or Sunday session in Eastern time, defaulting
-to Saturday at 14:00 if the user supplies no day or start time. The student
+Each proposed schedule covers one session in Eastern time. It defaults to
+Saturday at 14:00 and also accepts an explicit date and start time. The student
 supplies the time budget. The scheduler uses one hour per task, schedules
 earlier deadlines first, and reports tasks that are overdue or do not fit.
+Confirming a new plan for a date replaces that date's earlier confirmed session.
+The task panel supports day, week, and month filters plus completion tracking.
 
 ### System flow
 

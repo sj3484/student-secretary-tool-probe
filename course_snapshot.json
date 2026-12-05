@@ -1,0 +1,47 @@
+{
+  "source": "https://designing-agents.github.io/index.html",
+  "offering_year": 2026,
+  "captured": "2026-12-04",
+  "tasks": [
+    {
+      "source_id": "coms4995-2026:hw-1",
+      "source_subject": "COMS 4995-15 · Public course schedule",
+      "source_url": "https://designing-agents.github.io/index.html#schedule",
+      "title": "HW 1",
+      "due": "2026-10-05",
+      "excerpt": "Oct 5 · HW 1 Due"
+    },
+    {
+      "source_id": "coms4995-2026:hw-2",
+      "source_subject": "COMS 4995-15 · Public course schedule",
+      "source_url": "https://designing-agents.github.io/index.html#schedule",
+      "title": "HW 2",
+      "due": "2026-10-19",
+      "excerpt": "Oct 19 · HW 2 Due"
+    },
+    {
+      "source_id": "coms4995-2026:hw-3",
+      "source_subject": "COMS 4995-15 · Public course schedule",
+      "source_url": "https://designing-agents.github.io/index.html#schedule",
+      "title": "HW 3",
+      "due": "2026-11-02",
+      "excerpt": "Nov 2 · HW 3 Due"
+    },
+    {
+      "source_id": "coms4995-2026:project-proposal",
+      "source_subject": "COMS 4995-15 · Public course schedule",
+      "source_url": "https://designing-agents.github.io/index.html#schedule",
+      "title": "Project Proposal",
+      "due": "2026-11-16",
+      "excerpt": "Nov 16 · Project Proposal Due"
+    },
+    {
+      "source_id": "coms4995-2026:final-project",
+      "source_subject": "COMS 4995-15 · Public course schedule",
+      "source_url": "https://designing-agents.github.io/index.html#schedule",
+      "title": "Final Project",
+      "due": "2026-12-14",
+      "excerpt": "Dec 14 · Final Project Due"
+    }
+  ]
+}

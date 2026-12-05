@@ -6,19 +6,23 @@ from pathlib import Path
 import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
+from course_source import read_course_schedule
 from secretary_agent import answer_question
 from tasks import (
     DEMO_DATE,
+    confirmed_plans,
+    import_records,
     import_sample_inbox,
     latest_plan,
     list_tasks,
     resolve_plan,
+    set_task_completion,
     update_task_due,
 )
 
 st.set_page_config(page_title="Student Secretary", layout="wide")
 st.title("Student Secretary")
-st.caption(f"Sample inbox · Demo date {DEMO_DATE:%B %d, %Y}")
+st.caption(f"Course tasks · Demo date {DEMO_DATE:%B %d, %Y}")
 
 database = Path(
     os.environ.get("STUDENT_SECRETARY_DB", Path(__file__).parent / ".local" / "tasks.sqlite3")
@@ -29,7 +33,17 @@ chat, inbox = st.columns([3, 2], gap="large")
 
 with inbox:
     st.subheader("Tasks")
-    if st.button("Import sample emails", type="primary"):
+    imports = st.columns(2)
+    if imports[0].button("Import course schedule", type="primary"):
+        try:
+            with st.spinner("Reading the public course schedule…"):
+                records, mode = read_course_schedule()
+                count = import_records(database, records, refresh_dates=mode == "live")
+            source = "live course schedule" if mode == "live" else "bundled course snapshot"
+            activity.insert(0, f"Course import · {source} · {count} row(s) added or updated")
+        except (OSError, ValueError):
+            activity.insert(0, "Course import failed · saved tasks are still available")
+    if imports[1].button("Import sample emails"):
         count = import_sample_inbox(database)
         activity.insert(0, f"Imported {count} new task(s) from the sample inbox.")
 
@@ -102,14 +116,30 @@ with chat:
             messages.append(("assistant", text))
 
 with task_panel:
-    tasks = list_tasks(database)
+    periods = {"All": "all", "Today": "today", "This week": "this_week", "This month": "this_month"}
+    period = st.selectbox("Task view", list(periods))
+    tasks = list_tasks(database, periods[period])
+    completed = sum(task["completed"] for task in tasks)
+    if tasks:
+        st.caption(f"{completed} of {len(tasks)} complete in this view")
     if not tasks:
         st.info("Import sample emails or add a task in chat.")
     for task in tasks:
         date_label = task["due"] or "Date needs confirmation"
+        if task["completed"]:
+            date_label += " · Complete"
+        elif task["due"] and task["due"] < DEMO_DATE.isoformat():
+            date_label += " · Overdue"
         with st.expander(f"{task['title']} · {date_label}"):
             st.write(task["source_subject"])
             st.text(task["excerpt"])
+            if task["source_url"]:
+                st.link_button("Open course schedule", task["source_url"])
+            action = "Reopen task" if task["completed"] else "Mark complete"
+            if st.button(action, key=f"completion-{task['source_id']}"):
+                set_task_completion(database, task["source_id"], not task["completed"])
+                activity.insert(0, f"{action} · {task['title']}")
+                st.rerun()
             due = st.date_input(
                 "Deadline", value=task["due"], key=f"due-{task['source_id']}"
             )
@@ -134,6 +164,8 @@ with inbox:
         status = plan["status"]
         if status == "draft":
             st.info("Draft · earliest deadlines first · one hour per task")
+            if any(saved["day"] == plan["day"] for saved in confirmed_plans(database)):
+                st.caption("Confirming replaces the saved plan for this date.")
             confirm, cancel = st.columns(2)
             if confirm.button("Confirm plan", type="primary", key=f"confirm-{plan['id']}"):
                 status = resolve_plan(database, plan["id"], approve=True)
@@ -150,6 +182,14 @@ with inbox:
             st.success("Plan confirmed")
         elif status == "canceled":
             st.caption("Draft canceled")
+
+    saved = confirmed_plans(database)
+    if saved:
+        with st.expander("Confirmed sessions"):
+            for session in reversed(saved):
+                st.write(f"**{session['day']}**")
+                for block in session["blocks"]:
+                    st.write(f"{block['start']}–{block['end']} · {block['title']}")
 
 with inbox:
     st.subheader("Activity")

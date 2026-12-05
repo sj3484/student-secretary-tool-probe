@@ -1,0 +1,49 @@
+"""Evaluate extraction with labeled fixtures and run the integration tests."""
+
+import argparse
+import json
+import unittest
+from pathlib import Path
+
+from tasks import parse_email_task
+
+BENCHMARK = Path(__file__).with_name("evaluation") / "benchmark.json"
+
+
+def grade() -> dict:
+    labels = json.loads(BENCHMARK.read_text())
+    expected_count = predicted_count = correct = date_total = date_correct = 0
+    misses = []
+    for index, (subject, text, title, due) in enumerate(labels):
+        result = parse_email_task(str(index), subject, text)
+        expected_count += title is not None
+        predicted_count += result is not None
+        matched = bool(result and title and result["title"].casefold() == title.casefold())
+        correct += matched
+        if due is not None:
+            date_total += 1
+            date_correct += bool(matched and result["due"] == due)
+        if (title and not matched) or (not title and result) or (matched and result["due"] != due):
+            misses.append({"case": index + 1, "label": subject})
+    return {
+        "cases": len(labels),
+        "matched_tasks": correct,
+        "predicted_tasks": predicted_count,
+        "labeled_tasks": expected_count,
+        "precision": round(correct / predicted_count, 4),
+        "recall": round(correct / expected_count, 4),
+        "explicit_dates_correct": date_correct,
+        "explicit_dates_total": date_total,
+        "explicit_date_accuracy": round(date_correct / date_total, 4),
+        "misses": misses,
+    }
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--tests", action="store_true", help="Run the offline test suite too.")
+    args = cli.parse_args()
+    print(json.dumps(grade(), indent=2))
+    if args.tests:
+        result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+        raise SystemExit(not result.wasSuccessful())

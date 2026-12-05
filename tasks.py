@@ -4,14 +4,15 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from sample_message import BODY, SUBJECT
 
 DEMO_DATE = date(2026, 12, 4)
-Period = Literal["this_week", "next_week", "all"]
+Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 SAMPLE_INBOX = (
     (
         "sample-algebra",
@@ -34,7 +35,10 @@ def open_tasks(path: Path) -> sqlite3.Connection:
           source_subject TEXT NOT NULL,
           excerpt TEXT NOT NULL,
           title TEXT NOT NULL,
-          due TEXT
+          due TEXT,
+          source_url TEXT,
+          source_due TEXT,
+          completed INTEGER NOT NULL DEFAULT 0
         )
         """
     )
@@ -48,29 +52,77 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+    if not {"source_url", "source_due", "completed"}.issubset(columns):
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+            if "source_url" not in columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN source_url TEXT")
+            if "source_due" not in columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN source_due TEXT")
+            if "completed" not in columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
     return connection
+
+
+def parse_email_task(source_id: str, subject: str, body: str) -> dict | None:
+    """Convert one sample-course announcement to a pending or dated task."""
+    text = " ".join(body.split())
+    match = re.search(
+        r"(?:^|(?<=[.!?]) )(?P<title>[^.?!]{1,160}?) (?:is due|was moved to) "
+        r"(?P<deadline>[^.?!]{1,80})(?=[.!?](?: |$)|$)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    value = match["deadline"].strip()
+    if not re.match(r"\d|(?:this|next) (?:week|month)\b|(?:soon|tomorrow|TBD)\b", value, re.I):
+        return None
+    try:
+        try:
+            deadline = date.fromisoformat(value)
+        except ValueError:
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo is None:
+                raise ValueError("An exact timestamp requires an offset.")
+            deadline = timestamp.astimezone(ZoneInfo("America/New_York")).date()
+    except ValueError:
+        deadline = None
+    return {
+        "source_id": source_id,
+        "source_subject": subject,
+        "source_url": None,
+        "title": match["title"].strip(),
+        "due": deadline.isoformat() if deadline else None,
+        "excerpt": f"{match['title'].strip()} {match[0].split(match['title'], 1)[-1].strip()}.",
+    }
 
 
 def import_sample_inbox(path: Path) -> int:
     """Parse the sample messages and add only sources that are new."""
-    records = []
-    for source_id, subject, body in SAMPLE_INBOX:
-        match = re.match(r"(?P<title>.+?) is due (?P<deadline>[^.]+)\.", body)
-        if match is None:
-            continue
-        try:
-            due = date.fromisoformat(match["deadline"]).isoformat()
-        except ValueError:
-            due = None
-        records.append((source_id, subject, match[0], match["title"], due))
+    records = [parse_email_task(*message) for message in SAMPLE_INBOX]
+    return import_records(path, [record for record in records if record is not None])
 
+
+def import_records(path: Path, records: list[dict], *, refresh_dates: bool = False) -> int:
+    on_conflict = "DO NOTHING"
+    if refresh_dates:
+        on_conflict = """
+            DO UPDATE SET
+              due = CASE WHEN tasks.due IS tasks.source_due THEN excluded.due ELSE tasks.due END,
+              source_due = excluded.source_due,
+              excerpt = excluded.excerpt
+            WHERE tasks.source_due IS NOT excluded.source_due OR tasks.excerpt != excluded.excerpt
+        """
     with closing(open_tasks(path)) as connection, connection:
         connection.executemany(
             """
-            INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(source_id) DO NOTHING
-            """,
+            INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due)
+            VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due)
+            ON CONFLICT(source_id)
+            """ + on_conflict,
             records,
         )
         return connection.total_changes
@@ -102,20 +154,47 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     }
 
 
-def list_tasks(path: Path, period: Period = "all", today: date = DEMO_DATE) -> list[dict]:
-    """Return all tasks, or a week of dated tasks plus the pending review tasks."""
-    query = "SELECT source_id, source_subject, excerpt, title, due FROM tasks"
+def list_tasks(
+    path: Path, period: Period = "all", today: date = DEMO_DATE, *, include_completed: bool = True
+) -> list[dict]:
+    query = "SELECT source_id, source_subject, source_url, excerpt, title, due, completed FROM tasks"
+    filters = []
     dates = ()
+    if not include_completed:
+        filters.append("completed = 0")
     if period != "all":
         start = today - timedelta(days=today.weekday())
-        if period == "next_week":
-            start += timedelta(days=7)
-        dates = (start.isoformat(), (start + timedelta(days=7)).isoformat())
-        query += " WHERE (due >= ? AND due < ?) OR due IS NULL"
-    query += " ORDER BY due IS NULL, due, title"
+        end = start + timedelta(days=7)
+        if period == "today":
+            start, end = today, today + timedelta(days=1)
+        elif period == "next_week":
+            start, end = end, end + timedelta(days=7)
+        elif period == "this_month":
+            start = today.replace(day=1)
+            end = (start + timedelta(days=32)).replace(day=1)
+        dates = (start.isoformat(), end.isoformat())
+        filters.append("((due >= ? AND due < ?) OR due IS NULL)")
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
+    query += " ORDER BY completed, due IS NULL, due, title"
 
     with closing(open_tasks(path)) as connection:
         return [dict(row) for row in connection.execute(query, dates)]
+
+
+def set_task_completion(path: Path, source_id: str, completed: bool) -> None:
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute(
+            "UPDATE tasks SET completed = ? WHERE source_id = ?", (completed, source_id)
+        )
+
+
+def confirmed_plans(path: Path) -> list[dict]:
+    with closing(open_tasks(path)) as connection:
+        rows = connection.execute(
+            "SELECT proposal FROM plans WHERE status = 'confirmed' ORDER BY id DESC LIMIT 14"
+        )
+        return [json.loads(row["proposal"]) for row in rows]
 
 
 def update_task_due(path: Path, task: dict, due: date) -> bool:
@@ -174,9 +253,15 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
         proposal = json.loads(plan["proposal"])
         if approve:
             before = {tuple(row) for row in json.loads(plan["task_snapshot"])}
-            rows = connection.execute("SELECT source_id, title, due FROM tasks")
+            rows = connection.execute("SELECT source_id, title, due FROM tasks WHERE completed = 0")
             current = {tuple(row) for row in rows}
             status = "confirmed" if before == current else "stale"
+            if status == "confirmed":
+                connection.execute(
+                    "UPDATE plans SET status = 'superseded' WHERE status = 'confirmed' "
+                    "AND json_extract(proposal, '$.day') = ?",
+                    (proposal["day"],),
+                )
             if status == "stale":
                 proposal["changed_tasks"] = sorted({title for _, title, _ in before ^ current})
         connection.execute(

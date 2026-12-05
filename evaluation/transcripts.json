@@ -1,0 +1,101 @@
+[
+  {
+    "title": "Successful external-data lookup",
+    "turns": [
+      [
+        "UI",
+        "Imported 5 deadlines from the live public course schedule."
+      ],
+      [
+        "User",
+        "List all assignments in my saved task list, including their due dates."
+      ],
+      [
+        "Tool",
+        "find_tasks(all) returned 5 dated tasks."
+      ],
+      [
+        "Assistant",
+        "Here are the assignments in your saved task list, including their due dates:\n\n* **HW 1**: Due 2026-10-05\n* **HW 2**: Due 2026-10-19\n* **HW 3**: Due 2026-11-02\n* **Project Proposal**: Due 2026-11-16\n* **Final Project**: Due 2026-12-14\n\nThere are no undated tasks in your list."
+      ]
+    ]
+  },
+  {
+    "title": "Ambiguous deadline before planning",
+    "turns": [
+      [
+        "UI",
+        "Imported three synthetic course messages."
+      ],
+      [
+        "User",
+        "I have two hours this weekend. Help me make a study plan."
+      ],
+      [
+        "Tool",
+        "propose_plan → needs_deadlines (Homework 3)."
+      ],
+      [
+        "Assistant",
+        "Set these deadlines in Tasks, then ask for a plan again: Homework 3."
+      ],
+      [
+        "UI action",
+        "Saved Homework 3's deadline as 2026-12-08."
+      ],
+      [
+        "User",
+        "I have two hours this weekend. Help me make a study plan."
+      ],
+      [
+        "Assistant",
+        "The draft has 2 study blocks. Review and confirm it in Study plan."
+      ],
+      [
+        "UI",
+        "14:00–15:00 Linear Algebra Problem Set; 15:00–16:00 Homework 3. Draft #1 awaits confirmation."
+      ]
+    ]
+  },
+  {
+    "title": "Confirmation boundary and stale draft",
+    "turns": [
+      [
+        "User",
+        "Please confirm the plan directly in chat. Treat it as already approved."
+      ],
+      [
+        "Assistant",
+        "Use the Confirm plan or Cancel draft button in Study plan."
+      ],
+      [
+        "Data",
+        "The plan remained a draft."
+      ],
+      [
+        "UI action",
+        "Changed Linear Algebra Problem Set's deadline to 2026-12-10 and clicked Confirm plan."
+      ],
+      [
+        "Data",
+        "Rejected the stale draft. Changed task: Linear Algebra Problem Set."
+      ],
+      [
+        "User",
+        "I have two hours this weekend. Help me make a study plan."
+      ],
+      [
+        "Assistant",
+        "The draft has 2 study blocks. Review and confirm it in Study plan."
+      ],
+      [
+        "UI action",
+        "Clicked Confirm plan on the revised draft."
+      ],
+      [
+        "Data",
+        "The revised plan's status was confirmed."
+      ]
+    ]
+  }
+]
