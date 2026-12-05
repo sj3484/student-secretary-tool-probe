@@ -8,6 +8,7 @@ import re
 from datetime import date, timedelta
 
 from secretary.config import DEMO_DATE
+from secretary.storage.task_store import period_range
 
 WEEKDAYS = "一二三四五六日"
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
@@ -85,14 +86,39 @@ def grounded_lookup(text: str, lookup: dict) -> bool:
 
 
 def render_lookup(lookup: dict, question: str) -> str:
-    """Deterministic answer built only from the find_tasks result."""
+    """Deterministic answer built only from the find_tasks result.
+
+    Used when the model's own answer could not be verified. If the student's message
+    names a date that no saved task has (a false premise such as "my quiz is due
+    Dec 11, right?"), the answer says so first instead of leaving the student to
+    notice the absence in a list.
+    """
     chinese = bool(re.search(r"[㐀-鿿]", question))
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
+    saved = {date.fromisoformat(row["due"]) for row in lookup["dated"]}
+    window = period_range(lookup["period"])
+    named = sorted(day for day in mentioned_dates(question) if day is not None and day not in saved)
+    # "Not saved" is only claimed for dates the lookup actually covered.
+    missing = [day for day in named if window is None or window[0] <= day < window[1]]
+    unchecked = [day for day in named if day not in missing]
+    days = ", ".join(day.isoformat() for day in missing)
+    other = ", ".join(day.isoformat() for day in unchecked)
+    if window is not None:
+        first, last = window[0].isoformat(), (window[1] - timedelta(days=1)).isoformat()
     if chinese:
+        lead = [f"你已保存的未完成任务里，没有在 {days} 截止的。"] if missing else []
+        if unchecked:
+            lead.append(f"这次只查了 {first} 到 {last}，不包括 {other}。可以问“列出我所有的任务”来查全部日期。")
         head = "已保存的未完成任务：" if lines else "这个时间范围内没有未完成任务。"
         tail = [f"需要补截止日期：{pending}"] if pending else []
+        hint = ["如果要新建，可以说“添加 … 截止 YYYY-MM-DD”。"] if missing else []
     else:
+        lead = [f"None of your saved open tasks is due {days}."] if missing else []
+        if unchecked:
+            lead.append(f"I only checked {first} to {last}, which does not include {other}. "
+                        "Ask “List all my saved tasks” to check every date.")
         head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
         tail = [f"Needs a due date: {pending}"] if pending else []
-    return "\n".join([head, *lines, *tail])
+        hint = ["To save a new one, say “add … due YYYY-MM-DD”."] if missing else []
+    return "\n".join([*lead, head, *lines, *tail, *hint])

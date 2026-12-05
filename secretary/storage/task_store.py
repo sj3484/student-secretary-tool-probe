@@ -115,6 +115,22 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     }
 
 
+def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] | None:
+    """Start and exclusive end of a period (weeks start on Monday); None for "all"."""
+    if period == "all":
+        return None
+    start = today - timedelta(days=today.weekday())
+    end = start + timedelta(days=7)
+    if period == "today":
+        start, end = today, today + timedelta(days=1)
+    elif period == "next_week":
+        start, end = end, end + timedelta(days=7)
+    elif period == "this_month":
+        start = today.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
+    return start, end
+
+
 def list_tasks(
     path: Path,
     period: Period = "all",
@@ -134,16 +150,9 @@ def list_tasks(
     if categories is not None:
         filters.append(f"category IN ({', '.join('?' * len(categories))})")
         dates = tuple(categories)
-    if period != "all":
-        start = today - timedelta(days=today.weekday())
-        end = start + timedelta(days=7)
-        if period == "today":
-            start, end = today, today + timedelta(days=1)
-        elif period == "next_week":
-            start, end = end, end + timedelta(days=7)
-        elif period == "this_month":
-            start = today.replace(day=1)
-            end = (start + timedelta(days=32)).replace(day=1)
+    window = period_range(period, today)
+    if window is not None:
+        start, end = window
         dates += (start.isoformat(), end.isoformat())
         filters.append("((due >= ? AND due < ?) OR due IS NULL)")
     if filters:

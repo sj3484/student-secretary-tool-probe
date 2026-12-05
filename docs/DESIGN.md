@@ -403,14 +403,17 @@ state changes. Diagram 2 (section 5) shows where each sits.
 | G8 | Writes need an explicit, non-negated add request and one date from the student's own text | Tool precondition | `create_task`, `explicit_due_date` |
 | G9 | Time budget, date, start time, and same-day end are validated; 8-hour cap | Tool precondition | `build_plan` |
 | G10 | Retrieved titles are data: the instructions say tool instructions come only from the policy | Prompt policy | agent instructions |
-| G11 | Lookup answers may only state dates returned by `find_tasks` and may not claim writes; otherwise replaced | Output validation | `grounded_lookup`, `render_lookup` |
+| G11 | Lookup answers may only state dates returned by `find_tasks` and may not claim writes; otherwise replaced by a list built from the lookup, which first says when a date the student named, inside the period the lookup covered, matches no saved task (a date outside it is reported as not checked) | Output validation | `grounded_lookup`, `render_lookup` |
 | G12 | Text answers with dates or claims of actions, without a lookup, are blocked | Output validation | `answer_question` |
 | G13 | Plans are saved as drafts; confirmation compares a task snapshot inside one transaction | Approval boundary | `resolve_plan` |
 | G14 | Gmail: read-only scope, subject filter, token in memory, revoked on sign-out | Privacy | `sources/gmail.py` |
+| G15 | False premise ("my quiz is due Dec 11, right?"): if the model looks tasks up and then tries an unrequested add, or a second lookup that the tool limit stops, the reply is built from the first lookup and says the date matches no saved task. Nothing is written | Output validation | `answer_question`, `render_lookup` |
 
 **Why.** We assume the model can be wrong or manipulated on any turn, so no
 guardrail depends on the model following its instructions. G10 is the only
-prompt-level guardrail, and it is backed by G7, G8, G11, and G13.
+prompt-level guardrail, and it is backed by G7, G8, G11, and G13. The instructions also
+ask the model to report a task it cannot find instead of adding it; G15 handles the turns
+where it does not.
 
 **Limitations.** The output check recognizes date formats (ISO, month names,
 slashes, Chinese dates); a date written in words ("the sixth") would pass
