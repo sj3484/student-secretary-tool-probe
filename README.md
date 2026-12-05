@@ -5,26 +5,47 @@ saves tasks and provenance to SQLite, and uses Gemini through Pydantic AI to
 select a lookup, task creation, or study plan. The app displays task progress,
 plan state, and tool activity.
 
-## Project structure
+## Workflow and project structure
 
-```text
-app.py                  Streamlit UI (entry point)
-evaluate.py             Parser benchmark, offline tests (--tests), live agent eval (--live)
-secretary/              Core package used by the app
-  secretary_agent.py    Pydantic AI agent, tools, output check, planner
-  tasks.py              SQLite task and plan store, email parser
-  course_source.py      Public course schedule importer
-  gmail_source.py       Read-only Gmail importer
-  sample_message.py     Synthetic Homework 3 email
-  data/                 Bundled course schedule snapshot
-evaluation/             Benchmark data, agent cases, saved results, live-eval runner
-experiments/            Early probes kept as design evidence (not used by the app)
-tests/                  Offline unittest suite
-docs/                   Demo script and handoff notes
-.streamlit/             Streamlit theme
+The code in `secretary/` follows the data from outside the app to the screen.
+Each layer imports only from the layers before it.
+
+```mermaid
+flowchart LR
+    subgraph Import["pipeline.py · runs when an Import button is clicked"]
+        S["① sources/<br/>course page, Gmail, sample inbox"] -- raw HTML / email text --> P["② processing/<br/>regex parsers, dedupe"]
+    end
+    P -- task records --> DB[("③ storage/<br/>SQLite tasks + plans")]
+    UI["⑤ ui/<br/>Streamlit"] -- chat message --> A["④ agent/<br/>Gemini picks one tool;<br/>code plans and checks"]
+    A -- find / create task, draft plan --> DB
+    A -- reply + tool trace --> UI
+    UI -- task list, edit date,<br/>confirm or cancel plan --> DB
+    UI -- Import buttons --> Import
 ```
 
-Each folder has its own README with details.
+| Layer | Folder | What it does | Main files |
+| --- | --- | --- | --- |
+| ① Get data | `secretary/sources/` | Fetch raw data. No parsing, no database. | `course_schedule.py` (course page + offline snapshot), `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails) |
+| ② Process data | `secretary/processing/` | Turn raw text into task records. Pure functions, no model. | `email_parser.py`, `schedule_parser.py`, `dedupe.py` |
+| ③ Store data | `secretary/storage/` | The only code that writes SQLite. Keeps each task's source and each plan's task snapshot. | `task_store.py` |
+| ④ Agent | `secretary/agent/` | Gemini routes a chat message to one tool. Code validates dates, builds the plan, and checks the answer against saved data. | `secretary_agent.py` (tools, routing), `planner.py`, `guardrails.py` |
+| ⑤ UI | `secretary/ui/` | Streamlit chat, task list, plan confirm/cancel, activity log. | `app.py` |
+| Import flow | `secretary/pipeline.py` | Runs ① → ② → ③ for each source. The UI's import buttons call it. | |
+| Shared | `secretary/config.py` | Demo date (2026-12-04) and default database path. | |
+
+Folders outside the core package:
+
+```text
+app.py          Launcher: python -m streamlit run app.py  →  secretary/ui/app.py
+evaluate.py     Parser benchmark, offline tests (--tests), live agent eval (--live)
+evaluation/     Benchmark data, agent cases, saved results, live-eval runner
+experiments/    Early probes kept as design evidence (not used by the app)
+tests/          Offline unittest suite
+docs/           Demo script and handoff notes
+.streamlit/     Streamlit theme
+```
+
+Each folder has its own README.
 
 ## Run the app
 
@@ -62,9 +83,9 @@ Developer API free-tier project. Use synthetic data when testing chat.
 If Gemini 3.5 Flash-Lite reports temporary unavailability, the app can try
 Gemini 3.1 Flash-Lite using the same free-tier project.
 
-- **UI** `app.py` displays chat, source links, deadline views, task completion, plan status, and activity.
-- **Process** `secretary/secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
-- **Data** `secretary/course_source.py` fetches and parses the public course schedule, and `secretary/tasks.py` stores tasks and plans in SQLite.
+- **UI** `secretary/ui/app.py` displays chat, source links, deadline views, task completion, plan status, and activity.
+- **Agent** `secretary/agent/secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
+- **Data** `secretary/pipeline.py` reads the course schedule (`sources/course_schedule.py`), parses it (`processing/schedule_parser.py`), and saves it with `storage/task_store.py`.
 
 To create a manual task, try **Add a databases assignment due 2026-12-11**.
 If the request says only “next week”, the app asks for an exact date and
@@ -262,7 +283,7 @@ unverified test-app screen and was canceled before any mailbox access was grante
 API calls have a fixture test and still need a live authorized run.
 
 To run the direct test, keep a Desktop OAuth client JSON outside this repo.
-If using another inbox, send the sample in `secretary/sample_message.py` to that inbox from
+If using another inbox, send the sample in `secretary/sources/sample_inbox.py` to that inbox from
 itself. The script requests only `gmail.readonly`, searches for the synthetic
 message, and keeps the resulting access token in memory for that run.
 
@@ -271,29 +292,50 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
   python -m experiments.gmail_probe /path/to/desktop-oauth-client.json
 ```
 
-### Gmail import in the app
+### Gmail sign-in
 
-`secretary/gmail_source.py` adds an **Import from Gmail** button. The button appears only
-when `STUDENT_SECRETARY_GMAIL_CLIENT` points to a Desktop OAuth client JSON kept
-outside this repo. The first click opens Google sign-in in the browser. Use an
-inbox that is listed as a test user on the OAuth consent screen. Access is
-`gmail.readonly` only, and the token stays in memory for the app session.
-Nothing is written to disk.
+Every student signs in with their own Google account. The Gmail bar under the
+title always shows **Sign in with Google**. Signing in opens Google's page in
+the browser, then the bar shows the signed-in address with **Import from Gmail**
+and **Sign out**. Access is `gmail.readonly`: the app can read mail, never send,
+change, or delete it. The token stays in memory for the browser session (about
+an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
+
+**One-time setup per computer (the app's OAuth client, not each student's).**
+Sign-in goes through one Google Cloud OAuth client that belongs to the app.
+
+1. In Google Cloud, enable the Gmail API for the project.
+2. On the OAuth consent screen, choose External and keep the app in **Testing**.
+   Add every Gmail address that will sign in as a **test user** (up to 100).
+3. Create an OAuth client ID of type **Desktop app** and download its JSON.
+4. Save it as `.local/gmail_client.json` in this repository (git-ignored), or
+   set `STUDENT_SECRETARY_GMAIL_CLIENT` to its path. The app checks for the
+   file on each sign-in click, so no restart is needed.
+
+If the file is missing, **Sign in with Google** explains this setup instead of
+failing. In Testing mode Google shows an "unverified app" screen; choose
+Continue. Opening sign-in to any Gmail user would require Google's app
+verification, and `gmail.readonly` is a restricted scope that also needs a
+security assessment, so the project stays in Testing with listed users.
+
+The sign-in runs on the computer that runs the app (`127.0.0.1`), which fits
+this local demo. A hosted deployment would need a Web OAuth client and redirect
+URL instead.
+
+### Gmail import
 
 The importer reads inbox messages whose subject contains
 `Student Secretary Test`. Each sentence that names a deadline becomes a task,
 so one email can add several tasks. Message bodies go only through the regex
-parser in `secretary/tasks.py` and never reach the model. Tasks already saved with the
+parser in `secretary/processing/email_parser.py` and never reach the model. Tasks already saved with the
 same title and date, from any source, are skipped. The task list labels these
 tasks **Gmail**.
 
-```powershell
-$env:STUDENT_SECRETARY_GMAIL_CLIENT = "D:\path\outside\repo\client_secret.json"
-python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730
-```
-
 `tests/test_gmail_source.py` covers parsing, the query, re-import, and
-cross-source duplicates with a fake Gmail session.
+cross-source duplicates with a fake Gmail session. `tests/test_gmail_signin.py`
+covers where the OAuth client is found and drives the page itself: sign-in is
+always offered, missing setup shows instructions, sign-in shows the account,
+sign-out revokes the token, and an expired session asks to sign in again.
 
 ### Deadline clarification
 

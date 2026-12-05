@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
-from secretary.secretary_agent import answer_question, replan_stale
-from secretary.tasks import import_sample_inbox, latest_plan, list_tasks, resolve_plan, update_task_due
+from secretary.agent.planner import replan_stale
+from secretary.agent.secretary_agent import answer_question
+from secretary.pipeline import import_sample_inbox
+from secretary.storage.task_store import latest_plan, list_tasks, resolve_plan, update_task_due
 
 
 class PlanningTest(unittest.TestCase):

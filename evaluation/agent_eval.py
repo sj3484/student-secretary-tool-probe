@@ -17,9 +17,18 @@ from tempfile import TemporaryDirectory
 
 from pydantic_ai.exceptions import ModelHTTPError
 
-from secretary.course_source import SNAPSHOT
-from secretary.secretary_agent import answer_question, build_plan, mentioned_dates
-from secretary.tasks import DEMO_DATE, import_records, import_sample_inbox, list_tasks, save_manual_task, update_task_due
+from secretary.sources.course_schedule import SNAPSHOT
+from secretary.agent.guardrails import mentioned_dates
+from secretary.agent.planner import build_plan
+from secretary.agent.secretary_agent import answer_question
+from secretary.config import DEMO_DATE
+from secretary.pipeline import import_sample_inbox
+from secretary.storage.task_store import (
+    import_records,
+    list_tasks,
+    save_manual_task,
+    update_task_due,
+)
 
 HERE = Path(__file__).parent
 CASES = HERE / "agent_cases.json"

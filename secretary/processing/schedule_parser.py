@@ -1,19 +1,12 @@
-"""Read assignment deadlines from the public Columbia COMS 4995-15 schedule."""
+"""Layer 2 · Processing: extract assignment deadlines from the course schedule HTML."""
 
-import json
 import re
 from datetime import datetime
 from html.parser import HTMLParser
-from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
 
-URL = "https://designing-agents.github.io/index.html#schedule"
-FETCH_URL = URL.split("#", 1)[0]
-SUBJECT = "COMS 4995-15 · Public course schedule"
+from secretary.sources.course_schedule import SUBJECT, URL
+
 COURSE_YEAR = 2026
-SNAPSHOT = Path(__file__).parent / "data" / "course_snapshot.json"
-RESPONSE_LIMIT = 256_000
 
 
 class ScheduleParser(HTMLParser):
@@ -81,16 +74,3 @@ def parse_course_schedule(html: str) -> list[dict]:
     if tasks["coms4995-2026:final-project"]["due"] != "2026-12-14":
         raise ValueError("The public schedule does not match the Fall 2026 offering.")
     return list(tasks.values())
-
-
-def read_course_schedule() -> tuple[list[dict], str]:
-    try:
-        with urlopen(FETCH_URL, timeout=6) as response:
-            if response.geturl().split("#", 1)[0] != FETCH_URL:
-                raise ValueError("Unexpected source URL.")
-            content = response.read(RESPONSE_LIMIT + 1)
-        if len(content) > RESPONSE_LIMIT:
-            raise ValueError("Schedule page is larger than expected.")
-        return parse_course_schedule(content.decode("utf-8")), "live"
-    except (URLError, OSError, ValueError):
-        return json.loads(SNAPSHOT.read_text())["tasks"], "snapshot"

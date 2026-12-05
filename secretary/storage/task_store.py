@@ -1,27 +1,15 @@
-"""Data tier for sample and manually entered tasks."""
+"""Layer 3 · Storage: SQLite tables for tasks (with their source) and study plans (with task snapshots)."""
 
 import json
-import re
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
-from zoneinfo import ZoneInfo
 
-from secretary.sample_message import BODY, SUBJECT
+from secretary.config import DEMO_DATE
 
-DEMO_DATE = date(2026, 12, 4)
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
-SAMPLE_INBOX = (
-    (
-        "sample-algebra",
-        "Linear Algebra course announcement",
-        "Linear Algebra Problem Set is due 2026-12-06.",
-    ),
-    ("sample-homework", SUBJECT, BODY),
-    ("sample-reading", "Databases course announcement", "Databases Reading is due 2026-12-09."),
-)
 
 
 def open_tasks(path: Path) -> sqlite3.Connection:
@@ -64,46 +52,6 @@ def open_tasks(path: Path) -> sqlite3.Connection:
             if "completed" not in columns:
                 connection.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
     return connection
-
-
-def parse_email_task(source_id: str, subject: str, body: str) -> dict | None:
-    """Convert one sample-course announcement to a pending or dated task."""
-    text = " ".join(body.split())
-    match = re.search(
-        r"(?:^|(?<=[.!?]) )(?P<title>[^.?!]{1,160}?) (?:is due|was moved to) "
-        r"(?P<deadline>[^.?!]{1,80})(?=[.!?](?: |$)|$)",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if match is None:
-        return None
-    value = match["deadline"].strip()
-    if not re.match(r"\d|(?:this|next) (?:week|month)\b|(?:soon|tomorrow|TBD)\b", value, re.I):
-        return None
-    try:
-        try:
-            deadline = date.fromisoformat(value)
-        except ValueError:
-            timestamp = datetime.fromisoformat(value)
-            if timestamp.tzinfo is None:
-                raise ValueError("An exact timestamp requires an offset.")
-            deadline = timestamp.astimezone(ZoneInfo("America/New_York")).date()
-    except ValueError:
-        deadline = None
-    return {
-        "source_id": source_id,
-        "source_subject": subject,
-        "source_url": None,
-        "title": match["title"].strip(),
-        "due": deadline.isoformat() if deadline else None,
-        "excerpt": f"{match['title'].strip()} {match[0].split(match['title'], 1)[-1].strip()}.",
-    }
-
-
-def import_sample_inbox(path: Path) -> int:
-    """Parse the sample messages and add only sources that are new."""
-    records = [parse_email_task(*message) for message in SAMPLE_INBOX]
-    return import_records(path, [record for record in records if record is not None])
 
 
 def import_records(path: Path, records: list[dict], *, refresh_dates: bool = False) -> int:

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from experiments.gmail_probe import MESSAGES_URL, read_sample
-from secretary.sample_message import BODY, SUBJECT
+from secretary.sources.sample_inbox import BODY, SUBJECT
 
 
 class GmailProbeTest(unittest.TestCase):

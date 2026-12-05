@@ -6,7 +6,7 @@ import os
 import unittest
 from pathlib import Path
 
-from secretary.tasks import parse_email_task
+from secretary.processing.email_parser import parse_email_task
 
 BENCHMARK = Path(__file__).with_name("evaluation") / "benchmark.json"
 

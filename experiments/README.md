@@ -11,4 +11,4 @@ from the repository root so they can import `secretary`.
 
 `gmail_probe.py` searches for mail the inbox sent to itself. To read course
 mail sent from another address, use the app's **Import from Gmail** button
-(`secretary/gmail_source.py`).
+(`secretary/sources/gmail.py`, run through `secretary/pipeline.py`).

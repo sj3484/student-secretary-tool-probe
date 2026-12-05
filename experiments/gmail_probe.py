@@ -3,8 +3,8 @@
 import argparse
 from pathlib import Path
 
-from secretary.gmail_source import MESSAGES_URL, READ_ONLY, plain_text
-from secretary.sample_message import AMBIGUOUS_EXCERPT, BODY, SUBJECT
+from secretary.sources.gmail import MESSAGES_URL, READ_ONLY, plain_text
+from secretary.sources.sample_inbox import AMBIGUOUS_EXCERPT, BODY, SUBJECT
 
 
 def read_sample(session):
