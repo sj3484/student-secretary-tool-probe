@@ -5,6 +5,7 @@ secretary.pipeline; chat goes through the agent layer; the task and plan panels
 read and update the storage layer directly.
 """
 
+import html
 import os
 import re
 from datetime import date, datetime
@@ -31,16 +32,67 @@ st.set_page_config(page_title="Student Secretary", page_icon=":material/event_no
 st.html(
     """
     <style>
-      .block-container { max-width: 1240px; padding-top: 2.4rem; padding-bottom: 1.5rem; }
-      .ss-title { font-size: 1.5rem; font-weight: 650; letter-spacing: -0.015em; margin: 0; }
-      .ss-sub { color: #6B7280; font-size: 0.9rem; margin-top: 0.1rem; }
-      .ss-empty { color: #6B7280; font-size: 0.92rem; line-height: 1.6; }
-      .ss-empty b { color: #1F2328; font-weight: 600; }
-      .ss-time { font-variant-numeric: tabular-nums; color: #6B7280; font-size: 0.88rem; }
-      [data-testid="stChatMessage"] { background: transparent; padding: 0.4rem 0.25rem; }
+      .block-container { max-width: 1280px; padding-top: 2rem; padding-bottom: 2rem; }
       [data-testid="stCaptionContainer"] { color: #6B7280; }
-      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.3rem 0 0.6rem; border-bottom: 1px solid #F0F1F3; }
+
+      /* Cards: white panels on the soft page background. */
+      [class*="st-key-card-"] {
+        background: #FFFFFF; border: 1px solid #E6E8EF; border-radius: 16px;
+        padding: 1.1rem 1.2rem; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 8px rgba(16, 24, 40, 0.03);
+      }
+      .ss-card-title { font-size: 0.78rem; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
+        color: #6B7280; margin: 0 0 0.15rem; }
+
+      /* Header */
+      .ss-hero { display: flex; align-items: center; gap: 0.9rem; }
+      .ss-logo { width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center;
+        background: linear-gradient(135deg, #4C6EF5 0%, #7048E8 100%); box-shadow: 0 6px 16px rgba(76, 110, 245, 0.28); }
+      .ss-logo::after { content: ""; width: 24px; height: 24px; background: no-repeat center / contain
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='3'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13'/%3E%3C/svg%3E"); }
+      .ss-title { font-size: 1.6rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; line-height: 1.15; }
+      .ss-sub { color: #6B7280; font-size: 0.92rem; margin: 0.15rem 0 0; }
+      .ss-today { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.85rem;
+        border-radius: 999px; background: #FFFFFF; border: 1px solid #E6E8EF; color: #374151; font-size: 0.88rem; }
+      .ss-dot { width: 8px; height: 8px; border-radius: 50%; background: #12B886; display: inline-block; }
+
+      /* Stats */
+      .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.85rem; }
+      .ss-stat { background: #FFFFFF; border: 1px solid #E6E8EF; border-radius: 16px; padding: 0.9rem 1.1rem;
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04); border-left: 4px solid var(--accent); }
+      .ss-stat-value { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1;
+        font-variant-numeric: tabular-nums; color: #111827; }
+      .ss-stat-label { color: #6B7280; font-size: 0.85rem; margin-top: 0.15rem; }
+
+      /* Source tiles */
+      [class*="st-key-tile-"] { background: #F8F9FC; border: 1px solid #EEF0F5; border-radius: 12px;
+        padding: 0.8rem 0.9rem; height: 100%; }
+      .ss-tile-head { display: flex; align-items: center; gap: 0.55rem; font-weight: 650; color: #111827; }
+      .ss-tile-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 1rem; }
+      .ss-tile-text { color: #6B7280; font-size: 0.85rem; margin: 0.35rem 0 0; line-height: 1.45; }
+      .ss-avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+        font-weight: 700; font-size: 0.85rem; background: linear-gradient(135deg, #12B886, #0CA678); }
+
+      /* Chat */
+      [data-testid="stChatMessage"] { background: transparent; padding: 0.45rem 0.25rem; }
+      .ss-empty { color: #6B7280; font-size: 0.93rem; line-height: 1.65; padding: 0.4rem 0.2rem; }
+      .ss-empty h4 { color: #111827; font-size: 1.05rem; font-weight: 650; margin: 0 0 0.6rem; }
+      .ss-step { display: flex; gap: 0.7rem; align-items: flex-start; margin: 0.55rem 0; }
+      .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: #EDF2FF; color: #3B5BDB;
+        display: grid; place-items: center; font-size: 0.8rem; font-weight: 700; }
+      .ss-step b { color: #1F2328; font-weight: 600; }
+      .ss-note { margin-top: 1rem; padding: 0.6rem 0.8rem; border-radius: 10px; background: #F8F9FC; font-size: 0.86rem; }
+
+      /* Task rows */
+      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.55rem 0.2rem; border-bottom: 1px solid #F1F2F6; }
       .st-key-task-list [data-testid="stMarkdownContainer"] p { margin-bottom: 0; line-height: 1.45; }
+      .ss-chip { width: 46px; border-radius: 10px; text-align: center; padding: 0.25rem 0 0.3rem;
+        background: var(--bg); color: var(--fg); line-height: 1.05; }
+      .ss-chip-m { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+      .ss-chip-d { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+      /* Plan */
+      .ss-time { font-variant-numeric: tabular-nums; color: #3B5BDB; font-weight: 600; font-size: 0.88rem; }
+      .ss-plan-head { font-size: 1.05rem; font-weight: 650; color: #111827; margin: 0.4rem 0 0.1rem; }
     </style>
     """
 )
@@ -215,51 +267,73 @@ def run_chat(question: str) -> tuple[str, str]:
 
 
 # Header
-head, actions = st.columns([3, 2], vertical_alignment="bottom")
+head, today = st.columns([3, 1], vertical_alignment="center")
 head.html(
-    "<p class='ss-title'>Student Secretary</p>"
-    f"<p class='ss-sub'>Course deadlines, tasks, and study plans · Demo date {DEMO_DATE:%a, %b} {DEMO_DATE.day}, {DEMO_DATE.year}</p>"
+    "<div class='ss-hero'>"
+    "<div class='ss-logo'></div>"
+    "<div><p class='ss-title'>Student Secretary</p>"
+    "<p class='ss-sub'>Course deadlines, tasks, and study plans in one place</p></div></div>"
 )
-with actions.container(horizontal=True, horizontal_alignment="right"):
-    if st.button("Import course schedule", icon=":material/school:"):
-        try:
-            with st.spinner("Reading the public course schedule…"):
-                count, mode = import_course_schedule(database)
-            source = "live course schedule" if mode == "live" else "bundled course snapshot"
-            log(f"Course import · {source} · {count} row(s) added or updated")
-            st.toast(f"Imported from the {source}.", icon=":material/check:")
-        except (OSError, ValueError):
-            log("Course import failed · saved tasks are still available")
-            st.toast("The course schedule could not be read.", icon=":material/error:")
-    if st.button("Load sample emails", icon=":material/mail:"):
-        count = import_sample_inbox(database)
-        log(f"Sample inbox · {count} new task(s)")
-        st.toast(f"Loaded {count} new task(s) from sample emails.", icon=":material/check:")
+with today.container(horizontal=True, horizontal_alignment="right"):
+    st.html(
+        f"<span class='ss-today'><span class='ss-dot'></span>Today · "
+        f"{DEMO_DATE:%a, %b} {DEMO_DATE.day}, {DEMO_DATE.year}</span>"
+    )
 
-# Gmail account: every student signs in with their own Google account (read-only).
-with st.container(border=True):
-    status, buttons = st.columns([3, 2], vertical_alignment="center")
+# Data sources: Gmail (each student signs in with their own Google account, read-only),
+# the public course schedule, and the synthetic sample emails.
+with st.container(key="card-sources"):
+    st.html("<p class='ss-card-title'>Data sources</p>")
+    gmail_col, course_col, sample_col = st.columns([1.6, 1, 1])
     account = gmail_account()
-    if account is None:
-        status.markdown(
-            ":material/mail: **Gmail** · Not signed in. Sign in to import deadlines from your course emails. "
-            ":gray[Read-only: the app can read mail, never send or delete it.]"
-        )
-        with buttons.container(horizontal=True, horizontal_alignment="right"):
+    with gmail_col, st.container(key="tile-gmail"):
+        if account is None:
+            st.html(
+                "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF0F0'>✉️</span>Gmail</div>"
+                "<p class='ss-tile-text'>Not signed in. Sign in with your Google account to import deadlines "
+                "from course emails. Read-only: the app can never send or delete mail.</p>"
+            )
             if st.button("Sign in with Google", icon=":material/login:", type="primary"):
                 sign_in_gmail()
                 st.rerun()
-    else:
-        status.markdown(f":material/mark_email_read: **Gmail** · Signed in as **{safe(account)}** :gray[· read-only]")
-        with buttons.container(horizontal=True, horizontal_alignment="right"):
-            if st.button(
-                "Import from Gmail", icon=":material/inbox:", type="primary",
-                help="Imports inbox emails whose subject contains “Student Secretary Test”.",
-            ):
-                run_gmail_import()
-            if st.button("Sign out", icon=":material/logout:"):
-                sign_out_gmail()
-                st.rerun()
+        else:
+            initial = html.escape(account[:1].upper())
+            avatar, who = st.columns([0.12, 0.88], vertical_alignment="center", gap="small")
+            avatar.html(f"<div class='ss-avatar'>{initial}</div>")
+            who.markdown(f"**Gmail** · :green-badge[Connected]  \nSigned in as {safe(account)} :gray[· read-only]")
+            with st.container(horizontal=True):
+                if st.button(
+                    "Import from Gmail", icon=":material/inbox:", type="primary",
+                    help="Imports inbox emails whose subject contains “Student Secretary Test”.",
+                ):
+                    run_gmail_import()
+                if st.button("Sign out", icon=":material/logout:", type="tertiary"):
+                    sign_out_gmail()
+                    st.rerun()
+    with course_col, st.container(key="tile-course"):
+        st.html(
+            "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#EDF2FF'>🎓</span>Course schedule</div>"
+            "<p class='ss-tile-text'>COMS 4995-15 homework and project deadlines from the public schedule.</p>"
+        )
+        if st.button("Import course schedule", icon=":material/school:"):
+            try:
+                with st.spinner("Reading the public course schedule…"):
+                    count, mode = import_course_schedule(database)
+                source = "live course schedule" if mode == "live" else "bundled course snapshot"
+                log(f"Course import · {source} · {count} row(s) added or updated")
+                st.toast(f"Imported from the {source}.", icon=":material/check:")
+            except (OSError, ValueError):
+                log("Course import failed · saved tasks are still available")
+                st.toast("The course schedule could not be read.", icon=":material/error:")
+    with sample_col, st.container(key="tile-sample"):
+        st.html(
+            "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF9DB'>📨</span>Sample emails</div>"
+            "<p class='ss-tile-text'>Three synthetic course emails, for trying the app without Gmail.</p>"
+        )
+        if st.button("Load sample emails", icon=":material/mail:"):
+            count = import_sample_inbox(database)
+            log(f"Sample inbox · {count} new task(s)")
+            st.toast(f"Loaded {count} new task(s) from sample emails.", icon=":material/check:")
     if st.session_state.get("gmail_setup_missing"):
         st.warning(
             "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
@@ -268,12 +342,32 @@ with st.container(border=True):
             icon=":material/key:",
         )
 
-st.write("")
-chat_col, side_col = st.columns([1.25, 1], gap="large")
+# At a glance (read after the imports above, so the numbers include them).
+all_tasks = list_tasks(database, "all")
+open_tasks = [task for task in all_tasks if not task["completed"]]
+week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
+stats = [
+    ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
+    ("Overdue", sum(bool(task["due"]) and task["due"] < DEMO_DATE.isoformat() for task in open_tasks), "#FA5252"),
+    ("Need a date", sum(not task["due"] for task in open_tasks), "#FD7E14"),
+    ("Completed", len(all_tasks) - len(open_tasks), "#12B886"),
+]
+st.html(
+    "<div class='ss-stats'>"
+    + "".join(
+        f"<div class='ss-stat' style='--accent:{color}'><div class='ss-stat-value'>{value}</div>"
+        f"<div class='ss-stat-label'>{label}</div></div>"
+        for label, value, color in stats
+    )
+    + "</div>"
+)
+
+chat_col, side_col = st.columns([1.25, 1], gap="medium")
 
 # Chat
-with chat_col:
-    history = st.container(height=560, border=True)
+with chat_col, st.container(key="card-chat"):
+    st.html("<p class='ss-card-title'>Assistant</p>")
+    history = st.container(height=520, border=False)
     suggestions = st.empty()
     placeholder = (
         "Reply with the due date, for example 2026-12-13"
@@ -291,13 +385,15 @@ with chat_col:
     with history:
         if not messages and not question:
             st.html(
-                "<div class='ss-empty'>"
-                "<p><b>Keep every course deadline in one place.</b></p>"
-                "<p>1. Sign in with Gmail and import, or import the course schedule or sample emails (top).<br>"
-                "2. Ask what is due, or add a task with its due date.<br>"
-                "3. Ask for a study plan, then confirm it in the <b>Plan</b> tab.</p>"
-                "<p>Every answer comes from your saved tasks. Plans are saved only after you confirm them.</p>"
-                "</div>"
+                "<div class='ss-empty'><h4>Hi! I keep track of your course deadlines.</h4>"
+                "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Bring in your deadlines</b> · "
+                "sign in to Gmail and import, or use the course schedule or sample emails above.</span></div>"
+                "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask me</b> what is due, "
+                "or add a task with its due date.</span></div>"
+                "<div class='ss-step'><span class='ss-step-n'>3</span><span><b>Plan study time</b> · "
+                "ask for a plan, then confirm it in the <b>Plan</b> tab.</span></div>"
+                "<div class='ss-note'>Every answer comes from your saved tasks. "
+                "Plans are saved only after you confirm them.</div></div>"
             )
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
@@ -316,7 +412,7 @@ with chat_col:
             messages.append(("assistant", text, meta))
 
 # Side panel
-with side_col:
+with side_col, st.container(key="card-side"):
     tasks_tab, plan_tab, activity_tab = st.tabs(["Tasks", "Plan", "Activity"], key="panel", on_change="rerun")
 
 with tasks_tab:
@@ -329,24 +425,33 @@ with tasks_tab:
     else:
         done = sum(task["completed"] for task in tasks)
         st.progress(done / len(tasks), text=f"{done} of {len(tasks)} complete")
-    with st.container(height=440, border=False, key="task-list"):
+    with st.container(height=540, border=False, key="task-list"):
         for task in tasks:
             key = task["source_id"]
-            check, body, menu = st.columns([0.08, 0.8, 0.12], vertical_alignment="center")
+            check, chip, body, menu = st.columns([0.07, 0.14, 0.67, 0.12], vertical_alignment="center")
             check.checkbox(
                 "Complete", value=bool(task["completed"]), key=f"done-{key}",
                 on_change=toggle_task, args=(task,), label_visibility="collapsed",
             )
             title = safe(task["title"])
             if task["completed"]:
-                title, status = f":gray[~~{title}~~]", ":green-badge[Done]"
+                title, status, colors = f":gray[~~{title}~~]", ":green-badge[Done]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
-                status = ":orange-badge[Needs date]"
+                status, colors = ":orange-badge[Needs date]", ("#FFF4E6", "#E8590C")
             elif task["due"] < DEMO_DATE.isoformat():
-                status = ":red-badge[Overdue]"
+                status, colors = ":red-badge[Overdue]", ("#FFF5F5", "#E03131")
             else:
-                status = ""
-            due = short_day(task["due"]) if task["due"] else "No due date"
+                status, colors = "", ("#EDF2FF", "#3B5BDB")
+            if task["due"]:
+                day = date.fromisoformat(task["due"])
+                month, number = f"{day:%b}", str(day.day)
+            else:
+                month, number = "date", "?"
+            chip.html(
+                f"<div class='ss-chip' style='--bg:{colors[0]};--fg:{colors[1]}'>"
+                f"<div class='ss-chip-m'>{month}</div><div class='ss-chip-d'>{number}</div></div>"
+            )
+            due = f"{date.fromisoformat(task['due']):%A}" if task["due"] else "No due date yet"
             body.markdown(f"{title} {status}  \n:gray[{due} · {source_label(task)}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 st.caption(task["excerpt"])
@@ -366,7 +471,8 @@ with plan_tab:
     else:
         label, color = PLAN_STATUS.get(plan["status"], (plan["status"], "gray"))
         st.badge(label, color=color)
-        st.markdown(f"**{short_day(plan['day'])}** · starts {plan['start']} · {plan['minutes']} min · Eastern time")
+        st.html(f"<p class='ss-plan-head'>{short_day(plan['day'])} · from {plan['start']}</p>")
+        st.caption(f"{plan['minutes']} min · Eastern time")
         with st.container(border=True):
             if not plan["blocks"]:
                 st.caption("No study blocks.")
