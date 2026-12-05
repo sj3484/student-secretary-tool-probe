@@ -35,15 +35,15 @@ st.html(
     """
     <style>
       .block-container { max-width: 1280px; padding-top: 2rem; padding-bottom: 2rem; }
-      [data-testid="stCaptionContainer"] { color: #6B7280; }
+      [data-testid="stCaptionContainer"] { color: #475467; }
 
       /* Cards: white panels on the soft page background. */
       [class*="st-key-card-"] {
-        background: #FFFFFF; border: 1px solid #E6E8EF; border-radius: 16px;
-        padding: 1.1rem 1.2rem; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 8px rgba(16, 24, 40, 0.03);
+        background: #FFFFFF; border: 1px solid #C9D0DA; border-radius: 16px;
+        padding: 1.1rem 1.2rem; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.10), 0 2px 10px rgba(16, 24, 40, 0.05);
       }
       .ss-card-title { font-size: 0.78rem; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
-        color: #6B7280; margin: 0 0 0.15rem; }
+        color: #344054; margin: 0 0 0.15rem; }
 
       /* Header */
       .ss-hero { display: flex; align-items: center; gap: 0.9rem; }
@@ -52,47 +52,47 @@ st.html(
       .ss-logo::after { content: ""; width: 24px; height: 24px; background: no-repeat center / contain
         url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='3'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13'/%3E%3C/svg%3E"); }
       .ss-title { font-size: 1.6rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; line-height: 1.15; }
-      .ss-sub { color: #6B7280; font-size: 0.92rem; margin: 0.15rem 0 0; }
+      .ss-sub { color: #475467; font-size: 0.92rem; margin: 0.15rem 0 0; }
       .ss-today { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.85rem;
-        border-radius: 999px; background: #FFFFFF; border: 1px solid #E6E8EF; color: #374151; font-size: 0.88rem; }
+        border-radius: 999px; background: #FFFFFF; border: 1px solid #C9D0DA; color: #1D2939; font-size: 0.88rem; }
       .ss-dot { width: 8px; height: 8px; border-radius: 50%; background: #12B886; display: inline-block; }
 
       /* Stats */
       .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.85rem; }
-      .ss-stat { background: #FFFFFF; border: 1px solid #E6E8EF; border-radius: 16px; padding: 0.9rem 1.1rem;
-        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04); border-left: 4px solid var(--accent); }
+      .ss-stat { background: #FFFFFF; border: 1px solid #C9D0DA; border-radius: 16px; padding: 0.9rem 1.1rem;
+        box-shadow: 0 1px 3px rgba(16, 24, 40, 0.10); border-left: 4px solid var(--accent); }
       .ss-stat-value { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1;
         font-variant-numeric: tabular-nums; color: #111827; }
-      .ss-stat-label { color: #6B7280; font-size: 0.85rem; margin-top: 0.15rem; }
+      .ss-stat-label { color: #344054; font-weight: 500; font-size: 0.85rem; margin-top: 0.15rem; }
 
       /* Reminders */
       .ss-remind, .ss-remind-urgent { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.7rem 1rem;
         border-radius: 14px; font-size: 0.9rem; line-height: 1.55; }
-      .ss-remind { background: #FFF5F5; border: 1px solid #FFE3E3; color: #5C1A1A; }
-      .ss-remind-urgent { background: #FFF9DB; border: 1px solid #FFEC99; color: #5C4813; }
+      .ss-remind { background: #FFE3E3; border: 1px solid #FFA8A8; color: #5C1A1A; }
+      .ss-remind-urgent { background: #FFF3BF; border: 1px solid #FFD43B; color: #4A3A0E; }
       .ss-bell { font-size: 1.1rem; line-height: 1.4; }
 
       /* Source tiles */
-      [class*="st-key-tile-"] { background: #F8F9FC; border: 1px solid #EEF0F5; border-radius: 12px;
+      [class*="st-key-tile-"] { background: #F2F4F7; border: 1px solid #D0D5DD; border-radius: 12px;
         padding: 0.8rem 0.9rem; height: 100%; }
       .ss-tile-head { display: flex; align-items: center; gap: 0.55rem; font-weight: 650; color: #111827; }
       .ss-tile-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 1rem; }
-      .ss-tile-text { color: #6B7280; font-size: 0.85rem; margin: 0.35rem 0 0; line-height: 1.45; }
+      .ss-tile-text { color: #475467; font-size: 0.85rem; margin: 0.35rem 0 0; line-height: 1.45; }
       .ss-avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff;
         font-weight: 700; font-size: 0.85rem; background: linear-gradient(135deg, #12B886, #0CA678); }
 
       /* Chat */
       [data-testid="stChatMessage"] { background: transparent; padding: 0.45rem 0.25rem; }
-      .ss-empty { color: #6B7280; font-size: 0.93rem; line-height: 1.65; padding: 0.4rem 0.2rem; }
+      .ss-empty { color: #344054; font-size: 0.93rem; line-height: 1.65; padding: 0.4rem 0.2rem; }
       .ss-empty h4 { color: #111827; font-size: 1.05rem; font-weight: 650; margin: 0 0 0.6rem; }
       .ss-step { display: flex; gap: 0.7rem; align-items: flex-start; margin: 0.55rem 0; }
       .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: #EDF2FF; color: #3B5BDB;
         display: grid; place-items: center; font-size: 0.8rem; font-weight: 700; }
       .ss-step b { color: #1F2328; font-weight: 600; }
-      .ss-note { margin-top: 1rem; padding: 0.6rem 0.8rem; border-radius: 10px; background: #F8F9FC; font-size: 0.86rem; }
+      .ss-note { margin-top: 1rem; padding: 0.6rem 0.8rem; border-radius: 10px; background: #F2F4F7; border: 1px solid #E4E7EC; font-size: 0.86rem; }
 
       /* Task rows */
-      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.55rem 0.2rem; border-bottom: 1px solid #F1F2F6; }
+      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.55rem 0.2rem; border-bottom: 1px solid #E4E7EC; }
       .st-key-task-list [data-testid="stMarkdownContainer"] p { margin-bottom: 0; line-height: 1.45; }
       .ss-chip { width: 46px; border-radius: 10px; text-align: center; padding: 0.25rem 0 0.3rem;
         background: var(--bg); color: var(--fg); line-height: 1.05; }
@@ -101,7 +101,7 @@ st.html(
       .ss-section { display: flex; align-items: center; gap: 0.5rem; margin: 0.95rem 0 0.15rem; font-size: 0.74rem;
         font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--c); }
       .ss-section::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
-      .ss-count { background: #F1F3F5; color: #495057; border-radius: 999px; padding: 0.05rem 0.5rem;
+      .ss-count { background: #E4E7EC; color: #344054; border-radius: 999px; padding: 0.05rem 0.5rem;
         font-size: 0.72rem; letter-spacing: 0; }
       .ss-saved { margin: 0.45rem 0 0; font-size: 0.8rem; color: #2B8A3E; font-weight: 600; }
 

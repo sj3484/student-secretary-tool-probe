@@ -4,10 +4,10 @@ toolbarMode = "minimal"
 [theme]
 base = "light"
 primaryColor = "#3B5BDB"
-backgroundColor = "#F5F6FA"
-secondaryBackgroundColor = "#EEF0F5"
-textColor = "#1F2328"
-borderColor = "#E5E7EB"
+backgroundColor = "#E4E8EE"
+secondaryBackgroundColor = "#EAEDF2"
+textColor = "#101828"
+borderColor = "#C9D0DA"
 baseRadius = "10px"
 baseFontSize = 15
 headingFontWeights = [600, 600, 600, 600, 600, 600]
