@@ -1,0 +1,13 @@
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#3B5BDB"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6F8"
+textColor = "#1F2328"
+borderColor = "#E5E7EB"
+baseRadius = "10px"
+baseFontSize = 15
+headingFontWeights = [600, 600, 600, 600, 600, 600]

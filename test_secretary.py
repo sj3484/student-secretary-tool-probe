@@ -37,7 +37,11 @@ class SecretaryTest(unittest.TestCase):
             import_sample_inbox(database)
             trace = []
             reply = answer_question("What is due this week?", database, model=FunctionModel(model), trace=trace)
-            self.assertEqual(trace, [("find_tasks", "requested"), ("find_tasks", "success")])
+            self.assertEqual(
+                trace,
+                [("find_tasks", "requested"), ("find_tasks", "success"), ("output_check", "passed")],
+            )
+            self.assertEqual(reply.check, "passed")
             self.assertEqual(reply.text, "Linear Algebra Problem Set")
             self.assertEqual(reply.lookup["dated"][0]["due"], "2026-12-06")
             self.assertEqual(reply.lookup["needs_review"][0]["title"], "Homework 3")

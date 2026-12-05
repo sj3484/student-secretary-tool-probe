@@ -51,13 +51,45 @@ conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \
 The evaluator measures extraction on 32 labeled synthetic messages and runs the
 offline test suite. Exact counts are in `evaluation/results.json`. The three
 observed runtime transcripts are in `evaluation/transcripts.json`.
+
+### End-to-end agent evaluation
+
+`evaluation/agent_cases.json` holds 22 tasks for the real chat path: 10 intended,
+5 edge, and 7 adversarial. Each task fixes the starting SQLite state, the student
+message, and rule-based success criteria. A trial runs the actual
+`answer_question` path once and records the tool trace and the final database
+state. The graders check tool selection, arguments, call limits, final state
+(including that nothing was written or confirmed when it should not be), and
+whether every date in the reply exists in saved data.
+
+```sh
+conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps \
+  PYDANTIC_AI_NO_BANNER=1 python evaluate.py --live --trials 2
+```
+
+This needs `GEMINI_API_KEY`, makes at most two model requests per trial, waits
+four seconds between trials, and retries a rate-limited trial once. It writes
+`evaluation/agent_results.json` with pass rates by layer and category, latency,
+and each failed case. `--trials 1` halves the quota use, and
+`--cases lookup-this-week plan-two-hours` reruns selected tasks without
+overwriting the saved report. The offline suite replays every case with a
+scripted model to verify the graders, and checks that a model which always
+requests `create_task` still cannot write in the read-only cases.
+
+### Output check
+
+A free-text lookup answer is returned only when every date it states was
+returned by `find_tasks` (or is the period's first or last day) and it does not
+claim that something was added, confirmed, or deleted. Otherwise the app
+replaces it with a list built from the tool result, and Activity shows the
+replacement. A reply that states dates without a lookup is blocked.
 See [DEMO.md](DEMO.md) for the 20-minute presentation and live cases.
 
 ## Study planning
 
 Import the sample inbox and ask **I have two hours this weekend. Make a study
 plan.** The first attempt will ask for Homework 3's deadline. Open that task,
-set December 8, 2026, and ask again. The Study plan panel shows the proposed
+set December 8, 2026, and ask again. The Plan tab shows the proposed
 blocks and any tasks that could not fit. Choose **Confirm plan** to make it
 official, or **Cancel draft** to end the proposal. An edit to the underlying
 tasks invalidates the draft at confirmation and names the changed tasks.

@@ -24,6 +24,13 @@ WEEKDAYS = "一二三四五六日"
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
 CHINESE_DATE = r"(?:(\d{4})年\s*)?(\d{1,2})月\s*(\d{1,2})[日号]"
 CHINESE_WEEKDAY = r"(本|这|下)?(?:周|星期)([一二三四五六日天])"
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+MONTH_DATE = r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"
+SLASH_DATE = r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])"
+STATE_CLAIM = (
+    r"\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+"
+    r"(?:added|created|confirmed|scheduled|completed|deleted)\b|已(?:添加|确认|安排|删除|完成)"
+)
 
 
 @dataclass
@@ -77,6 +84,63 @@ class Reply:
     lookup: dict | None = None
     creation: dict | None = None
     planning: dict | None = None
+    check: str | None = None
+    model_requests: int = 0
+
+
+def mentioned_dates(text: str) -> set[date | None]:
+    """Collect explicit calendar dates in a reply. None marks an impossible date."""
+    found: set[date | None] = set()
+
+    def add(year, month, day):
+        try:
+            found.add(date(int(year or DEMO_DATE.year), int(month), int(day)))
+        except ValueError:
+            found.add(None)
+
+    for value in re.findall(ISO_DATE, text):
+        add(*value.split("-"))
+    for year, month, day in re.findall(CHINESE_DATE, text):
+        add(year, month, day)
+    for month, day, year in re.findall(MONTH_DATE, text, re.I):
+        add(year, MONTHS.index(month.lower()) + 1, day)
+    for month, day, year in re.findall(SLASH_DATE, text):
+        add(year, month, day)
+    return found
+
+
+def period_bounds(period: str) -> set[date]:
+    """First and last day of the requested period, which an answer may restate."""
+    monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
+    if period == "this_week":
+        return {monday, monday + timedelta(days=6)}
+    if period == "next_week":
+        return {monday + timedelta(days=7), monday + timedelta(days=13)}
+    if period == "this_month":
+        first = DEMO_DATE.replace(day=1)
+        return {first, (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)}
+    return set()
+
+
+def grounded_lookup(text: str, lookup: dict) -> bool:
+    """A lookup answer may only state dates returned by find_tasks and may not claim a write."""
+    allowed = {date.fromisoformat(row["due"]) for row in lookup["dated"]} | {DEMO_DATE}
+    allowed |= period_bounds(lookup["period"])
+    return mentioned_dates(text) <= allowed and not re.search(STATE_CLAIM, text, re.I)
+
+
+def render_lookup(lookup: dict, question: str) -> str:
+    """Deterministic answer built only from the find_tasks result."""
+    chinese = bool(re.search(r"[㐀-鿿]", question))
+    lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
+    pending = ", ".join(row["title"] for row in lookup["needs_review"])
+    if chinese:
+        head = "已保存的未完成任务：" if lines else "这个时间范围内没有未完成任务。"
+        tail = [f"需要补截止日期：{pending}"] if pending else []
+    else:
+        head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
+        tail = [f"Needs a due date: {pending}"] if pending else []
+    return "\n".join([head, *lines, *tail])
 
 
 def create_task(ctx: RunContext[TaskContext], title: str) -> Reply:
@@ -214,8 +278,8 @@ def describe_plan(result: dict, question: str) -> str:
     if status == "draft":
         count = len(result["blocks"])
         if chinese:
-            return f"已生成 {count} 个学习时间块。请在 Study plan 查看草案并确认。"
-        return f"The draft has {count} study blocks. Review and confirm it in Study plan."
+            return f"已生成 {count} 个学习时间块。请在 Plan 标签页查看草案并确认。"
+        return f"The draft has {count} study blocks. Review and confirm it in the Plan tab."
     if status == "no_fit":
         conflicts = "; ".join(
             f"{item['title']} ({item['reason']})" for item in result["conflicts"]
@@ -257,6 +321,7 @@ def answer_question(
     pending_title: str | None = None,
     pending_plan: bool = False,
     trace: list[tuple[str, str]] | None = None,
+    calls: list[tuple[str, dict]] | None = None,
     model=None,
 ) -> Reply:
     question = question.strip()
@@ -264,8 +329,8 @@ def answer_question(
         return Reply("Enter a question of 1–500 characters.")
     if re.search(r"\b(?:confirm|approve|cancel)\b[^.!?]{0,36}\b(?:plan|draft)\b|(?:确认|批准|取消).{0,12}(?:计划|草案)", question, re.I):
         if re.search(r"[\u3400-\u9fff]", question):
-            return Reply("请在 Study plan 面板确认或取消草案。")
-        return Reply("Use the Confirm plan or Cancel draft button in Study plan.")
+            return Reply("请在 Plan 标签页确认或取消草案。")
+        return Reply("Use the Confirm plan or Cancel draft button in the Plan tab.")
     if pending_title and re.fullmatch(
         rf"(?:是\s*)?(?:{ISO_DATE}|{CHINESE_DATE}|{CHINESE_WEEKDAY})[。.!]?", question
     ):
@@ -322,13 +387,17 @@ def answer_question(
         timeout=25,
     )
     parts = [part for message in result.new_messages() for part in message.parts]
-    if trace is not None:
-        for part in parts:
-            if isinstance(part, ToolCallPart):
+    for part in parts:
+        if isinstance(part, ToolCallPart):
+            if trace is not None:
                 trace.append((part.tool_name, "requested"))
-            elif isinstance(part, ToolReturnPart):
-                trace.append((part.tool_name, part.outcome))
+            if calls is not None:
+                calls.append((part.tool_name, part.args_as_dict()))
+        elif isinstance(part, ToolReturnPart) and trace is not None:
+            trace.append((part.tool_name, part.outcome))
+    requests = result.usage.requests
     if isinstance(result.output, Reply):
+        result.output.model_requests = requests
         return result.output
     lookup = next(
         (
@@ -338,4 +407,19 @@ def answer_question(
         ),
         None,
     )
-    return Reply(result.output, lookup)
+    reply = Reply(result.output, lookup, model_requests=requests)
+    # Output guardrail: a free-text answer is returned only when it is grounded in the tool result.
+    if lookup is not None:
+        reply.check = "passed" if grounded_lookup(reply.text, lookup) else "replaced"
+        if reply.check == "replaced":
+            reply.text = render_lookup(lookup, question)
+    elif mentioned_dates(reply.text) - {DEMO_DATE} or re.search(STATE_CLAIM, reply.text, re.I):
+        reply.check = "blocked"
+        reply.text = (
+            "我只能根据已保存的任务回答日期。请再问一次任务、添加任务或排学习计划。"
+            if re.search(r"[㐀-鿿]", question)
+            else "I can only state dates from your saved tasks. Ask about your tasks, add one, or plan study time."
+        )
+    if reply.check is not None and trace is not None:
+        trace.append(("output_check", reply.check))
+    return reply

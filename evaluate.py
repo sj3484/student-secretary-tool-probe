@@ -1,7 +1,8 @@
-"""Evaluate extraction with labeled fixtures and run the integration tests."""
+"""Evaluate extraction, the live agent path (--live), and the offline test suite (--tests)."""
 
 import argparse
 import json
+import os
 import unittest
 from pathlib import Path
 
@@ -42,8 +43,22 @@ def grade() -> dict:
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--tests", action="store_true", help="Run the offline test suite too.")
+    cli.add_argument(
+        "--live", action="store_true",
+        help="Run the end-to-end agent cases against Gemini and save evaluation/agent_results.json.",
+    )
+    cli.add_argument("--trials", type=int, default=2, help="Trials per agent case (default 2).")
+    cli.add_argument("--delay", type=float, default=4.0, help="Seconds between live calls (free-tier pacing).")
+    cli.add_argument("--cases", nargs="*", help="Run only these agent case IDs.")
     args = cli.parse_args()
     print(json.dumps(grade(), indent=2))
+    if args.live:
+        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+            raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --live.")
+        from agent_eval import evaluate_agent
+
+        report = evaluate_agent(trials=args.trials, delay=args.delay, case_ids=args.cases, save=not args.cases)
+        print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
     if args.tests:
         result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
         raise SystemExit(not result.wasSuccessful())
