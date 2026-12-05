@@ -82,13 +82,14 @@ def estimate(task: dict, history: list[dict], preferences: dict) -> tuple[int, s
     return preferences["default_task_minutes"], "default"
 
 
-# Starting points for "Suggest steps": (keywords in the title, [(step, share of the estimate)]).
+# Starting points for "Suggest steps": (keywords in the title, typical total minutes, [(step, share)]).
+# The total is at least the typical one, since an estimate learned from homework undersizes a project.
 STEP_TEMPLATES = [
-    (r"project|proposal|report|paper|essay|presentation|capstone",
+    (r"project|proposal|report|paper|essay|presentation|capstone", 360,
      [("Re-read the requirements", 1), ("Outline", 1), ("Draft or build", 3), ("Revise and test", 2), ("Final check and submit", 1)]),
-    (r"exam|midterm|quiz|final\b|test\b",
+    (r"exam|midterm|quiz|final\b|test\b", 240,
      [("Review notes", 2), ("Practice problems", 3), ("Go over mistakes", 1)]),
-    (r"read|chapter|paper review",
+    (r"read|chapter|paper review", 90,
      [("Read", 3), ("Write notes", 1)]),
 ]
 DEFAULT_STEPS = [("Read the questions", 1), ("Work the problems", 4), ("Check and submit", 1)]
@@ -97,7 +98,11 @@ DEFAULT_STEPS = [("Read the questions", 1), ("Work the problems", 4), ("Check an
 def suggest_steps(title: str, total_minutes: int) -> list[tuple[str, int]]:
     """A deterministic first draft of steps for the student to edit; the model is not involved."""
     lowered = title.casefold()
-    template = next((steps for pattern, steps in STEP_TEMPLATES if re.search(pattern, lowered)), DEFAULT_STEPS)
+    typical, template = next(
+        ((minutes, steps) for pattern, minutes, steps in STEP_TEMPLATES if re.search(pattern, lowered)),
+        (0, DEFAULT_STEPS),
+    )
+    total_minutes = max(total_minutes, typical)
     weight = sum(share for _, share in template)
     return [(step, max(10, round(total_minutes * share / weight / 5) * 5)) for step, share in template]
 

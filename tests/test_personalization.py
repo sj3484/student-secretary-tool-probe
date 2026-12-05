@@ -137,6 +137,8 @@ class StepsTest(Database):
             ["Re-read the requirements", "Outline", "Draft or build", "Revise and test", "Final check and submit"],
         )
         self.assertEqual(sum(minutes for _, minutes in suggest_steps("HW 4", 60)), 60)
+        # A project gets at least its typical total even when the learned estimate is small.
+        self.assertEqual(sum(minutes for _, minutes in suggest_steps("Final Project", 105)), 360)
         self.assertEqual(
             parse_steps("Outline | 30\n- Draft - 90 min\nProofread", 60),
             [("Outline", 30), ("Draft", 90), ("Proofread", 20)],

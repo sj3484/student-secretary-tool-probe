@@ -624,108 +624,111 @@ with tasks_tab:
                 effort = ""
             body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
-                st.caption(task["excerpt"])
-                if task["review"]:
-                    st.warning(task["review"], icon=":material/flag:")
-                if task["link"]:
-                    if link_problem(task["link"], task["category"]):
-                        # Shown as text, never as a button: the student checks it before visiting.
-                        st.caption("Link in the email (not opened by the app):")
-                        st.code(task["link"], language=None, wrap_lines=True)
-                    else:
-                        st.link_button("Open link from email", task["link"], icon=":material/link:")
-                if link := source_link(task):
-                    st.link_button(link[0], link[1], icon=":material/open_in_new:")
-                new_due = st.date_input("Due date", value=task["due"], key=f"due-{key}")
-                if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
-                    if update_task_due(database, task, new_due):
-                        log(f"Deadline updated · {task['title']} · {new_due}")
-                        st.rerun()
-                    st.warning("The task changed or would duplicate an existing task.")
-
-                # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
-                new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
-                new_category = st.selectbox(
-                    "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
-                    format_func=CATEGORY_NAMES.get,
-                )
-                changed = new_title.strip() != task["title"] or new_category != task["category"]
-                if st.button("Save correction", key=f"correct-{key}", disabled=not changed or not new_title.strip()):
-                    if correct_task(database, task, title=new_title, category=new_category):
-                        log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})")
-                        st.rerun()
-                    st.warning("The task changed; reopen the menu and try again.")
-                if task["source_subject"] != "Manual entry":
-                    st.caption("Future imports of this notice will use your correction.")
-
-                if task["category"] == "assignment":
-                    st.markdown("**Time**")
-                    guess, basis = estimate(task, finished_history, preferences)
-                    left, right = st.columns(2)
-                    own = left.number_input(
-                        "Estimate (min)", min_value=0, max_value=1440, step=15,
-                        value=task["estimate_minutes"] or 0, key=f"estimate-{key}",
-                        help=f"0 = automatic (now {guess} min, {basis}).",
-                    )
-                    took = right.number_input(
-                        "It took (min)", min_value=0, max_value=1440, step=15,
-                        value=task["actual_minutes"] or 0, key=f"actual-{key}",
-                        help="After you finish. Finished tasks teach the planner how long this kind of task takes.",
-                    )
-                    if st.button("Save time", key=f"time-{key}"):
-                        try:
-                            set_task_minutes(database, key, estimate=own or None, actual=took or None)
-                        except ValueError as error:
-                            st.warning(str(error))
+                assignment = task["category"] == "assignment"
+                tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
+                with tabs[0]:
+                    st.caption(task["excerpt"])
+                    if task["review"]:
+                        st.warning(task["review"], icon=":material/flag:")
+                    if task["link"]:
+                        if link_problem(task["link"], task["category"]):
+                            # Shown as text, never as a button: the student checks it before visiting.
+                            st.caption("Link in the email (not opened by the app):")
+                            st.code(task["link"], language=None, wrap_lines=True)
                         else:
-                            log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
+                            st.link_button("Open link from email", task["link"], icon=":material/link:")
+                    if link := source_link(task):
+                        st.link_button(link[0], link[1], icon=":material/open_in_new:")
+                    new_due = st.date_input("Due date", value=task["due"], key=f"due-{key}")
+                    if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
+                        if update_task_due(database, task, new_due):
+                            log(f"Deadline updated · {task['title']} · {new_due}")
                             st.rerun()
-
-                    st.markdown("**Steps**")
-                    steps = all_steps.get(key, [])
-                    for step in steps:
-                        st.checkbox(
-                            f"{step['title']} · {step['minutes']} min", value=bool(step["done"]),
-                            key=f"step-{step['id']}", on_change=toggle_step, args=(task, step),
+                        st.warning("The task changed or would duplicate an existing task.")
+                    st.divider()
+                    # Two steps, so one stray click never removes a task.
+                    if st.session_state.get("confirm_delete") != key:
+                        st.button(
+                            "Delete task", key=f"delete-{key}", icon=":material/delete:", type="tertiary",
+                            on_click=ask_delete, args=(key,),
                         )
-                    text_key = f"steps-text-{key}"
-                    if text_key not in st.session_state:
-                        st.session_state[text_key] = "\n".join(f"{step['title']} | {step['minutes']}" for step in steps)
-                    st.text_area(
-                        "Break it into steps", key=text_key, height=120,
-                        placeholder="One step per line, for example:\nOutline | 30\nDraft | 90",
-                        help="The planner schedules the open steps in order. Leave empty to plan the task as one piece.",
+                    else:
+                        st.caption("Delete this task? A later re-import will not bring it back.")
+                        yes, no = st.columns(2)
+                        yes.button(
+                            "Delete", key=f"delete-yes-{key}", type="primary", width="stretch",
+                            on_click=remove_task, args=(task,),
+                        )
+                        no.button("Keep", key=f"delete-no-{key}", width="stretch", on_click=ask_delete, args=(None,))
+                if assignment:
+                    with tabs[1]:
+                        st.markdown("**Time**")
+                        guess, basis = estimate(task, finished_history, preferences)
+                        left, right = st.columns(2)
+                        own = left.number_input(
+                            "Estimate (min)", min_value=0, max_value=1440, step=15,
+                            value=task["estimate_minutes"] or 0, key=f"estimate-{key}",
+                            help=f"0 = automatic (now {guess} min, {basis}).",
+                        )
+                        took = right.number_input(
+                            "It took (min)", min_value=0, max_value=1440, step=15,
+                            value=task["actual_minutes"] or 0, key=f"actual-{key}",
+                            help="After you finish. Finished tasks teach the planner how long this kind of task takes.",
+                        )
+                        if st.button("Save time", key=f"time-{key}"):
+                            try:
+                                set_task_minutes(database, key, estimate=own or None, actual=took or None)
+                            except ValueError as error:
+                                st.warning(str(error))
+                            else:
+                                log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
+                                st.rerun()
+
+                        st.markdown("**Steps**")
+                        steps = all_steps.get(key, [])
+                        for step in steps:
+                            st.checkbox(
+                                f"{step['title']} · {step['minutes']} min", value=bool(step["done"]),
+                                key=f"step-{step['id']}", on_change=toggle_step, args=(task, step),
+                            )
+                        text_key = f"steps-text-{key}"
+                        if text_key not in st.session_state:
+                            st.session_state[text_key] = "\n".join(f"{step['title']} | {step['minutes']}" for step in steps)
+                        st.text_area(
+                            "Break it into steps", key=text_key, height=120,
+                            placeholder="One step per line, for example:\nOutline | 30\nDraft | 90",
+                            help="The planner schedules the open steps in order. Leave empty to plan the task as one piece.",
+                        )
+                        suggest, save = st.columns(2)
+                        suggest.button(
+                            "Suggest steps", key=f"suggest-{key}", width="stretch",
+                            on_click=fill_suggested_steps, args=(task, guess),
+                        )
+                        if save.button("Save steps", key=f"save-steps-{key}", type="primary", width="stretch"):
+                            try:
+                                parsed = parse_steps(st.session_state[text_key], guess)
+                                save_steps(database, key, parsed)
+                            except ValueError as error:
+                                st.warning(str(error))
+                            else:
+                                log(f"Steps saved · {task['title']} · {len(parsed)} step(s)")
+                                st.session_state.pop(text_key, None)
+                                st.rerun()
+                with tabs[-1]:
+                    # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
+                    new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
+                    new_category = st.selectbox(
+                        "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
+                        format_func=CATEGORY_NAMES.get,
                     )
-                    suggest, save = st.columns(2)
-                    suggest.button(
-                        "Suggest steps", key=f"suggest-{key}", width="stretch",
-                        on_click=fill_suggested_steps, args=(task, guess),
-                    )
-                    if save.button("Save steps", key=f"save-steps-{key}", type="primary", width="stretch"):
-                        try:
-                            parsed = parse_steps(st.session_state[text_key], guess)
-                            save_steps(database, key, parsed)
-                        except ValueError as error:
-                            st.warning(str(error))
-                        else:
-                            log(f"Steps saved · {task['title']} · {len(parsed)} step(s)")
-                            st.session_state.pop(text_key, None)
+                    changed = new_title.strip() != task["title"] or new_category != task["category"]
+                    if st.button("Save correction", key=f"correct-{key}", disabled=not changed or not new_title.strip()):
+                        if correct_task(database, task, title=new_title, category=new_category):
+                            log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})")
                             st.rerun()
-                st.divider()
-                # Two steps, so one stray click never removes a task.
-                if st.session_state.get("confirm_delete") != key:
-                    st.button(
-                        "Delete task", key=f"delete-{key}", icon=":material/delete:", type="tertiary",
-                        on_click=ask_delete, args=(key,),
-                    )
-                else:
-                    st.caption("Delete this task? A later re-import will not bring it back.")
-                    yes, no = st.columns(2)
-                    yes.button(
-                        "Delete", key=f"delete-yes-{key}", type="primary", width="stretch",
-                        on_click=remove_task, args=(task,),
-                    )
-                    no.button("Keep", key=f"delete-no-{key}", width="stretch", on_click=ask_delete, args=(None,))
+                        st.warning("The task changed; reopen the menu and try again.")
+                    if task["source_subject"] != "Manual entry":
+                        st.caption("Future imports of this notice will use your correction.")
 
 with plan_tab:
     plan = latest_plan(database)
