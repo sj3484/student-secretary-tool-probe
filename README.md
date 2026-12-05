@@ -5,6 +5,9 @@ saves tasks and provenance to SQLite, and uses Gemini through Pydantic AI to
 select a lookup, task creation, or study plan. The app displays task progress,
 plan state, and tool activity.
 
+The design document, with the system flow diagram, threat model, evaluation,
+and transcripts, is [docs/DESIGN.md](docs/DESIGN.md).
+
 ## Workflow and project structure
 
 The code in `secretary/` follows the data from outside the app to the screen.
@@ -112,8 +115,9 @@ flagged for review. Exact counts are in `evaluation/results.json`, and
 `evaluation/README.md` explains why these are coverage numbers rather than a
 held-out score. `tests/test_proposal_criteria.py` tests each scenario named in
 proposal section 6, including the full path from input to dashboard, reminder,
-and revised plan. The three observed runtime transcripts are in
-`evaluation/transcripts.json`.
+and revised plan. Three transcripts recorded with the real model (a successful
+case, an ambiguous one, and a safety case) are in `evaluation/transcripts.json`
+and section 7 of [docs/DESIGN.md](docs/DESIGN.md).
 
 ### End-to-end agent evaluation
 

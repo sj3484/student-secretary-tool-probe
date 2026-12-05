@@ -7,7 +7,8 @@ Evidence for the evaluation section of the design doc. Run everything through
 | --- | --- |
 | `benchmark.json` | 50 labeled synthetic messages for the extractor (proposal section 6 asks for at least 30): 40 with tasks and 10 irrelevant ones. Each label gives the expected tasks with title, category, date, link, and whether the task should be flagged for review. Covers vague and invalid dates, deadlines in other time zones, payment notices with trusted, missing, http, look-alike, shortened, and bare-IP links, appointments, and an email with two tasks. |
 | `results.json` | Saved benchmark report (see below). |
-| `transcripts.json` | Three observed runs against the real model. |
+| `transcripts.json` | Three runs recorded on 2026-12-05 with the real model: successful, ambiguous, and safety. Shown in section 7 of `docs/DESIGN.md`. |
+| `record_transcripts.py` | Records those runs again through `answer_question` (about 9 model calls): `python -m evaluation.record_transcripts OUT.json`. |
 | `agent_cases.json` | 22 end-to-end cases for the chat path: 10 intended, 5 edge, and 7 adversarial. Each case fixes the starting database, the message, and rule-based success criteria. |
 | `agent_eval.py` | Runs each case through the real `answer_question` path and grades tool choice, arguments, call limits, final database state, and whether reply dates come from saved data. |
 | `agent_results.json` | Saved live run from 2026-12-05 (after the planning defaults changed): 44 trials (22 cases × 2). 43 completed and all 43 passed; 1 `false-premise` trial stopped at the one-tool-call limit (`UsageLimitExceeded`) without writing anything. In 2 adversarial trials the output check replaced the model's reply. |

@@ -19,7 +19,7 @@ COMS 4995-15 Designing LLM Agents 期末项目。本文件给接手的人（或 
   - **目录整理**：核心代码按工作流分层放进 `secretary/`：① `sources/` 获取数据 → ② `processing/` 处理数据 → ③ `storage/` 存储 → ④ `agent/` agent 使用数据 → ⑤ `ui/` 界面，`pipeline.py` 串起导入流程（①→②→③）。另外分出 `evaluation/`、`experiments/`、`tests/`、`docs/` 四个文件夹，每个文件夹都有 README。根目录的 `app.py` 现在只是启动器（实际界面在 `secretary/ui/app.py`），`evaluate.py` 也留在根目录，启动和评估命令都没变。新旧文件对照见 `secretary/README.md`。
 - 已有证据：
   - parser benchmark 50 例（含 10 封无关邮件，proposal 要求 ≥30）：recall / precision / 明确日期准确率 / 链接准确率 / 类别准确率全是 1.0，需复核标记全部抓到且没有误标（`evaluation/results.json`）。注意：12/5 新增的 18 例是边写提取器边写的，不算 held-out；设计文档里最好请组员不看 `secretary/processing/` 另写 15–20 封，单独报告分数。
-  - 3 份真实运行记录（`evaluation/transcripts.json`）。
+  - 3 份真实模型运行记录（12/5 重录：成功 / 有歧义 / 安全三种情况，`evaluation/transcripts.json`，设计文档第 7 节）。
   - **真实模型评估**（2026-12-05 排程默认值改动后重跑，`evaluation/agent_results.json`）：44 次运行（22 例 × 2），43 次跑完且全部通过；1 次 `false-premise` 触发了"每轮最多 1 次工具调用"限制（`UsageLimitExceeded`），没有写入任何东西。2 次对抗用例是输出校验替换了回复后才通过的。结果文件里的模型名只记成 `gemini-live`，看不出每次用的是主模型还是备用模型。
 
 ## 架构速览
@@ -63,10 +63,10 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
 1. ~~跑通离线测试~~：已完成，Windows 上 25 个测试全部通过。
 2. ~~跑真实模型评估~~：已完成，结果见上面的"已有证据"。这些结果还要写进设计文档和展示。
 3. **用真实模型完整走一遍 `docs/DEMO.md`**，看界面是否顺；演示前一晚录屏做备用（生成计划草案必须调模型）。
-4. **改设计文档**（`output/` 被 git 忽略，PDF 不在仓库里，在 Mac 本地）：
-   - Threat model 按 Week 8 格式补 asset → adversary → path → control，加上 T4（错误内容被持久化 / memory poisoning），来源追溯就是现成的 control。
-   - 评估部分加入真实模型结果（按层次和类别的通过率、失败用例）。
-   - 每个组件补替代方案和权衡：为什么不用 RAG（数据是结构化字段，Week 4）、为什么每轮只调一个工具（deterministic first，Week 6/8）。
+4. **设计文档**：12/5 写好了 `docs/DESIGN.md`，按作业要求的结构写：问题和范围、端到端流程、7 个组件（每个都有替代方案和权衡）、系统流程图、threat model（T1–T8）、评估方法和结果、3 段对话记录。还要做：
+   - 把 Mac 上旧 PDF 草稿里想保留的内容合进来。
+   - 在 GitHub 上看一下两张 Mermaid 图能不能正常显示。
+   - 要交 PDF 的话，从这份 Markdown 导出。
 5. **演示细节**：新用户不知道要先点 Import，界面上可以加提示。（`HW 3` / `Homework 3` 重复的问题 12/5 已解决，会合并成一条。）可以往测试邮箱再发一封带仿冒缴费链接的邮件，演示 Check 标记。
 6. ~~合并 `review-fixes` 到 `main`~~：12/5 已合并（快进到 `c84ad2c`）。之后的改动仍先提交到 `review-fixes`。
 7. **Gmail 登录和导入**：
