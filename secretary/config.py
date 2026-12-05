@@ -9,6 +9,15 @@ DEFAULT_DATABASE = LOCAL / "tasks.sqlite3"
 # The app's Google OAuth client (Desktop app type). Every user signs in through it.
 GMAIL_CLIENT_FILE = LOCAL / "gmail_client.json"
 
+# Sites a link in an email may point to without a warning. A payment link anywhere else, an http
+# link, a bare IP, a URL shortener, or a look-alike of these names is flagged for the student to review.
+TRUSTED_LINK_DOMAINS = (
+    "columbia.edu", "barnard.edu", "designing-agents.github.io", "gradescope.com", "edstem.org",
+    "piazza.com", "zoom.us", "google.com",
+)
+# Task categories the planner gives study time to. Payments, appointments, and admin deadlines are reminders only.
+STUDY_CATEGORIES = ("assignment",)
+
 # Study-planning defaults. The planner applies these on its own instead of asking the student.
 MAX_DAILY_STUDY_MINUTES = 480  # A student studies at most 8 hours a day; longer requests are capped.
 MIN_SESSION_MINUTES = 30

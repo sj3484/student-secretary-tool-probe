@@ -13,7 +13,7 @@ Each layer imports only from the layers before it.
 ```mermaid
 flowchart LR
     subgraph Import["pipeline.py · runs when an Import button is clicked"]
-        S["① sources/<br/>course page, Gmail, sample inbox"] -- raw HTML / email text --> P["② processing/<br/>regex parsers, dedupe"]
+        S["① sources/<br/>course page, Gmail, sample inbox"] -- raw HTML / email text --> P["② processing/<br/>regex parsers, dates, link checks, merge"]
     end
     P -- task records --> DB[("③ storage/<br/>SQLite tasks + plans")]
     UI["⑤ ui/<br/>Streamlit"] -- chat message --> A["④ agent/<br/>Gemini picks one tool;<br/>code plans and checks"]
@@ -104,9 +104,16 @@ conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \
   STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python evaluate.py --tests
 ```
 
-The evaluator measures extraction on 32 labeled synthetic messages and runs the
-offline test suite. Exact counts are in `evaluation/results.json`. The three
-observed runtime transcripts are in `evaluation/transcripts.json`.
+The evaluator measures extraction on 50 labeled synthetic messages (10 of them
+irrelevant) against the proposal's targets: recall ≥ 0.90, precision ≥ 0.85,
+and explicit-date and source-link accuracy ≥ 0.90. It also reports category
+accuracy and whether unclear dates and unsafe or missing payment links are
+flagged for review. Exact counts are in `evaluation/results.json`, and
+`evaluation/README.md` explains why these are coverage numbers rather than a
+held-out score. `tests/test_proposal_criteria.py` tests each scenario named in
+proposal section 6, including the full path from input to dashboard, reminder,
+and revised plan. The three observed runtime transcripts are in
+`evaluation/transcripts.json`.
 
 ### End-to-end agent evaluation
 
@@ -171,6 +178,11 @@ The planner applies these defaults on its own instead of asking the student
 | "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00 |
 | Task with no due date | Left out of the plan and listed as not scheduled; setting its date makes the draft stale, and Replan picks it up |
 The task panel supports day, week, and month filters plus completion tracking.
+Each task's menu shows the supporting excerpt, a link to its source (the
+original email in Gmail, or the course schedule), a due-date editor, and
+**Delete task**, which asks once more before removing the task. A deleted task
+stays deleted when its source is imported again. A reminder banner under the
+summary tiles lists tasks due today or tomorrow and overdue tasks.
 
 ### System flow
 
@@ -338,11 +350,18 @@ URL instead.
 ### Gmail import
 
 The importer reads inbox messages whose subject contains
-`Student Secretary Test`. Each sentence that names a deadline becomes a task,
-so one email can add several tasks. Message bodies go only through the regex
-parser in `secretary/processing/email_parser.py` and never reach the model. Tasks already saved with the
-same title and date, from any source, are skipped. The task list labels these
-tasks **Gmail**.
+`Student Secretary Test`. Each sentence that names a deadline, payment,
+appointment, or form becomes a task, so one email can add several tasks.
+Message bodies go only through the regex parser in
+`secretary/processing/email_parser.py` and never reach the model. Each task
+keeps a category, a supporting excerpt, the link the email gives, and a link to
+the original email. Deadlines in other time zones are converted to Eastern
+time. A vague date, or a payment link that is missing or looks unsafe, adds an
+orange **Check** badge and a line in the reminder banner, and an unsafe link is
+shown as text, never as a button. Repeated notices make one task ("HW 3" =
+"Homework 3", across sources), and a "moved to" notice updates the saved
+deadline instead of adding a second task. Payments and appointments are
+reminders only and get no study block.
 
 `tests/test_gmail_source.py` covers parsing, the query, re-import, and
 cross-source duplicates with a fake Gmail session. `tests/test_gmail_signin.py`

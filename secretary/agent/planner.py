@@ -15,6 +15,7 @@ from secretary.config import (
     MAX_DAILY_STUDY_MINUTES,
     MIN_SESSION_MINUTES,
     MINUTES_PER_TASK,
+    STUDY_CATEGORIES,
     PARTS_OF_DAY,
 )
 from secretary.storage.task_store import latest_plan, list_tasks, save_plan_draft
@@ -112,7 +113,8 @@ def build_plan(
             f"{start_time} 开始学 {available_minutes} 分钟会跨过午夜，学习时段必须在当天结束。",
         )
 
-    tasks = list_tasks(database, include_completed=False)
+    # Study time goes to coursework; payments, appointments, and admin deadlines stay reminders.
+    tasks = list_tasks(database, include_completed=False, categories=STUDY_CATEGORIES)
     if not tasks:
         return {"status": "no_tasks"}
 

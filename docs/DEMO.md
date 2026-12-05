@@ -27,15 +27,22 @@ week and deadlines.
    **What is still open this month?** to show that the memory write changes
    what retrieval returns. This also keeps the overdue course items out of the
    study plan below.
-2. Click **Import sample emails**. Ask **I have two hours this weekend. Can you
-   plan a study session?** Show that Homework 3 needs a date. Set its deadline
-   to December 8, 2026 and repeat the request. The unconfirmed plan appears in
-   the Plan tab. Show the two planned blocks and visible conflicts.
+2. Click **Load sample emails**. Point out that "Homework 3 is due next week"
+   did not create a second task: it is the same task as the schedule's **HW 3**
+   (repeated notices make one task, proposal section 6). Ask **I have two hours
+   this weekend. Can you plan a study session?** The unconfirmed plan appears in
+   the Plan tab. Show the two planned blocks and **Final Project** listed as not
+   fitting.
 3. With the draft still open, change **Linear Algebra Problem Set** to
    December 10, 2026. Click **Confirm plan**. Show the stale message and the
    changed task. Click **Replan this session**, show that the time window stays
    the same, then confirm the revised draft and refresh to verify it.
-4. If time permits, ask **Add an algorithms reflection due next week.** The
+4. With Gmail signed in, click **Import from Gmail**. Open a Gmail task's menu
+   and click **Open email in Gmail** to show the source link. If the test
+   mailbox holds a payment notice with a look-alike link, show the orange
+   **Check** badge, the reminder line, and that the link is shown as text, not a
+   button.
+5. If time permits, ask **Add an algorithms reflection due next week.** The
    app asks for an exact date. Reply **2026-12-13** and show its Manual entry
    source.
 

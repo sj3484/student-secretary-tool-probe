@@ -1,0 +1,103 @@
+"""Layer 2 · Processing: read one deadline phrase and normalize it to the student's time zone.
+
+Returns (date, None) for a clear date, or (None, reason) when the student must review it.
+The student's zone is America/New_York; a deadline given in another zone is converted.
+"""
+
+import re
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from secretary.config import DEMO_DATE
+
+STUDENT_ZONE = ZoneInfo("America/New_York")
+ZONES = {
+    "et": "America/New_York", "est": "America/New_York", "edt": "America/New_York", "eastern": "America/New_York",
+    "ct": "America/Chicago", "cst": "America/Chicago", "cdt": "America/Chicago", "central": "America/Chicago",
+    "mt": "America/Denver", "mst": "America/Denver", "mdt": "America/Denver", "mountain": "America/Denver",
+    "pt": "America/Los_Angeles", "pst": "America/Los_Angeles", "pdt": "America/Los_Angeles",
+    "pacific": "America/Los_Angeles",
+    "utc": "UTC", "gmt": "UTC",
+    "cet": "Europe/Paris", "bst": "Europe/London",
+    "jst": "Asia/Tokyo", "kst": "Asia/Seoul", "beijing": "Asia/Shanghai", "china": "Asia/Shanghai",
+}
+MONTHS = {
+    name: number
+    for number, names in enumerate(
+        [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",),
+         ("jun", "june"), ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"),
+         ("oct", "october"), ("nov", "november"), ("dec", "december")],
+        start=1,
+    )
+    for name in names
+}
+MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+ZONE = r"(?:" + "|".join(sorted(ZONES, key=len, reverse=True)) + r")\b(?:\s+time\b)?"
+CLOCK = r"(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>a\.?m\.?|p\.?m\.?)?(?:\s+(?P<zone>" + ZONE + r"))?"
+RELATIVE = r"(?:this|next) (?:week|month|weekend)|soon|tomorrow|tonight|today|tbd|later|end of (?:the )?(?:week|month)"
+
+# The phrase a deadline sentence may end with: ISO date or timestamp, or a month name with an optional time and zone.
+DEADLINE = (
+    r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?"
+    r"|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?" + MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,?\s+" + CLOCK + r")?"
+    r"|" + RELATIVE
+)
+
+
+def infer_year(month: int, day: int) -> date:
+    """A date without a year is the nearest one: within about six months of the demo date."""
+    for year in (DEMO_DATE.year, DEMO_DATE.year + 1, DEMO_DATE.year - 1):
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            continue
+        if timedelta(days=-180) <= candidate - DEMO_DATE <= timedelta(days=185):
+            return candidate
+    return date(DEMO_DATE.year, month, day)
+
+
+def parse_deadline(text: str) -> tuple[date | None, str | None]:
+    """(date in the student's zone, None) or (None, why the student must review it)."""
+    value = " ".join(text.split()).strip(" .!,")
+    lowered = value.lower()
+    if re.fullmatch(RELATIVE, lowered):
+        return None, f"Relative date “{value}”"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return date.fromisoformat(value), None
+        except ValueError:
+            return None, f"Invalid date “{value}”"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T.+", value):
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None, f"Invalid date “{value}”"
+        if stamp.tzinfo is None:
+            return None, f"Time “{value}” has no time zone"
+        return stamp.astimezone(STUDENT_ZONE).date(), None
+
+    match = re.fullmatch(
+        r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(?P<month>" + MONTH + r")\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+        r"(?:,?\s+(?P<year>\d{4}))?(?:,?\s+" + CLOCK + r")?",
+        lowered,
+    )
+    if match is None:
+        return None, f"Unclear date “{value}”"
+    month = MONTHS[match["month"].rstrip(".")]
+    try:
+        day = date(int(match["year"]), month, int(match["day"])) if match["year"] else infer_year(month, int(match["day"]))
+    except ValueError:
+        return None, f"Invalid date “{value}”"
+    if match["hour"] is None:
+        return day, None
+    hour, minute = int(match["hour"]), int(match["minute"] or 0)
+    ampm = (match["ampm"] or "").replace(".", "")
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None, f"Invalid time “{value}”"
+    zone = ZoneInfo(ZONES[match["zone"].split()[0]]) if match["zone"] else STUDENT_ZONE
+    local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+    return local.astimezone(STUDENT_ZONE).date(), None

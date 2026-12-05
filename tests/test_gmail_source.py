@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from secretary.pipeline import gmail_records, import_sample_inbox
+from secretary.pipeline import gmail_records, import_sample_inbox, save_merged
 from secretary.processing.email_parser import message_records
 from secretary.sources.gmail import MESSAGES_URL, QUERY
-from secretary.storage.task_store import import_records, list_tasks
+from secretary.storage.task_store import list_tasks
 
 INBOX = {
     "m-homework": (
@@ -77,27 +77,26 @@ class GmailSourceTest(unittest.TestCase):
         [record] = message_records("m-homework", subject, body)
         self.assertEqual((record["title"], record["due"]), ("Homework 3", None))
 
+    def import_from(self, session):
+        records, scanned = gmail_records(session)
+        return save_merged(self.database, records), scanned
+
     def test_searches_inbox_by_subject_and_imports_once(self):
         session = fake_session()
-        records, scanned = gmail_records(session, self.database)
-        self.assertEqual(scanned, 3)
+        self.assertEqual(self.import_from(session), (4, 3))
         self.assertEqual(session.get.call_args_list[0].kwargs["params"]["q"], QUERY)
-        self.assertEqual(import_records(self.database, records), 4)
-
-        again, _ = gmail_records(fake_session(), self.database)
-        self.assertEqual(again, [])
+        self.assertEqual(self.import_from(fake_session()), (0, 3))
         self.assertEqual(len(list_tasks(self.database)), 4)
 
     def test_skips_tasks_already_saved_from_another_source(self):
         import_sample_inbox(self.database)
-        records, _ = gmail_records(fake_session(), self.database)
-        self.assertEqual([r["title"] for r in records], ["Essay 2"])
+        self.assertEqual(self.import_from(fake_session()), (1, 3))
+        self.assertEqual(sorted(task["title"] for task in list_tasks(self.database)),
+                         ["Databases Reading", "Essay 2", "Homework 3", "Linear Algebra Problem Set"])
 
     def test_text_without_a_deadline_adds_nothing(self):
         inbox = {"m-note": ("Student Secretary Test - Note", "Office hours are moved online this week.")}
-        records, scanned = gmail_records(fake_session(inbox), self.database)
-        self.assertEqual((records, scanned), ([], 1))
-
+        self.assertEqual(self.import_from(fake_session(inbox)), (0, 1))
 
 if __name__ == "__main__":
     unittest.main()

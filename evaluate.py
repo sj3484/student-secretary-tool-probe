@@ -6,38 +6,79 @@ import os
 import unittest
 from pathlib import Path
 
-from secretary.processing.email_parser import parse_email_task
+from secretary.processing.dedupe import title_key
+from secretary.processing.email_parser import extract_tasks
 
 BENCHMARK = Path(__file__).with_name("evaluation") / "benchmark.json"
+# Proposal section 6: recall ≥ 0.90, precision ≥ 0.85, explicit dates and source links ≥ 0.90.
+TARGETS = {"recall": 0.90, "precision": 0.85, "explicit_date_accuracy": 0.90, "link_accuracy": 0.90}
+
+
+def ratio(hits: int, total: int) -> float | None:
+    return round(hits / total, 4) if total else None
 
 
 def grade() -> dict:
-    labels = json.loads(BENCHMARK.read_text())
-    expected_count = predicted_count = correct = date_total = date_correct = 0
+    """Compare extracted tasks with the labels: task found, date, link, category, and review flag."""
+    cases = json.loads(BENCHMARK.read_text(encoding="utf-8"))
+    counts = dict.fromkeys(
+        ["labeled", "predicted", "matched", "dates", "dates_ok", "links", "links_ok", "category_ok",
+         "flags", "flags_caught", "unflagged", "false_flags"], 0,
+    )
     misses = []
-    for index, (subject, text, title, due) in enumerate(labels):
-        result = parse_email_task(str(index), subject, text)
-        expected_count += title is not None
-        predicted_count += result is not None
-        matched = bool(result and title and result["title"].casefold() == title.casefold())
-        correct += matched
-        if due is not None:
-            date_total += 1
-            date_correct += bool(matched and result["due"] == due)
-        if (title and not matched) or (not title and result) or (matched and result["due"] != due):
-            misses.append({"case": index + 1, "label": subject})
-    return {
-        "cases": len(labels),
-        "matched_tasks": correct,
-        "predicted_tasks": predicted_count,
-        "labeled_tasks": expected_count,
-        "precision": round(correct / predicted_count, 4),
-        "recall": round(correct / expected_count, 4),
-        "explicit_dates_correct": date_correct,
-        "explicit_dates_total": date_total,
-        "explicit_date_accuracy": round(date_correct / date_total, 4),
+    for number, case in enumerate(cases, start=1):
+        predicted = extract_tasks(f"case-{number}", case["subject"], case["text"])
+        by_key = {title_key(task["title"]): task for task in predicted}
+        counts["labeled"] += len(case["tasks"])
+        counts["predicted"] += len(predicted)
+        problems = []
+        for label in case["tasks"]:
+            task = by_key.pop(title_key(label["title"]), None)
+            if task is None:
+                problems.append(f"missed {label['title']!r}")
+                continue
+            counts["matched"] += 1
+            if label["due"] is not None:
+                counts["dates"] += 1
+                counts["dates_ok"] += task["due"] == label["due"]
+            elif task["due"] is not None:
+                problems.append(f"guessed a date for {label['title']!r}")
+            # Source link: the link the email gives for this task (most emails give none).
+            counts["links"] += 1
+            counts["links_ok"] += task["link"] == label.get("link")
+            counts["category_ok"] += task["category"] == label["category"]
+            if label.get("review"):
+                counts["flags"] += 1
+                counts["flags_caught"] += task["review"] is not None
+            else:
+                counts["unflagged"] += 1
+                counts["false_flags"] += task["review"] is not None
+            for field, wanted in (("due", label["due"]), ("link", label.get("link")), ("category", label["category"])):
+                if task[field] != wanted:
+                    problems.append(f"{label['title']!r} {field} {task[field]!r} ≠ {wanted!r}")
+            if bool(label.get("review")) != (task["review"] is not None):
+                problems.append(f"{label['title']!r} review {task['review']!r}")
+        problems += [f"extra task {task['title']!r}" for task in by_key.values()]
+        if problems:
+            misses.append({"case": number, "subject": case["subject"], "problems": problems})
+    report = {
+        "cases": len(cases),
+        "irrelevant_cases": sum(not case["tasks"] for case in cases),
+        "labeled_tasks": counts["labeled"],
+        "predicted_tasks": counts["predicted"],
+        "matched_tasks": counts["matched"],
+        "precision": ratio(counts["matched"], counts["predicted"]),
+        "recall": ratio(counts["matched"], counts["labeled"]),
+        "explicit_date_accuracy": ratio(counts["dates_ok"], counts["dates"]),
+        "link_accuracy": ratio(counts["links_ok"], counts["links"]),
+        "links_in_labels": sum(bool(label.get("link")) for case in cases for label in case["tasks"]),
+        "category_accuracy": ratio(counts["category_ok"], counts["matched"]),
+        "review_flag_recall": ratio(counts["flags_caught"], counts["flags"]),
+        "false_review_flag_rate": ratio(counts["false_flags"], counts["unflagged"]),
         "misses": misses,
     }
+    report["meets_proposal_targets"] = all((report[name] or 0) >= target for name, target in TARGETS.items())
+    return report
 
 
 if __name__ == "__main__":

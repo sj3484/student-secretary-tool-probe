@@ -62,6 +62,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertGreaterEqual(metrics["recall"], 0.90)
         self.assertGreaterEqual(metrics["precision"], 0.85)
         self.assertGreaterEqual(metrics["explicit_date_accuracy"], 0.90)
+        # Proposal section 6 also asks for source-link accuracy and irrelevant messages in the set.
+        self.assertGreaterEqual(metrics["link_accuracy"], 0.90)
+        self.assertGreaterEqual(metrics["irrelevant_cases"], 5)
+        self.assertTrue(metrics["meets_proposal_targets"])
 
     def test_chat_approval_and_unrequested_creation_cannot_write(self):
         def create_anyway(_messages, _info):

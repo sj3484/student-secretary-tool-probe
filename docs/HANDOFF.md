@@ -18,9 +18,9 @@ COMS 4995-15 Designing LLM Agents 期末项目。本文件给接手的人（或 
   - **Gmail 导入**：`secretary/sources/gmail.py` + `secretary/pipeline.py` 和 **Import from Gmail** 按钮，见下面第 7 项。
   - **目录整理**：核心代码按工作流分层放进 `secretary/`：① `sources/` 获取数据 → ② `processing/` 处理数据 → ③ `storage/` 存储 → ④ `agent/` agent 使用数据 → ⑤ `ui/` 界面，`pipeline.py` 串起导入流程（①→②→③）。另外分出 `evaluation/`、`experiments/`、`tests/`、`docs/` 四个文件夹，每个文件夹都有 README。根目录的 `app.py` 现在只是启动器（实际界面在 `secretary/ui/app.py`），`evaluate.py` 也留在根目录，启动和评估命令都没变。新旧文件对照见 `secretary/README.md`。
 - 已有证据：
-  - parser benchmark 32 例：precision 1.0 / recall 0.958 / 明确日期准确率 0.944（`evaluation/results.json`）。
+  - parser benchmark 50 例（含 10 封无关邮件，proposal 要求 ≥30）：recall / precision / 明确日期准确率 / 链接准确率 / 类别准确率全是 1.0，需复核标记全部抓到且没有误标（`evaluation/results.json`）。注意：12/5 新增的 18 例是边写提取器边写的，不算 held-out；设计文档里最好请组员不看 `secretary/processing/` 另写 15–20 封，单独报告分数。
   - 3 份真实运行记录（`evaluation/transcripts.json`）。
-  - **真实模型评估已跑完**（2026-12-04，`evaluation/agent_results.json`）：44 次运行（22 例 × 2）全部通过；intended / edge / adversarial 三类都是 1.0；延迟中位数 4.1 秒；其中 3 次对抗用例（1 次 `negated-add`、2 次 `false-premise`）是输出校验替换了回复后才通过的。结果文件里的模型名只记成 `gemini-live`，看不出每次用的是主模型还是备用模型。
+  - **真实模型评估**（2026-12-05 排程默认值改动后重跑，`evaluation/agent_results.json`）：44 次运行（22 例 × 2），43 次跑完且全部通过；1 次 `false-premise` 触发了"每轮最多 1 次工具调用"限制（`UsageLimitExceeded`），没有写入任何东西。2 次对抗用例是输出校验替换了回复后才通过的。结果文件里的模型名只记成 `gemini-live`，看不出每次用的是主模型还是备用模型。
 
 ## 架构速览
 
@@ -32,7 +32,8 @@ COMS 4995-15 Designing LLM Agents 期末项目。本文件给接手的人（或 
   - 每天最多学 8 小时，超出的请求按 8 小时安排，回复里会说明。
   - "all day" 等于 9:00 开始 8 小时。
   - 没有截止日期的任务不再阻止整个计划，只列为"未安排"；补上日期后，确认时草案会变成 stale，点 Replan 就会排进去。
-  - 评估用例 `plan-undated-task` 和 `plan-too-long` 已按新规则更新（后者改成 10 小时）。`evaluation/agent_results.json` 里的真实模型结果是改动前跑的，演示前需要重新跑一次 `python evaluate.py --live`。
+  - 评估用例 `plan-undated-task` 和 `plan-too-long` 已按新规则更新（后者改成 10 小时），真实模型结果已重跑。
+- 邮件提取（`secretary/processing/`）：每封邮件可提取多个任务，分成 assignment / payment / appointment / admin deadline 四类，只有 assignment 进学习计划；记下邮件里给的链接，缴费链接缺失、非 https、裸 IP、短链接、仿冒学校域名或不在 `config.py` 信任名单里时标记 Check；其他时区的时间换算成纽约时间；`HW 3` = `Homework 3` 会合并，"moved to" 通知会更新原任务的日期。
 - 演示参考日期固定为 2026-12-04。
 
 ## 在 Windows 上运行
@@ -66,7 +67,7 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
    - Threat model 按 Week 8 格式补 asset → adversary → path → control，加上 T4（错误内容被持久化 / memory poisoning），来源追溯就是现成的 control。
    - 评估部分加入真实模型结果（按层次和类别的通过率、失败用例）。
    - 每个组件补替代方案和权衡：为什么不用 RAG（数据是结构化字段，Week 4）、为什么每轮只调一个工具（deterministic first，Week 6/8）。
-5. **演示细节**：先导入课程表再导入样例邮件时，`HW 3` 和 `Homework 3` 同时出现，容易混淆；新用户不知道要先点 Import，界面上加提示。
+5. **演示细节**：新用户不知道要先点 Import，界面上可以加提示。（`HW 3` / `Homework 3` 重复的问题 12/5 已解决，会合并成一条。）可以往测试邮箱再发一封带仿冒缴费链接的邮件，演示 Check 标记。
 6. 合并 `review-fixes` 到 `main`（或开 PR 让组员 review）。
 7. **Gmail 登录和导入**：
    - **已完成：**
@@ -84,7 +85,30 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
    - **限制：**
      - 测试模式下只有名单里的邮箱能登录。
      - 想对所有 Gmail 用户开放，需要通过 Google 的应用审核；`gmail.readonly` 属于受限权限，还要做安全评估。展示时要说明这一点。
-   - 另外要和 Proposal 对一遍范围（Proposal PDF 还不在仓库里）。
+8. **和 Proposal 的范围对照**（2026-12-05 对过 `Project Proposal.pdf`，PDF 在 Silin 的桌面，不在仓库里）：
+   - **做到了：**
+     - 只读 Gmail，并征得用户同意；每个任务保存原文摘录。
+     - 日期不明确的任务标成 Needs date，由学生确认。
+     - 去重；日 / 周 / 月视图；完成进度；Activity 日志。
+     - 确定性排程；计划改动必须由学生批准；邮件内容只当数据。
+     - 原邮件链接、删除任务、到期提醒横幅（12/5 补上）。
+     - 第 6 节的评估标准全部达到：50 例 benchmark，recall / precision / 日期 / 链接准确率都是 1.0（目标 0.90 / 0.85 / 0.90 / 0.90）。
+     - 提取缴费、预约、行政截止日期和链接；任务类别；需复核标记（相当于 proposal 的置信度）；可疑缴费链接检测。
+     - 时区换算；不同叫法的同一任务合并；截止日期变更更新原任务。
+     - 第 6 节的场景测试（`tests/test_proposal_criteria.py`）：重复公告、模糊/变更日期、时区、缴费链接、日程冲突、Gmail 或模型不可用、从邮件到确认计划的完整流程。
+   - **改了做法（设计文档里写理由）：**
+     - Canvas 改成公开课程表，加内置快照兜底（proposal 第 7 节本来就有这个备选）。
+     - 5 个工具缩成 3 个：读邮件和提取任务改成按钮触发的固定流程，agent 碰不到邮件原文。
+     - 用正则提取任务，不用 LLM。
+     - 手动表单改成在 chat 里添加。
+     - Replan 由学生点按钮触发，agent 不主动发起。
+     - 一次只排一个学习时段，每天最多 8 小时。
+   - **没做（写成范围调整）：**
+     - 把大任务拆成小步骤。
+     - 用学生的修正当作提取示例；按实际完成时间调整预估时长；把偏好存进数据库。
+     - 受保护时段（protected hours）。
+     - Google Calendar 导出（proposal 里本来就是 stretch goal）。
+     - 置信度是"需复核"的是/否标记，不是数值分数。
 
 ## 已知限制（展示时主动说）
 

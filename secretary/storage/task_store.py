@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
-from secretary.config import DEMO_DATE
+from secretary.config import DEMO_DATE, STUDY_CATEGORIES
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -26,7 +26,8 @@ def open_tasks(path: Path) -> sqlite3.Connection:
           due TEXT,
           source_url TEXT,
           source_due TEXT,
-          completed INTEGER NOT NULL DEFAULT 0
+          completed INTEGER NOT NULL DEFAULT 0,
+          deleted INTEGER NOT NULL DEFAULT 0
         )
         """
     )
@@ -41,17 +42,27 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         """
     )
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
-    if not {"source_url", "source_due", "completed"}.issubset(columns):
+    if not set(ADDED_COLUMNS).issubset(columns):
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
-            if "source_url" not in columns:
-                connection.execute("ALTER TABLE tasks ADD COLUMN source_url TEXT")
-            if "source_due" not in columns:
-                connection.execute("ALTER TABLE tasks ADD COLUMN source_due TEXT")
-            if "completed" not in columns:
-                connection.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+            for name, definition in ADDED_COLUMNS.items():
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
     return connection
+
+
+# Columns added after the first version; older databases gain them on open.
+ADDED_COLUMNS = {
+    "source_url": "TEXT",
+    "source_due": "TEXT",
+    "completed": "INTEGER NOT NULL DEFAULT 0",
+    "deleted": "INTEGER NOT NULL DEFAULT 0",
+    "category": "TEXT NOT NULL DEFAULT 'assignment'",  # assignment, payment, appointment, deadline
+    "link": "TEXT",  # a link found in the email, such as a payment page
+    "review": "TEXT",  # why the student should check this task; NULL means high confidence
+}
+RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None}
 
 
 def import_records(path: Path, records: list[dict], *, refresh_dates: bool = False) -> int:
@@ -67,11 +78,13 @@ def import_records(path: Path, records: list[dict], *, refresh_dates: bool = Fal
     with closing(open_tasks(path)) as connection, connection:
         connection.executemany(
             """
-            INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due)
-            VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due)
+            INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
+                               category, link, review)
+            VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
+                    :category, :link, :review)
             ON CONFLICT(source_id)
             """ + on_conflict,
-            records,
+            [{**RECORD_DEFAULTS, **record} for record in records],
         )
         return connection.total_changes
 
@@ -89,7 +102,7 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
             """
             INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
             VALUES (?, 'Manual entry', 'Added in chat.', ?, ?)
-            ON CONFLICT(source_id) DO NOTHING
+            ON CONFLICT(source_id) DO UPDATE SET deleted = 0 WHERE deleted = 1
             """,
             (source_id, title, deadline),
         )
@@ -103,13 +116,24 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
 
 
 def list_tasks(
-    path: Path, period: Period = "all", today: date = DEMO_DATE, *, include_completed: bool = True
+    path: Path,
+    period: Period = "all",
+    today: date = DEMO_DATE,
+    *,
+    include_completed: bool = True,
+    categories: tuple[str, ...] | None = None,
 ) -> list[dict]:
-    query = "SELECT source_id, source_subject, source_url, excerpt, title, due, completed FROM tasks"
-    filters = []
+    query = (
+        "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review "
+        "FROM tasks"
+    )
+    filters = ["deleted = 0"]
     dates = ()
     if not include_completed:
         filters.append("completed = 0")
+    if categories is not None:
+        filters.append(f"category IN ({', '.join('?' * len(categories))})")
+        dates = tuple(categories)
     if period != "all":
         start = today - timedelta(days=today.weekday())
         end = start + timedelta(days=7)
@@ -120,7 +144,7 @@ def list_tasks(
         elif period == "this_month":
             start = today.replace(day=1)
             end = (start + timedelta(days=32)).replace(day=1)
-        dates = (start.isoformat(), end.isoformat())
+        dates += (start.isoformat(), end.isoformat())
         filters.append("((due >= ? AND due < ?) OR due IS NULL)")
     if filters:
         query += " WHERE " + " AND ".join(filters)
@@ -135,6 +159,15 @@ def set_task_completion(path: Path, source_id: str, completed: bool) -> None:
         connection.execute(
             "UPDATE tasks SET completed = ? WHERE source_id = ?", (completed, source_id)
         )
+
+
+def delete_task(path: Path, source_id: str) -> bool:
+    """Remove a task from every view. The row is kept as a marker so a re-import does not bring it back."""
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "UPDATE tasks SET deleted = 1 WHERE source_id = ? AND deleted = 0", (source_id,)
+        )
+        return result.rowcount == 1
 
 
 def confirmed_plans(path: Path) -> list[dict]:
@@ -152,12 +185,17 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
     updated_id = source_id
     if source_id.startswith("manual:"):
         updated_id = f"manual:{deadline}:{task['title'].casefold()}"
+    # A date set by the student or by a later notice settles any date question; link warnings stay.
+    notes = [note for note in (task.get("review") or "").split("; ") if note and not note.startswith(DATE_NOTES)]
     with closing(open_tasks(path)) as connection, connection:
         result = connection.execute(
-            "UPDATE OR IGNORE tasks SET source_id = ?, due = ? WHERE source_id = ? AND due IS ?",
-            (updated_id, deadline, source_id, task["due"]),
+            "UPDATE OR IGNORE tasks SET source_id = ?, due = ?, review = ? WHERE source_id = ? AND due IS ?",
+            (updated_id, deadline, "; ".join(notes) or None, source_id, task["due"]),
         )
         return result.rowcount == 1
+
+
+DATE_NOTES = ("Relative date", "Invalid date", "Unclear date", "Time ", "Invalid time")
 
 
 def task_snapshot(tasks) -> list[list]:
@@ -210,7 +248,11 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
         proposal = json.loads(plan["proposal"])
         if approve:
             before = {tuple(row) for row in json.loads(plan["task_snapshot"])}
-            rows = connection.execute("SELECT source_id, title, due FROM tasks WHERE completed = 0")
+            rows = connection.execute(
+                "SELECT source_id, title, due FROM tasks WHERE completed = 0 AND deleted = 0 "
+                f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
+                STUDY_CATEGORIES,
+            )
             current = {tuple(row) for row in rows}
             status = "confirmed" if before == current else "stale"
             if status == "confirmed":

@@ -1,50 +1,131 @@
-"""Layer 2 · Processing: extract task records from email text with a regex. Email text never reaches the model."""
+"""Layer 2 · Processing: extract task records from email text with regexes. Email text never reaches the model.
+
+Each record keeps its source, a supporting excerpt, a category (assignment, payment, appointment,
+deadline), any link in the email, and a review note when the student should check it: an unclear
+date, or a payment link that is missing or looks unsafe.
+"""
 
 import re
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from urllib.parse import urlparse
+
+from secretary.config import TRUSTED_LINK_DOMAINS
+from secretary.processing.dates import DEADLINE, parse_deadline
+
+URL = r"https?://[^\s<>()\"']+[^\s<>()\"'.,;:!?]"
+CATEGORY_WORDS = [
+    ("payment", r"tuition|fees?\b|payment|bill\b|balance|invoice|deposit|\bfine\b|charge|\$\d"),
+    ("appointment", r"meeting|appointment|office hours|advising|interview|check-?in|exam\b|midterm|"
+                    r"presentation|demo day|conference|session\b|orientation"),
+    ("deadline", r"registration|application|enrollment|add/drop|drop deadline|withdraw|survey|evaluation|"
+                 r"scholarship|housing|form\b|rsvp|sign-?up"),
+]
+LEAD_IN = r"(?:(?:hi|hello|dear)\b[^.!?]*?[,.!]\s*|reminder:\s*|note:\s*|update:\s*|important:\s*|fyi:?\s*|please note that\s+|just a reminder that\s+)*"
+# An instruction may follow another clause: "Buy a gift card and send the code to pay your invoice by ...".
+VERB_CLAUSE = r"(?:[^.?!]{0,120}?\b(?:and|to|then)\s+)?(?:please\s+)?"
+# The deadline phrase ends at punctuation, a link or "at/via ...", or right after an abbreviation such as "a.m.".
+DEADLINE_END = r"(?=\s*(?:[.!?;,]|\(|\s-|$|\s(?:at|via|on|through|here|in)\b)|(?<=\.)\s)"
+# (pattern, category hint, whether the notice changes a deadline). Titles stop at the verb.
+PATTERNS = [
+    (r"(?P<title>[^.?!]{1,160}?) (?:is|are) (?:now )?due(?: on| by| at)? (?P<deadline>" + DEADLINE + r")", None, False),
+    (r"(?P<title>[^.?!]{1,160}?) (?:was|were|has been|is|have been) (?:moved|postponed|extended|changed|pushed|rescheduled) to (?P<deadline>" + DEADLINE + r")", None, True),
+    (VERB_CLAUSE + r"(?:turn in|submit|hand in|upload) (?:your |the )?(?P<title>[^.?!]{1,120}?) (?:by|before|no later than) (?P<deadline>" + DEADLINE + r")", "assignment", False),
+    (VERB_CLAUSE + r"pay (?:your |the )?(?P<title>[^.?!]{1,120}?) (?:by|before|no later than) (?P<deadline>" + DEADLINE + r")", "payment", False),
+    (r"(?P<title>[^.?!]{1,160}?) (?:is|has been|will be) (?:scheduled |set )?(?:for|on) (?P<deadline>" + DEADLINE + r")", "appointment", False),
+]
+
+
+def sentences(body: str) -> list[str]:
+    """Split on sentence ends, but not inside "a.m.", "Dec. 9", or a URL."""
+    text = " ".join(body.split())
+    return [part for part in re.split(r"(?<![ap]\.m\.)(?<!\b[A-Z][a-z]{2}\.)(?<=[.!?])\s+(?=[A-Z\"(])", text) if part]
+
+
+def category_of(title: str, sentence: str, hint: str | None) -> str:
+    for category, words in CATEGORY_WORDS:
+        if re.search(words, title, re.I):
+            return category
+    if hint:
+        return hint if hint != "appointment" or re.search(CATEGORY_WORDS[1][1], sentence, re.I) else "deadline"
+    for category, words in CATEGORY_WORDS:
+        if re.search(words, sentence, re.I):
+            return category
+    return "assignment"
+
+
+def link_problem(url: str | None, category: str) -> str | None:
+    """Why a link needs review, or None. A payment notice without a link also needs review."""
+    if url is None:
+        return "No payment link: pay only through the official portal" if category == "payment" else None
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    trusted = any(host == domain or host.endswith("." + domain) for domain in TRUSTED_LINK_DOMAINS)
+    if parsed.scheme != "https":
+        return "Link is not secure (http)"
+    if re.fullmatch(r"[\d.]+", host):
+        return "Link points to a bare IP address"
+    if host in {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "rb.gy", "is.gd"}:
+        return "Link is shortened and hides where it goes"
+    if not trusted and any(name.split(".")[0] in host for name in TRUSTED_LINK_DOMAINS):
+        return f"Link imitates a school site ({host})"
+    if category == "payment" and not trusted:
+        return f"Payment link is not on a school site ({host})"
+    return None
+
+
+def extract_tasks(source_id: str, subject: str, body: str, *, url: str | None = None) -> list[dict]:
+    """Every task named in one message. The first task keeps source_id; later ones get ":<n>"."""
+    parts = sentences(body)
+    message_links = re.findall(URL, " ".join(parts))
+    records = []
+    for index, sentence in enumerate(parts):
+        for pattern, hint, change in PATTERNS:
+            match = re.match(LEAD_IN + pattern + DEADLINE_END, sentence, re.I)
+            if match is None:
+                continue
+            title = re.sub(r"^(?:the|your|our)\s+", "", match["title"].strip(" ,:-"), flags=re.I)
+            if not title or re.search(r"\b(?:it|this|that)$", title, re.I):
+                break
+            title = title[0].upper() + title[1:]
+            due, review = parse_deadline(match["deadline"])
+            category = category_of(title, sentence, hint)
+            in_sentence = re.findall(URL, sentence)
+            records.append({
+                "source_id": source_id if not records else f"{source_id}:{index}",
+                "source_subject": subject,
+                "source_url": url,
+                "title": title,
+                "due": due.isoformat() if due else None,
+                "excerpt": sentence if sentence.endswith((".", "!", "?")) else sentence + ".",
+                "category": category,
+                "link": in_sentence[0] if in_sentence else None,
+                "review": review,
+                "change": change,
+            })
+            break
+    # A link in another sentence belongs to the task only when the email names one task and one link.
+    if len(records) == 1 and records[0]["link"] is None and len(message_links) == 1:
+        records[0]["link"] = message_links[0]
+    for record in records:
+        problem = link_problem(record["link"], record["category"])
+        record["review"] = "; ".join(reason for reason in (record["review"], problem) if reason) or None
+    return records
 
 
 def parse_email_task(source_id: str, subject: str, body: str) -> dict | None:
-    """Convert one sample-course announcement to a pending or dated task."""
-    text = " ".join(body.split())
-    match = re.search(
-        r"(?:^|(?<=[.!?]) )(?P<title>[^.?!]{1,160}?) (?:is due|was moved to) "
-        r"(?P<deadline>[^.?!]{1,80})(?=[.!?](?: |$)|$)",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if match is None:
-        return None
-    value = match["deadline"].strip()
-    if not re.match(r"\d|(?:this|next) (?:week|month)\b|(?:soon|tomorrow|TBD)\b", value, re.I):
-        return None
-    try:
-        try:
-            deadline = date.fromisoformat(value)
-        except ValueError:
-            timestamp = datetime.fromisoformat(value)
-            if timestamp.tzinfo is None:
-                raise ValueError("An exact timestamp requires an offset.")
-            deadline = timestamp.astimezone(ZoneInfo("America/New_York")).date()
-    except ValueError:
-        deadline = None
-    return {
-        "source_id": source_id,
-        "source_subject": subject,
-        "source_url": None,
-        "title": match["title"].strip(),
-        "due": deadline.isoformat() if deadline else None,
-        "excerpt": f"{match['title'].strip()} {match[0].split(match['title'], 1)[-1].strip()}.",
-    }
+    """The first task in a message, or None."""
+    records = extract_tasks(source_id, subject, body)
+    return records[0] if records else None
+
+
+def gmail_link(message_id: str, account: str | None = None) -> str:
+    """Open the original email in Gmail. With the account, the browser picks the right signed-in mailbox."""
+    mailbox = f"?authuser={account}" if account else "u/0/"
+    return f"https://mail.google.com/mail/{mailbox}#all/{message_id}"
 
 
 def message_records(message_id: str, subject: str, body: str) -> list[dict]:
-    """Parse every sentence that names a deadline. One email can hold several tasks."""
-    text = " ".join(body.split())
-    records = []
-    for index, sentence in enumerate(re.split(r"(?<=[.!?]) ", text)):
-        record = parse_email_task(f"gmail:{message_id}:{index}", subject, sentence)
-        if record is not None:
-            records.append(record)
+    """Every task in one Gmail message, each linked to the original email."""
+    records = extract_tasks(f"gmail:{message_id}", subject, body, url=gmail_link(message_id))
+    for index, record in enumerate(records):
+        record["source_id"] = f"gmail:{message_id}:{index}"
     return records

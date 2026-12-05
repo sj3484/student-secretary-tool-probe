@@ -1,17 +1,17 @@
 {
-  "cases": 32,
-  "matched_tasks": 23,
-  "predicted_tasks": 23,
-  "labeled_tasks": 24,
+  "cases": 50,
+  "irrelevant_cases": 10,
+  "labeled_tasks": 41,
+  "predicted_tasks": 41,
+  "matched_tasks": 41,
   "precision": 1.0,
-  "recall": 0.9583,
-  "explicit_dates_correct": 17,
-  "explicit_dates_total": 18,
-  "explicit_date_accuracy": 0.9444,
-  "misses": [
-    {
-      "case": 23,
-      "label": "Unexpected wording"
-    }
-  ]
+  "recall": 1.0,
+  "explicit_date_accuracy": 1.0,
+  "link_accuracy": 1.0,
+  "links_in_labels": 10,
+  "category_accuracy": 1.0,
+  "review_flag_recall": 1.0,
+  "false_review_flag_rate": 0.0,
+  "misses": [],
+  "meets_proposal_targets": true
 }

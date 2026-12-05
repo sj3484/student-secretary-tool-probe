@@ -8,7 +8,7 @@ read and update the storage layer directly.
 import html
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import streamlit as st
@@ -18,9 +18,11 @@ from secretary.agent.planner import describe_plan, replan_stale
 from secretary.agent.secretary_agent import answer_question
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE
 from secretary.pipeline import import_course_schedule, import_gmail, import_sample_inbox
+from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, revoke, sign_in
 from secretary.storage.task_store import (
     confirmed_plans,
+    delete_task,
     latest_plan,
     list_tasks,
     resolve_plan,
@@ -62,6 +64,13 @@ st.html(
       .ss-stat-value { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1;
         font-variant-numeric: tabular-nums; color: #111827; }
       .ss-stat-label { color: #6B7280; font-size: 0.85rem; margin-top: 0.15rem; }
+
+      /* Reminders */
+      .ss-remind, .ss-remind-urgent { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.7rem 1rem;
+        border-radius: 14px; font-size: 0.9rem; line-height: 1.55; }
+      .ss-remind { background: #FFF5F5; border: 1px solid #FFE3E3; color: #5C1A1A; }
+      .ss-remind-urgent { background: #FFF9DB; border: 1px solid #FFEC99; color: #5C4813; }
+      .ss-bell { font-size: 1.1rem; line-height: 1.4; }
 
       /* Source tiles */
       [class*="st-key-tile-"] { background: #F8F9FC; border: 1px solid #EEF0F5; border-radius: 12px;
@@ -107,6 +116,11 @@ SUGGESTIONS = [
     "Plan two hours this weekend",
     "Add a quiz due 2026-12-11",
 ]
+CATEGORY_BADGES = {
+    "payment": ":violet-badge[Payment]",
+    "appointment": ":blue-badge[Appointment]",
+    "deadline": ":gray-badge[Admin deadline]",
+}
 AVATARS = {"user": ":material/person:", "assistant": ":material/event_note:"}
 PLAN_STATUS = {
     "draft": ("Draft · needs your confirmation", "blue"),
@@ -134,11 +148,22 @@ def short_day(value: str) -> str:
 def source_label(task: dict) -> str:
     if task["source_subject"] == "Manual entry":
         return "Added in chat"
-    if task["source_url"]:
-        return "Course schedule"
     if task["source_id"].startswith("gmail:"):
         return "Gmail"
+    if task["source_url"]:
+        return "Course schedule"
     return "Email"
+
+
+def source_link(task: dict) -> tuple[str, str] | None:
+    """(button label, URL) for the task's original source, or None for sample emails and chat tasks."""
+    if task["source_id"].startswith("gmail:"):
+        # Built from the message ID, so tasks imported before links were stored also get one.
+        message_id = task["source_id"].split(":")[1]
+        return "Open email in Gmail", gmail_link(message_id, st.session_state.get("gmail_account"))
+    if task["source_url"]:
+        return "Open source", task["source_url"]
+    return None
 
 
 def gmail_account() -> str | None:
@@ -188,8 +213,8 @@ def run_gmail_import() -> None:
     try:
         with st.spinner("Reading course emails from Gmail…"):
             count, scanned = import_gmail(st.session_state["gmail_credentials"], database)
-        log(f"Gmail import · {scanned} email(s) read · {count} new task(s)")
-        st.toast(f"Imported {count} new task(s) from {scanned} Gmail message(s).", icon=":material/check:")
+        log(f"Gmail import · {scanned} email(s) read · {count} task(s) added or updated")
+        st.toast(f"{count} task(s) added or updated from {scanned} Gmail message(s).", icon=":material/check:")
     except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
         log(f"Gmail import failed · {type(error).__name__} · saved tasks are still available")
         st.toast("Gmail could not be read. Sign in again and retry.", icon=":material/error:")
@@ -198,6 +223,17 @@ def run_gmail_import() -> None:
 def queue_suggestion() -> None:
     st.session_state["queued"] = st.session_state.get("suggestion")
     st.session_state["suggestion"] = None
+
+
+def ask_delete(source_id: str | None) -> None:
+    st.session_state["confirm_delete"] = source_id
+
+
+def remove_task(task: dict) -> None:
+    st.session_state["confirm_delete"] = None
+    if delete_task(database, task["source_id"]):
+        log(f"Deleted · {task['title']}")
+        st.toast(f"Deleted “{task['title']}”.", icon=":material/delete:")
 
 
 def toggle_task(task: dict) -> None:
@@ -336,8 +372,8 @@ with st.container(key="card-sources"):
         )
         if st.button("Load sample emails", icon=":material/mail:"):
             count = import_sample_inbox(database)
-            log(f"Sample inbox · {count} new task(s)")
-            st.toast(f"Loaded {count} new task(s) from sample emails.", icon=":material/check:")
+            log(f"Sample inbox · {count} task(s) added or updated")
+            st.toast(f"{count} task(s) added or updated from sample emails.", icon=":material/check:")
     if st.session_state.get("gmail_setup_missing"):
         st.warning(
             "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
@@ -365,6 +401,29 @@ st.html(
     )
     + "</div>"
 )
+
+# In-app reminders: what is overdue, and what is due today or tomorrow (relative to the demo date).
+tomorrow = (DEMO_DATE + timedelta(days=1)).isoformat()
+overdue = [task for task in open_tasks if task["due"] and task["due"] < DEMO_DATE.isoformat()]
+due_soon = [task for task in open_tasks if task["due"] and DEMO_DATE.isoformat() <= task["due"] <= tomorrow]
+to_check = [task for task in open_tasks if task["review"] and task["due"]]
+if overdue or due_soon or to_check:
+    lines = []
+    if due_soon:
+        soon = [
+            f"{html.escape(row['title'])} ({'today' if row['due'] == DEMO_DATE.isoformat() else 'tomorrow'})"
+            for row in due_soon
+        ]
+        lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
+    if overdue:
+        shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
+        more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
+        lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
+    if to_check:
+        checks = [f"{html.escape(row['title'])} ({html.escape(row['review'])})" for row in to_check[:3]]
+        lines.append(f"<b>Check before acting:</b> {'; '.join(checks)}")
+    tone = "ss-remind-urgent" if due_soon or to_check else "ss-remind"
+    st.html(f"<div class='{tone}'><span class='ss-bell'>⏰</span><div>{'<br>'.join(lines)}</div></div>")
 
 chat_col, side_col = st.columns([1.25, 1], gap="medium")
 
@@ -456,17 +515,43 @@ with tasks_tab:
                 f"<div class='ss-chip-m'>{month}</div><div class='ss-chip-d'>{number}</div></div>"
             )
             due = f"{date.fromisoformat(task['due']):%A}" if task["due"] else "No due date yet"
-            body.markdown(f"{title} {status}  \n:gray[{due} · {source_label(task)}]")
+            kind = CATEGORY_BADGES.get(task["category"], "")
+            check_badge = ":orange-badge[Check]" if task["review"] and task["due"] and not task["completed"] else ""
+            body.markdown(f"{title} {status} {kind} {check_badge}  \n:gray[{due} · {source_label(task)}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 st.caption(task["excerpt"])
-                if task["source_url"]:
-                    st.link_button("Open source", task["source_url"], icon=":material/open_in_new:")
+                if task["review"]:
+                    st.warning(task["review"], icon=":material/flag:")
+                if task["link"]:
+                    if link_problem(task["link"], task["category"]):
+                        # Shown as text, never as a button: the student checks it before visiting.
+                        st.caption("Link in the email (not opened by the app):")
+                        st.code(task["link"], language=None, wrap_lines=True)
+                    else:
+                        st.link_button("Open link from email", task["link"], icon=":material/link:")
+                if link := source_link(task):
+                    st.link_button(link[0], link[1], icon=":material/open_in_new:")
                 new_due = st.date_input("Due date", value=task["due"], key=f"due-{key}")
                 if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
                     if update_task_due(database, task, new_due):
                         log(f"Deadline updated · {task['title']} · {new_due}")
                         st.rerun()
                     st.warning("The task changed or would duplicate an existing task.")
+                st.divider()
+                # Two steps, so one stray click never removes a task.
+                if st.session_state.get("confirm_delete") != key:
+                    st.button(
+                        "Delete task", key=f"delete-{key}", icon=":material/delete:", type="tertiary",
+                        on_click=ask_delete, args=(key,),
+                    )
+                else:
+                    st.caption("Delete this task? A later re-import will not bring it back.")
+                    yes, no = st.columns(2)
+                    yes.button(
+                        "Delete", key=f"delete-yes-{key}", type="primary", width="stretch",
+                        on_click=remove_task, args=(task,),
+                    )
+                    no.button("Keep", key=f"delete-no-{key}", width="stretch", on_click=ask_delete, args=(None,))
 
 with plan_tab:
     plan = latest_plan(database)

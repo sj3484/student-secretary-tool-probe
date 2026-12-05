@@ -17,20 +17,21 @@ Fetch raw data from outside the app. No parsing, no database writes.
 
 ## ② processing/ — process data
 
-Turn raw text into task records `{source_id, source_subject, source_url, title, due, excerpt}`.
-Pure functions. Email text is parsed with regexes and never sent to the model.
+Turn raw text into task records `{source_id, source_subject, source_url, title, due, excerpt,
+category, link, review}`. Pure functions. Email text is parsed with regexes and never sent to the model.
 
 | File | Does |
 | --- | --- |
-| `email_parser.py` | `parse_email_task` finds "X is due DATE" / "X was moved to DATE". A relative date such as "next week" gives `due = None`, so the task waits for a date. `message_records` applies it to every sentence of an email. |
+| `email_parser.py` | `extract_tasks` reads every task in an email: "X is due DATE", "X was moved to DATE", "turn in / submit X by DATE", "pay X by DATE", and "X is scheduled for / on DATE". Each task gets a category (assignment, payment, appointment, or admin deadline), the link the email gives for it, and a `review` note when the student should check it: an unclear date, or a payment link that is missing, not https, a bare IP, shortened, a look-alike of a school site, or off the trusted list in `config.py`. `message_records` does this for a Gmail message and links each task to the original email (`gmail_link`). |
+| `dates.py` | `parse_deadline` reads ISO dates and timestamps and month-name dates ("Friday, December 11 at 9 a.m. CST") and converts a time in another zone to the student's (America/New_York). A relative date ("next week"), an invalid date, or a time without a zone gives no date and a reason, never a guess. |
 | `schedule_parser.py` | Reads HW, proposal, and final project deadlines from the schedule HTML and rejects a page whose layout changed. |
-| `dedupe.py` | Drops records already saved with the same title and due date, from any source. |
+| `dedupe.py` | `merge_records` keeps each task once across notices and sources. Titles match after normalization (`title_key`: "HW 3" = "Homework 3"). A repeat is dropped; a "moved to" notice, or a clear date for a task still waiting for one, becomes an update to the saved task. |
 
 ## ③ storage/ — store data
 
 | File | Does |
 | --- | --- |
-| `task_store.py` | SQLite `tasks` table (each task keeps its source) and `plans` table (each draft keeps a snapshot of the tasks it used). Lookups by period, completion, date edits, plan drafts, and confirm/cancel in one transaction that marks a draft `stale` if the tasks changed. This is the only code that writes the database. |
+| `task_store.py` | SQLite `tasks` table (each task keeps its source) and `plans` table (each draft keeps a snapshot of the tasks it used). Lookups by period, completion, date edits, deletion (`delete_task` keeps a marker row so a re-import does not restore the task), plan drafts, and confirm/cancel in one transaction that marks a draft `stale` if the tasks changed. This is the only code that writes the database. |
 
 ## ④ agent/ — the agent uses the data
 
@@ -44,13 +45,13 @@ Pure functions. Email text is parsed with regexes and never sent to the model.
 
 | File | Does |
 | --- | --- |
-| `app.py` | Streamlit page: Gmail bar (sign in, signed-in address, import, sign out), import buttons (through `pipeline.py`), chat (through the agent), task list, plan confirm/cancel/replan, and the activity log with the latest tool trace. Started by `app.py` at the repository root. |
+| `app.py` | Streamlit page: data-sources card (Gmail sign in/import/sign out, course schedule, sample emails, all through `pipeline.py`), summary tiles and a due-soon/overdue reminder banner, chat (through the agent), task list (source link, date edit, delete), plan confirm/cancel/replan, and the activity log with the latest tool trace. Started by `app.py` at the repository root. |
 
 ## Glue
 
 | File | Does |
 | --- | --- |
-| `pipeline.py` | One function per source that runs ① → ② → ③: `import_course_schedule`, `import_sample_inbox`, `import_gmail`. |
+| `pipeline.py` | One function per source that runs ① → ② → ③: `import_course_schedule`, `import_sample_inbox`, `import_gmail`. All of them go through `save_merged`, which applies `merge_records` and saves new tasks and deadline updates. A deadline update marks any draft that used the task stale. |
 | `config.py` | `DEMO_DATE` (2026-12-04, used to resolve "this week"), the default database `.local/tasks.sqlite3`, the OAuth client file `.local/gmail_client.json`, and the study-planning defaults (8-hour daily maximum, 30-minute minimum, one hour per task, 14:00 start, what "all day" means). |
 
 ## Where the old files went
