@@ -2,7 +2,7 @@
 
 The app imports synthetic course emails, saves tasks and their source text to
 SQLite, and uses Gemini 3.5 Flash-Lite through Pydantic AI to select a task
-lookup in chat. The app displays the records and the tool activity.
+lookup or a task creation in chat. The app displays records and tool activity.
 
 ## Run the app
 
@@ -22,15 +22,22 @@ Open [localhost:8730](http://127.0.0.1:8730), choose **Import sample emails**,
 and ask **What is due this week?** in chat. The demo uses December 4, 2026 as
 its reference date. Chat requires an existing `GEMINI_API_KEY` from a Gemini
 Developer API free-tier project. Use synthetic data when testing chat.
+If Gemini 3.5 Flash-Lite reports temporary unavailability, the app can try
+Gemini 3.1 Flash-Lite using the same free-tier project.
 
-- `app.py` displays the chat, task sources, and activity.
-- `secretary_agent.py` registers the read-only `find_tasks` tool.
-- `tasks.py` parses and saves the sample inbox and queries tasks by date.
+- **UI** `app.py` displays chat, task sources, and activity.
+- **Process** `secretary_agent.py` registers `find_tasks` and `create_task`.
+- **Data** `tasks.py` stores sample and manual tasks and queries them by date.
+
+To create a manual task, try **Add a databases assignment due 2026-12-11**.
+If the request says only “next week”, the app asks for an exact date and
+remembers the task title in that browser session. Replying with the date saves
+a task labeled **Manual entry**.
 
 Tasks persist in `.local/tasks.sqlite3`. Re-importing the sample inbox skips
-previously imported items. The framework currently supports the sample inbox
-and task lookup. Gmail OAuth and the scheduling interaction are documented in
-the experiments below.
+previously imported items. A manual task with the same title and date is
+saved once. Gmail OAuth and the scheduling interaction are documented in the
+experiments below.
 
 ```sh
 conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \

@@ -26,14 +26,7 @@ with inbox:
         count = import_sample_inbox(database)
         activity.insert(0, f"Imported {count} new task(s) from the sample inbox.")
 
-    tasks = list_tasks(database)
-    if not tasks:
-        st.info("Import the sample emails to get started.")
-    for task in tasks:
-        date_label = task["due"] or "Date needs confirmation"
-        with st.expander(f"{task['title']} · {date_label}"):
-            st.write(task["source_subject"])
-            st.text(task["excerpt"])
+    task_panel = st.container()
 
 with chat:
     st.subheader("Chat")
@@ -41,7 +34,7 @@ with chat:
         with st.chat_message(role):
             st.write(text)
     if question := st.chat_input(
-        "Ask about the sample tasks, e.g. What is due this week?", max_chars=500
+        "Ask about tasks or add one with a date", max_chars=500
     ):
         cleaned = question.strip()
         if cleaned:
@@ -51,7 +44,9 @@ with chat:
             with st.chat_message("assistant"):
                 with st.spinner("Checking your question…"):
                     try:
-                        reply = answer_question(cleaned, database)
+                        reply = answer_question(
+                            cleaned, database, pending_title=st.session_state.get("pending_title")
+                        )
                         text = reply.text
                         if reply.lookup is not None:
                             lookup = reply.lookup
@@ -61,6 +56,18 @@ with chat:
                                 0,
                                 f"find_tasks({lookup['period']}) · {dated} dated, {pending} to review",
                             )
+                        if reply.creation is not None:
+                            creation = reply.creation
+                            status = creation["status"]
+                            if status == "needs_date":
+                                st.session_state["pending_title"] = creation["title"]
+                                activity.insert(0, "create_task · due date needed")
+                            elif status in ("created", "already_exists"):
+                                st.session_state.pop("pending_title", None)
+                                label = "Task created" if status == "created" else "Task already saved"
+                                activity.insert(0, f"{label} · {creation['title']}")
+                            elif status == "needs_title":
+                                st.session_state.pop("pending_title", None)
                     except ModelHTTPError as error:
                         text = (
                             "The model's free-tier limit is busy. Try again later."
@@ -78,9 +85,19 @@ with chat:
                 st.write(text)
             messages.append(("assistant", text))
 
+with task_panel:
+    tasks = list_tasks(database)
+    if not tasks:
+        st.info("Import sample emails or add a task in chat.")
+    for task in tasks:
+        date_label = task["due"] or "Date needs confirmation"
+        with st.expander(f"{task['title']} · {date_label}"):
+            st.write(task["source_subject"])
+            st.text(task["excerpt"])
+
 with inbox:
     st.subheader("Activity")
     if not activity:
-        st.caption("Imports and task lookups appear here.")
+        st.caption("Imports, lookups, and new tasks appear here.")
     for event in activity:
         st.text(event)

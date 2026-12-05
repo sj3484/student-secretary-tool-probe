@@ -1,4 +1,4 @@
-"""Persist and look up tasks from the sample inbox."""
+"""Data tier for sample and manually entered tasks."""
 
 import re
 import sqlite3
@@ -63,6 +63,32 @@ def import_sample_inbox(path: Path) -> int:
             records,
         )
         return connection.total_changes
+
+
+def save_manual_task(path: Path, title: str, due: date) -> dict:
+    """Insert one chat task. A retry with the same title and date is safe."""
+    title = " ".join(title.split())
+    if not 1 <= len(title) <= 160:
+        raise ValueError("Task title must have 1 to 160 characters.")
+
+    deadline = due.isoformat()
+    source_id = f"manual:{deadline}:{title.casefold()}"
+    with closing(open_tasks(path)) as connection, connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
+            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?)
+            ON CONFLICT(source_id) DO NOTHING
+            """,
+            (source_id, title, deadline),
+        )
+        saved = connection.execute(
+            "SELECT title, due FROM tasks WHERE source_id = ?", (source_id,)
+        ).fetchone()
+    return {
+        "status": "created" if cursor.rowcount == 1 else "already_exists",
+        **dict(saved),
+    }
 
 
 def list_tasks(path: Path, period: Period = "all", today: date = DEMO_DATE) -> list[dict]:
