@@ -68,7 +68,7 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
    - 评估部分加入真实模型结果（按层次和类别的通过率、失败用例）。
    - 每个组件补替代方案和权衡：为什么不用 RAG（数据是结构化字段，Week 4）、为什么每轮只调一个工具（deterministic first，Week 6/8）。
 5. **演示细节**：新用户不知道要先点 Import，界面上可以加提示。（`HW 3` / `Homework 3` 重复的问题 12/5 已解决，会合并成一条。）可以往测试邮箱再发一封带仿冒缴费链接的邮件，演示 Check 标记。
-6. 合并 `review-fixes` 到 `main`（或开 PR 让组员 review）。
+6. ~~合并 `review-fixes` 到 `main`~~：12/5 已合并（快进到 `c84ad2c`）。之后的改动仍先提交到 `review-fixes`。
 7. **Gmail 登录和导入**：
    - **已完成：**
      - 标题下面有一个常驻的 Gmail 栏，每个用户都用自己的 Google 账号登录。

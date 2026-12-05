@@ -98,6 +98,12 @@ st.html(
         background: var(--bg); color: var(--fg); line-height: 1.05; }
       .ss-chip-m { font-size: 0.66rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
       .ss-chip-d { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .ss-section { display: flex; align-items: center; gap: 0.5rem; margin: 0.95rem 0 0.15rem; font-size: 0.74rem;
+        font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--c); }
+      .ss-section::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+      .ss-count { background: #F1F3F5; color: #495057; border-radius: 999px; padding: 0.05rem 0.5rem;
+        font-size: 0.72rem; letter-spacing: 0; }
+      .ss-saved { margin: 0.45rem 0 0; font-size: 0.8rem; color: #2B8A3E; font-weight: 600; }
 
       /* Plan */
       .ss-time { font-variant-numeric: tabular-nums; color: #3B5BDB; font-weight: 600; font-size: 0.88rem; }
@@ -153,6 +159,40 @@ def source_label(task: dict) -> str:
     if task["source_url"]:
         return "Course schedule"
     return "Email"
+
+
+def relative_due(value: str) -> str:
+    """How far the deadline is from today, in words."""
+    days = (date.fromisoformat(value) - DEMO_DATE).days
+    if days == 0:
+        return "due today"
+    if days == 1:
+        return "due tomorrow"
+    if days > 1:
+        return f"in {days} days"
+    return f"{-days} day{'s' if days < -1 else ''} overdue"
+
+
+def task_section(task: dict) -> str:
+    if task["completed"]:
+        return "Done"
+    if not task["due"]:
+        return "Needs a date"
+    if task["due"] < DEMO_DATE.isoformat():
+        return "Overdue"
+    if task["due"] <= (DEMO_DATE + timedelta(days=7)).isoformat():
+        return "Next 7 days"
+    return "Later"
+
+
+# Section order and colors in the task list.
+SECTIONS = {
+    "Overdue": "#E03131",
+    "Next 7 days": "#3B5BDB",
+    "Later": "#5C7CFA",
+    "Needs a date": "#E8590C",
+    "Done": "#2B8A3E",
+}
 
 
 def source_link(task: dict) -> tuple[str, str] | None:
@@ -350,6 +390,7 @@ with st.container(key="card-sources"):
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
                     st.rerun()
+        saved_slots = {"Gmail": st.empty()}
     with course_col, st.container(key="tile-course"):
         st.html(
             "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#EDF2FF'>🎓</span>Course schedule</div>"
@@ -365,6 +406,7 @@ with st.container(key="card-sources"):
             except (OSError, ValueError):
                 log("Course import failed · saved tasks are still available")
                 st.toast("The course schedule could not be read.", icon=":material/error:")
+        saved_slots["Course schedule"] = st.empty()
     with sample_col, st.container(key="tile-sample"):
         st.html(
             "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF9DB'>📨</span>Sample emails</div>"
@@ -374,6 +416,7 @@ with st.container(key="card-sources"):
             count = import_sample_inbox(database)
             log(f"Sample inbox · {count} task(s) added or updated")
             st.toast(f"{count} task(s) added or updated from sample emails.", icon=":material/check:")
+        saved_slots["Email"] = st.empty()
     if st.session_state.get("gmail_setup_missing"):
         st.warning(
             "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
@@ -385,6 +428,10 @@ with st.container(key="card-sources"):
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
 open_tasks = [task for task in all_tasks if not task["completed"]]
+for label, slot in saved_slots.items():
+    saved = sum(source_label(task) == label for task in all_tasks)
+    if saved:
+        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
@@ -488,23 +535,33 @@ with tasks_tab:
     else:
         done = sum(task["completed"] for task in tasks)
         st.progress(done / len(tasks), text=f"{done} of {len(tasks)} complete")
+    groups = {name: [task for task in tasks if task_section(task) == name] for name in SECTIONS}
     with st.container(height=540, border=False, key="task-list"):
-        for task in tasks:
+        for task in (task for name in SECTIONS for task in groups[name]):
             key = task["source_id"]
+            section = task_section(task)
+            if task is groups[section][0]:
+                st.html(
+                    f"<div class='ss-section' style='--c:{SECTIONS[section]}'>{section}"
+                    f"<span class='ss-count'>{len(groups[section])}</span></div>"
+                )
             check, chip, body, menu = st.columns([0.07, 0.14, 0.67, 0.12], vertical_alignment="center")
             check.checkbox(
                 "Complete", value=bool(task["completed"]), key=f"done-{key}",
                 on_change=toggle_task, args=(task,), label_visibility="collapsed",
             )
+            # The section heading says the status; the row says how far away the deadline is.
             title = safe(task["title"])
             if task["completed"]:
-                title, status, colors = f":gray[~~{title}~~]", ":green-badge[Done]", ("#F1F3F5", "#868E96")
+                title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
-                status, colors = ":orange-badge[Needs date]", ("#FFF4E6", "#E8590C")
+                colors = ("#FFF4E6", "#E8590C")
             elif task["due"] < DEMO_DATE.isoformat():
-                status, colors = ":red-badge[Overdue]", ("#FFF5F5", "#E03131")
+                colors = ("#FFF5F5", "#E03131")
+            elif task["due"] <= (DEMO_DATE + timedelta(days=1)).isoformat():
+                colors = ("#FFF9DB", "#E67700")
             else:
-                status, colors = "", ("#EDF2FF", "#3B5BDB")
+                colors = ("#EDF2FF", "#3B5BDB")
             if task["due"]:
                 day = date.fromisoformat(task["due"])
                 month, number = f"{day:%b}", str(day.day)
@@ -514,10 +571,18 @@ with tasks_tab:
                 f"<div class='ss-chip' style='--bg:{colors[0]};--fg:{colors[1]}'>"
                 f"<div class='ss-chip-m'>{month}</div><div class='ss-chip-d'>{number}</div></div>"
             )
-            due = f"{date.fromisoformat(task['due']):%A}" if task["due"] else "No due date yet"
+            if not task["due"]:
+                due = ":orange[No due date yet · set it in the menu]"
+            elif task["completed"]:
+                due = f":gray[Was due {date.fromisoformat(task['due']):%a}]"
+            else:
+                # The chip on the left shows the date; the row says how far away it is.
+                when = relative_due(task["due"])
+                tone = "red" if section == "Overdue" else "orange" if when.startswith("due ") else "gray"
+                due = f":{tone}[{when[0].upper() + when[1:]}]"
             kind = CATEGORY_BADGES.get(task["category"], "")
             check_badge = ":orange-badge[Check]" if task["review"] and task["due"] and not task["completed"] else ""
-            body.markdown(f"{title} {status} {kind} {check_badge}  \n:gray[{due} · {source_label(task)}]")
+            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 st.caption(task["excerpt"])
                 if task["review"]:
