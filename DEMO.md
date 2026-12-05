@@ -28,8 +28,8 @@ week and deadlines.
    the Study plan panel. Show the two planned blocks and visible conflicts.
 3. With the draft still open, change **Linear Algebra Problem Set** to
    December 10, 2026. Click **Confirm plan**. Show the stale message and the
-   changed task. Request the plan again, click Confirm, then refresh to verify
-   the saved session. Mark a task complete to show that open-task retrieval
+   changed task. Click **Replan this session**, show that the time window stays
+   the same, then confirm the revised draft and refresh to verify it. Mark a task complete to show that open-task retrieval
    now skips it.
 4. If time permits, create a manual task in chat using
    **Add an algorithms reflection due 2026-12-13.** Show its Manual entry source.

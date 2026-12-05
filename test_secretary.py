@@ -35,7 +35,9 @@ class SecretaryTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"
             import_sample_inbox(database)
-            reply = answer_question("What is due this week?", database, model=FunctionModel(model))
+            trace = []
+            reply = answer_question("What is due this week?", database, model=FunctionModel(model), trace=trace)
+            self.assertEqual(trace, [("find_tasks", "requested"), ("find_tasks", "success")])
             self.assertEqual(reply.text, "Linear Algebra Problem Set")
             self.assertEqual(reply.lookup["dated"][0]["due"], "2026-12-06")
             self.assertEqual(reply.lookup["needs_review"][0]["title"], "Homework 3")

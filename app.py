@@ -7,7 +7,7 @@ import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
 from course_source import read_course_schedule
-from secretary_agent import answer_question
+from secretary_agent import answer_question, describe_plan, replan_stale
 from tasks import (
     DEMO_DATE,
     confirmed_plans,
@@ -60,6 +60,8 @@ with chat:
         cleaned = question.strip()
         if cleaned:
             messages.append(("user", cleaned))
+            trace = []
+            st.session_state["latest_tool_trace"] = trace
             with st.chat_message("user"):
                 st.write(cleaned)
             with st.chat_message("assistant"):
@@ -70,6 +72,7 @@ with chat:
                             database,
                             pending_title=st.session_state.get("pending_title"),
                             pending_plan=st.session_state.get("pending_plan", False),
+                            trace=trace,
                         )
                         text = reply.text
                         if reply.lookup is not None:
@@ -177,7 +180,13 @@ with inbox:
                 st.rerun()
         elif status == "stale":
             changes = ", ".join(plan["changed_tasks"])
-            st.warning(f"Tasks changed: {changes}. Ask for a new draft.")
+            st.warning(f"Tasks changed: {changes}. This draft is stale.")
+            if st.button("Replan this session", key=f"replan-{plan['id']}"):
+                revised = replan_stale(database, plan["id"])
+                activity.insert(0, f"Replan · {revised['status'].replace('_', ' ')}")
+                if revised["status"] in ("draft", "plan_changed"):
+                    st.rerun()
+                st.info(describe_plan(revised, "Replan this session"))
         elif status == "confirmed":
             st.success("Plan confirmed")
         elif status == "canceled":
@@ -197,3 +206,8 @@ with inbox:
         st.caption("Task and plan activity appears here.")
     for event in activity:
         st.text(event)
+    trace = st.session_state.get("latest_tool_trace", [])
+    if trace:
+        with st.expander("Latest chat tool trace"):
+            for tool, status in trace:
+                st.text(f"{tool} · {status}")

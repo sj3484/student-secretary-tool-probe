@@ -10,13 +10,13 @@ from typing import Literal
 
 from pydantic_ai import Agent, RunContext, ToolOutput
 from pydantic_ai.exceptions import ModelUnavailableError
-from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.usage import UsageLimits
 
-from tasks import DEMO_DATE, Period, list_tasks, save_manual_task, save_plan_draft
+from tasks import DEMO_DATE, Period, latest_plan, list_tasks, save_manual_task, save_plan_draft
 
 MODEL = "gemini-3.5-flash-lite"
 BACKUP_MODEL = "gemini-3.1-flash-lite"
@@ -113,7 +113,15 @@ def propose_plan(
     return Reply(describe_plan(plan, ctx.deps.question), planning=plan)
 
 
-def build_plan(database: Path, available_minutes, day, start_time, study_date) -> dict:
+def build_plan(
+    database: Path,
+    available_minutes: int | None,
+    day: Literal["saturday", "sunday"] | None,
+    start_time: str | None,
+    study_date: str | None,
+    *,
+    replaces: int | None = None,
+) -> dict:
     if available_minutes is None:
         return {"status": "needs_availability"}
     if not 30 <= available_minutes <= 360:
@@ -176,8 +184,22 @@ def build_plan(database: Path, available_minutes, day, start_time, study_date) -
         "blocks": blocks,
         "conflicts": conflicts,
     }
-    plan_id = save_plan_draft(database, tasks, proposal)
+    if replaces is not None:
+        proposal["replaces_plan_id"] = replaces
+    plan_id = save_plan_draft(database, tasks, proposal, replaces=replaces)
+    if plan_id is None:
+        return {"status": "plan_changed"}
     return {"status": "draft", "plan_id": plan_id, **proposal}
+
+
+def replan_stale(database: Path, plan_id: int) -> dict:
+    """Reuse the original time window and recompute against current task memory."""
+    previous = latest_plan(database)
+    if previous is None or previous["id"] != plan_id or previous["status"] != "stale":
+        return {"status": "plan_changed"}
+    return build_plan(
+        database, previous["minutes"], None, previous["start"], previous["day"], replaces=plan_id
+    )
 
 
 def describe_plan(result: dict, question: str) -> str:
@@ -208,6 +230,7 @@ def describe_plan(result: dict, question: str) -> str:
             "Give a start time and a 30–360 minute session that ends on the same day.",
         ),
         "no_tasks": ("请先导入或添加一条任务，再排计划。", "Import or add a task first."),
+        "plan_changed": ("计划已更新，请查看最新草案。", "The plan changed. Review the latest draft."),
     }
     return prompts[status][0 if chinese else 1]
 
@@ -233,6 +256,7 @@ def answer_question(
     *,
     pending_title: str | None = None,
     pending_plan: bool = False,
+    trace: list[tuple[str, str]] | None = None,
     model=None,
 ) -> Reply:
     question = question.strip()
@@ -297,13 +321,19 @@ def answer_question(
         usage_limits=UsageLimits(request_limit=2, tool_calls_limit=1),
         timeout=25,
     )
+    parts = [part for message in result.new_messages() for part in message.parts]
+    if trace is not None:
+        for part in parts:
+            if isinstance(part, ToolCallPart):
+                trace.append((part.tool_name, "requested"))
+            elif isinstance(part, ToolReturnPart):
+                trace.append((part.tool_name, part.outcome))
     if isinstance(result.output, Reply):
         return result.output
     lookup = next(
         (
             part.content
-            for message in result.new_messages()
-            for part in message.parts
+            for part in parts
             if isinstance(part, ToolReturnPart) and part.tool_name == "find_tasks" and part.outcome == "success"
         ),
         None,

@@ -216,9 +216,18 @@ def task_snapshot(tasks) -> list[list]:
     return sorted([row["source_id"], row["title"], row["due"]] for row in tasks)
 
 
-def save_plan_draft(path: Path, tasks: list[dict], proposal: dict) -> int:
+def save_plan_draft(
+    path: Path, tasks: list[dict], proposal: dict, *, replaces: int | None = None
+) -> int | None:
     """Save a proposal and the task values that were used to produce it."""
     with closing(open_tasks(path)) as connection, connection:
+        if replaces is not None:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = connection.execute(
+                "SELECT id, status FROM plans ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if previous is None or previous["id"] != replaces or previous["status"] != "stale":
+                return None
         result = connection.execute(
             "INSERT INTO plans (task_snapshot, proposal) VALUES (?, ?)",
             (json.dumps(task_snapshot(tasks)), json.dumps(proposal)),

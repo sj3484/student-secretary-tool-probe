@@ -61,6 +61,8 @@ set December 8, 2026, and ask again. The Study plan panel shows the proposed
 blocks and any tasks that could not fit. Choose **Confirm plan** to make it
 official, or **Cancel draft** to end the proposal. An edit to the underlying
 tasks invalidates the draft at confirmation and names the changed tasks.
+**Replan this session** reads the updated tasks and keeps the original date,
+start time, and duration. The revised draft requires its own confirmation.
 
 Each proposed schedule covers one session in Eastern time. It defaults to
 Saturday at 14:00 and also accepts an explicit date and start time. The student
@@ -91,7 +93,8 @@ flowchart TD
     Review -->|Cancel| Canceled["End · Canceled"]
     Review -->|Confirm| Check{"Data · Tasks still match?"}
     Check -->|Yes| Saved["End · Confirmed in SQLite"]
-    Check -->|No| Stale["End · Stale, show changed tasks"]
+    Check -->|No| Stale["Stale · show changed tasks"]
+    Stale -->|Replan this session| Plan
 ```
 
 ### Guardrail boundaries
@@ -117,6 +120,23 @@ flowchart LR
 | An undated task or missing time budget | Explain the missing input. No draft is created. |
 | Task deadline changes before confirmation | Mark the draft stale and identify the changed task. A new draft can be confirmed. |
 | User cancels | The canceled draft cannot become confirmed. |
+
+## Course architecture
+
+- **Week 6, The Agentic Harness (routing and adaptive planning).** Gemini routes
+  the request to a predefined tool. SQLite holds the task and plan state. A
+  deadline or completion change is observed when the student confirms, so stale
+  plans enter a replanning branch. The application recomputes the same session
+  from the latest task records, then waits for a new approval.
+- **Week 7, Tool Calling, Frameworks, and MCP (agent stack and tool loop).**
+  [Pydantic AI](https://ai.pydantic.dev/agents/) runs Gemini calls, validates
+  typed arguments, applies the step limits, runs tools, and packages results.
+  The application's Process tier owns scheduling and the approval boundary.
+- **Weeks 8 and 10, Safety and Evaluation.** The Activity panel's **Latest chat
+  tool trace** shows requests and outcomes recorded by the framework. The
+  trace tests assert the chosen tool and result, and the replanning test reads
+  the saved plan to verify the unchanged time window, new task order, and
+  approval status. The trace stores tool names and statuses for the session.
 
 ## Original tool-calling probe
 
