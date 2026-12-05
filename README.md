@@ -236,6 +236,30 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
   python gmail_probe.py /path/to/desktop-oauth-client.json
 ```
 
+### Gmail import in the app
+
+`gmail_source.py` adds an **Import from Gmail** button. The button appears only
+when `STUDENT_SECRETARY_GMAIL_CLIENT` points to a Desktop OAuth client JSON kept
+outside this repo. The first click opens Google sign-in in the browser. Use an
+inbox that is listed as a test user on the OAuth consent screen. Access is
+`gmail.readonly` only, and the token stays in memory for the app session.
+Nothing is written to disk.
+
+The importer reads inbox messages whose subject contains
+`Student Secretary Test`. Each sentence that names a deadline becomes a task,
+so one email can add several tasks. Message bodies go only through the regex
+parser in `tasks.py` and never reach the model. Tasks already saved with the
+same title and date, from any source, are skipped. The task list labels these
+tasks **Gmail**.
+
+```powershell
+$env:STUDENT_SECRETARY_GMAIL_CLIENT = "D:\path\outside\repo\client_secret.json"
+python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730
+```
+
+`test_gmail_source.py` covers parsing, the query, re-import, and
+cross-source duplicates with a fake Gmail session.
+
 ### Deadline clarification
 
 ```sh

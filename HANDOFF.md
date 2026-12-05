@@ -60,7 +60,7 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
    - 每个组件补替代方案和权衡：为什么不用 RAG（数据是结构化字段，Week 4）、为什么每轮只调一个工具（deterministic first，Week 6/8）。
 5. **演示细节**：先导入课程表再导入样例邮件时，`HW 3` 和 `Homework 3` 同时出现，容易混淆；新用户不知道要先点 Import，界面上加提示。
 6. 合并 `review-fixes` 到 `main`（或开 PR 让组员 review）。
-7. 可选（12/14 前）：`gmail_source.py`，用 `gmail.readonly` 只拉课程相关邮件，正文只走正则解析、不进 LLM；和 Proposal 对一遍范围（Proposal PDF 还不在仓库里）。
+7. Gmail 导入：`gmail_source.py` + **Import from Gmail** 按钮已写好，有离线测试（`test_gmail_source.py`）。权限只有 `gmail.readonly`，token 只放在内存里，正文只走正则解析，不进 LLM。测试邮箱 `4995student@gmail.com` 里已经有 3 封 `Student Secretary Test - …` 邮件。**还差真实登录跑一次**：要在 Google Cloud 建 Desktop OAuth 客户端，把测试邮箱加为 test user，再设置 `$env:STUDENT_SECRETARY_GMAIL_CLIENT` 指向仓库外的 JSON。另外要和 Proposal 对一遍范围（Proposal PDF 还不在仓库里）。
 
 ## 已知限制（展示时主动说）
 

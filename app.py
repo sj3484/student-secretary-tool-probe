@@ -9,6 +9,7 @@ import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
 from course_source import read_course_schedule
+from gmail_source import authorize, client_config, fetch_gmail_records
 from secretary_agent import answer_question, describe_plan, replan_stale
 from tasks import (
     DEMO_DATE,
@@ -81,7 +82,29 @@ def source_label(task: dict) -> str:
         return "Added in chat"
     if task["source_url"]:
         return "Course schedule"
+    if task["source_id"].startswith("gmail:"):
+        return "Gmail"
     return "Email"
+
+
+def import_gmail(config: Path) -> None:
+    """Sign in once per app session (read-only), then import matching course emails."""
+    try:
+        credentials = st.session_state.get("gmail_credentials")
+        if credentials is None or not credentials.valid:
+            with st.spinner("Sign in to Gmail in the browser tab that just opened…"):
+                credentials = authorize(config)
+            st.session_state["gmail_credentials"] = credentials
+            log("Gmail · signed in with read-only access")
+        with st.spinner("Reading course emails from Gmail…"):
+            records, scanned = fetch_gmail_records(credentials, database)
+            count = import_records(database, records)
+        log(f"Gmail import · {scanned} email(s) read · {count} new task(s)")
+        st.toast(f"Imported {count} new task(s) from {scanned} Gmail message(s).", icon=":material/check:")
+    except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
+        st.session_state.pop("gmail_credentials", None)
+        log(f"Gmail import failed · {type(error).__name__} · saved tasks are still available")
+        st.toast("Gmail could not be read. Check the OAuth client and try again.", icon=":material/error:")
 
 
 def queue_suggestion() -> None:
@@ -177,6 +200,12 @@ with actions.container(horizontal=True, horizontal_alignment="right"):
         count = import_sample_inbox(database)
         log(f"Sample inbox · {count} new task(s)")
         st.toast(f"Loaded {count} new task(s) from sample emails.", icon=":material/check:")
+    gmail_client = client_config()
+    if gmail_client is not None and st.button(
+        "Import from Gmail", icon=":material/inbox:",
+        help="Read-only. Imports emails whose subject contains “Student Secretary Test”.",
+    ):
+        import_gmail(gmail_client)
 
 st.write("")
 chat_col, side_col = st.columns([1.25, 1], gap="large")
