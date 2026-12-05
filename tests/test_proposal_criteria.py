@@ -12,7 +12,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
 from streamlit.testing.v1 import AppTest
 
 from secretary.agent.planner import build_plan, replan_stale
@@ -208,6 +208,18 @@ class ScreenTest(unittest.TestCase):
             at.chat_input[0].set_value("What is due this week?").run()
         self.assertIn("The model is unavailable", self.text(at))
         self.assertIn("Lab 6", self.text(at))
+
+    def test_tool_limit_stop_is_not_reported_as_an_outage(self):
+        save_merged(self.database, message_records("m1", "Lab", "Lab 6 is due December 9."))
+        error = UsageLimitExceeded("The next tool call(s) would exceed the tool_calls_limit of 1 (tool_calls=2)")
+        with patch("secretary.agent.secretary_agent.answer_question", side_effect=error):
+            at = self.page()
+            at.chat_input[0].set_value("My chemistry quiz is due 2026-12-11, right?").run()
+        text = self.text(at)
+        self.assertNotIn("The model is unavailable", text)
+        self.assertIn("stopped without changing anything", text)
+        self.assertTrue(any("one tool call per message" in c.value for c in at.caption))
+        self.assertEqual([task["title"] for task in list_tasks(self.database)], ["Lab 6"])
 
 
 if __name__ == "__main__":

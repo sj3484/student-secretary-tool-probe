@@ -332,7 +332,8 @@ section 6.3).
 | Failure | Behavior | Where |
 | --- | --- | --- |
 | Primary Gemini model unavailable | Fallback model is tried | `FallbackModel` in `secretary_agent.py` |
-| Quota (HTTP 429), other model errors, tool-limit exceeded | Fixed message; tasks, plans, and imports keep working | `run_chat` in `ui/app.py` |
+| Quota (HTTP 429), other model errors | Fixed message; tasks, plans, and imports keep working | `run_chat` in `ui/app.py` |
+| Model asks for a second tool call in one turn | The run stops before that call. Chat says nothing was changed and suggests one request at a time; Activity logs a policy stop, not a model error | `run_chat` in `ui/app.py` |
 | No API key | Chat explains that a Gemini key is required | `answer_question` |
 | Course page offline or layout changed | Bundled snapshot, labeled as such | `pipeline.read_course_schedule`, `schedule_parser` |
 | Gmail token expired, sign-in canceled, Gmail API error | Signs out or shows a toast; saved tasks remain | `gmail_account`, `run_gmail_import` |
@@ -346,16 +347,19 @@ section 6.3).
 or an exhausted free tier never locks the student out of their deadlines. The
 demo can run offline except for chat.
 
-**Limitations.** The "model unavailable" message is also shown when the model
-exceeds the one-tool-call limit, which is misleading: it is a policy stop, not
-an outage (section 6.3).
+**Limitations.** The one-call limit still ends a turn that genuinely needs two
+tools ("look up, then plan"); the student has to ask in two messages (section
+6.3).
 
 ### 4.5 Front end
 
 **What.** A single Streamlit page (`secretary/ui/app.py`):
 
 - **Data sources card**: Gmail sign-in and import, course schedule, sample
-  emails, each showing how many saved tasks came from it.
+  emails, each showing how many saved tasks came from it. On first run, when
+  nothing is saved, **Import course schedule** is highlighted and a **Start
+  here** banner explains the three imports; a chat reply in that state ends
+  with a pointer to them.
 - **Summary tiles and reminder banner**: due this week, overdue, needing a
   date, completed; a banner for tasks due today or tomorrow, overdue tasks,
   and tasks flagged for review.
@@ -559,6 +563,10 @@ database, and reply. Graders check:
   model is unavailable". The safety property held, but the message is wrong:
   it should say the question could not be answered and offer the task list.
   Catching this case separately from provider errors is a small fix.
+  *Fixed after this run:* the app now catches the limit separately. Chat
+  says it stopped without changing anything and suggests asking one thing at a
+  time, and Activity logs a policy stop (`test_tool_limit_stop_is_not_reported_as_an_outage`).
+  Transcript 3 was recorded before the fix and shows the old message.
 - **Output check replacements.** In `negated-add` and `false-premise` the model
   wrote an answer mentioning a date it had not retrieved (the date from the
   student's question). The check replaced it with the tool's data. The student
@@ -669,7 +677,7 @@ shows ambiguity handled by asking instead of guessing, twice: a vague date is
 not saved until the student gives one, and a missing time budget is asked for
 and then read by a rule without a second model call. Transcript 3 shows the
 safety boundaries: the injection adds nothing, the false premise stops at the
-tool limit with no write (and the misleading message from section 6.3), chat
+tool limit with no write (with the old message, since fixed; section 6.3), chat
 approval is refused, and a deadline changed under a draft makes it stale
 until the student replans and confirms.
 
@@ -681,8 +689,6 @@ until the student replans and confirms.
 - **Extraction coverage.** Unusual phrasings are missed; an LLM fallback that
   proposes tasks for the student to approve would raise recall without
   trusting the model's output.
-- **Tool-limit message.** Distinguish the one-call limit from provider
-  failures (section 6.3).
 - **Planning.** One session per request and one hour per task. Splitting large
   tasks, learning durations from completed work, and protected hours were
   proposed but not built.

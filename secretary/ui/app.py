@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import streamlit as st
-from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
+from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UsageLimitExceeded
 
 from secretary.agent.planner import describe_plan, replan_stale
 from secretary.agent.secretary_agent import answer_question
@@ -71,6 +71,9 @@ st.html(
       .ss-remind { background: #FFE3E3; border: 1px solid #FFA8A8; color: #5C1A1A; }
       .ss-remind-urgent { background: #FFF3BF; border: 1px solid #FFD43B; color: #4A3A0E; }
       .ss-bell { font-size: 1.1rem; line-height: 1.4; }
+      .ss-start { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.7rem 1rem; border-radius: 12px;
+        margin: 0.2rem 0 0.6rem; font-size: 0.92rem; line-height: 1.5;
+        background: #EDF2FF; border: 1px solid #BAC8FF; color: #1C2B6B; }
 
       /* Source tiles */
       [class*="st-key-tile-"] { background: #F2F4F7; border: 1px solid #D0D5DD; border-radius: 12px;
@@ -305,6 +308,16 @@ def run_chat(question: str) -> tuple[str, str]:
             message = "The model is unavailable. Your tasks are still in the Tasks panel."
         log("Model error · saved tasks are still available")
         return message, "Model unavailable"
+    except UsageLimitExceeded:
+        # A policy stop, not an outage: the model asked for a second tool call in one turn.
+        # The limit fires before that call runs, so nothing was written.
+        log("Stopped · the request needed more than one tool call · nothing was saved")
+        return (
+            "I couldn't answer that in one step, so I stopped without changing anything. "
+            "Try one request at a time, for example “What is due this week?” and then "
+            "“Plan two hours this weekend.” Your saved tasks are in the Tasks panel.",
+            "Stopped · one tool call per message · nothing saved",
+        )
     except (AgentRunError, OSError):
         log("Model error · saved tasks are still available")
         return "The model is unavailable. Your tasks are still in the Tasks panel.", "Model unavailable"
@@ -343,7 +356,13 @@ def run_chat(question: str) -> tuple[str, str]:
         steps.append("Handled by an app rule" if not trace else "No tool needed")
     for step in steps:
         log(step)
-    return reply.text, " → ".join(steps)
+    text = reply.text
+    if reply.creation is None and not list_tasks(database, "all"):
+        text += (
+            "\n\n**You have no saved tasks yet.** Start with **Import course schedule** or "
+            "**Load sample emails** at the top of the page, then ask again."
+        )
+    return text, " → ".join(steps)
 
 
 # Header
@@ -359,6 +378,9 @@ with today.container(horizontal=True, horizontal_alignment="right"):
         f"<span class='ss-today'><span class='ss-dot'></span>Today · "
         f"{DEMO_DATE:%a, %b} {DEMO_DATE.day}, {DEMO_DATE.year}</span>"
     )
+
+# First run: nothing is saved yet, so point a new user at the imports before anything else.
+first_run = not list_tasks(database, "all")
 
 # Data sources: Gmail (each student signs in with their own Google account, read-only),
 # the public course schedule, and the synthetic sample emails.
@@ -396,7 +418,10 @@ with st.container(key="card-sources"):
             "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#EDF2FF'>🎓</span>Course schedule</div>"
             "<p class='ss-tile-text'>COMS 4995-15 homework and project deadlines from the public schedule.</p>"
         )
-        if st.button("Import course schedule", icon=":material/school:"):
+        if st.button(
+            "Import course schedule", icon=":material/school:",
+            type="primary" if first_run else "secondary",
+        ):
             try:
                 with st.spinner("Reading the public course schedule…"):
                     count, mode = import_course_schedule(database)
@@ -448,6 +473,14 @@ st.html(
     )
     + "</div>"
 )
+
+if not all_tasks:
+    st.html(
+        "<div class='ss-start'><span class='ss-bell'>👆</span><div><b>Start here:</b> bring in your "
+        "deadlines first. <b>Import course schedule</b> is the quickest; <b>Load sample emails</b> "
+        "shows date checks and payment-link warnings; Gmail imports your own mail (read-only). "
+        "Then ask in chat what is due or ask for a study plan.</div></div>"
+    )
 
 # In-app reminders: what is overdue, and what is due today or tomorrow (relative to the demo date).
 tomorrow = (DEMO_DATE + timedelta(days=1)).isoformat()

@@ -99,6 +99,28 @@ class TaskScreenTest(unittest.TestCase):
         self.assertIn("Due soon:</b> Lab report (tomorrow)", text)
         self.assertIn("Overdue:</b> Old essay", text)
 
+    def test_first_run_points_to_the_imports(self):
+        at = self.page()
+        self.assertIn("Start here:", self.html(at))
+        course = next(b for b in at.button if b.label == "Import course schedule")
+        self.assertEqual(course.proto.type, "primary")
+
+    def test_start_banner_leaves_once_tasks_exist(self):
+        save_manual_task(self.database, "Final paper", date(2026, 12, 14))
+        at = self.page()
+        self.assertNotIn("Start here:", self.html(at))
+        course = next(b for b in at.button if b.label == "Import course schedule")
+        self.assertEqual(course.proto.type, "secondary")
+
+    def test_chat_with_no_saved_tasks_suggests_importing(self):
+        from types import SimpleNamespace
+        reply = SimpleNamespace(text="You have no tasks due this week.", lookup=None, creation=None,
+                                planning=None, check=None)
+        with patch("secretary.agent.secretary_agent.answer_question", return_value=reply):
+            at = self.page()
+            at.chat_input[0].set_value("What is due this week?").run()
+        self.assertTrue(any("You have no saved tasks yet" in m.value for m in at.markdown))
+
     def test_no_reminder_when_nothing_is_close(self):
         save_manual_task(self.database, "Final paper", date(2026, 12, 14))
         self.assertNotIn("Due soon", self.html(self.page()))
