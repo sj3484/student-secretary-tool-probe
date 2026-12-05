@@ -152,7 +152,7 @@ class ScreenTest(unittest.TestCase):
     def import_gmail(self, at, messages):
         with patch("secretary.pipeline.read_messages", return_value=messages), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Import from Gmail").click().run()
+            next(b for b in at.button if b.label == "Check for new emails").click().run()
         return at
 
     def test_full_path_input_dashboard_reminder_revised_plan(self):
@@ -196,7 +196,7 @@ class ScreenTest(unittest.TestCase):
         at = self.page(signed_in=True)
         with patch("secretary.pipeline.read_messages", side_effect=OSError("network down")), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Import from Gmail").click().run()
+            next(b for b in at.button if b.label == "Check for new emails").click().run()
         self.assertIn("Lab 6", self.text(at))
         self.assertTrue(any("Gmail could not be read" in t.value for t in at.toast))
 

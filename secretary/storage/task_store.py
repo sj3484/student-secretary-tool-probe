@@ -77,6 +77,24 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
+    # Every Gmail message the app has read, with what came of it, so a check only processes new mail
+    # and the student can see which emails produced no task.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS seen_messages (
+          account TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          result TEXT NOT NULL,
+          tasks TEXT NOT NULL,
+          checked_at INTEGER NOT NULL,
+          PRIMARY KEY (account, message_id)
+        )
+        """
+    )
+    # When each Gmail account was last checked (Unix seconds). Kept apart from preferences so a check
+    # never makes a plan draft stale.
+    connection.execute("CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
     if not set(ADDED_COLUMNS).issubset(columns):
         with connection:
@@ -510,3 +528,36 @@ def load_corrections(path: Path) -> dict[str, dict]:
             row["key"]: {"title": row["title"], "category": row["category"]}
             for row in connection.execute("SELECT key, title, category FROM corrections")
         }
+
+
+# Gmail checks
+def seen_message_ids(path: Path, account: str) -> set[str]:
+    with closing(open_tasks(path)) as connection:
+        return {row["message_id"] for row in connection.execute(
+            "SELECT message_id FROM seen_messages WHERE account = ?", (account,))}
+
+
+def record_seen(path: Path, account: str, results: list[dict], checked_at: int) -> None:
+    with closing(open_tasks(path)) as connection, connection:
+        connection.executemany(
+            """
+            INSERT INTO seen_messages (account, message_id, subject, result, tasks, checked_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account, message_id) DO NOTHING
+            """,
+            [(account, r["id"], r["subject"], r["result"], json.dumps(r["tasks"]), checked_at) for r in results],
+        )
+
+
+def last_gmail_check(path: Path, account: str) -> int | None:
+    with closing(open_tasks(path)) as connection:
+        row = connection.execute("SELECT value FROM sync_state WHERE key = ?", (f"gmail:{account}",)).fetchone()
+    return int(row["value"]) if row else None
+
+
+def set_gmail_check(path: Path, account: str, checked_at: int) -> None:
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (f"gmail:{account}", str(checked_at)),
+        )

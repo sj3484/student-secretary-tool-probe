@@ -333,10 +333,34 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
 
 Every student signs in with their own Google account. The Gmail bar under the
 title always shows **Sign in with Google**. Signing in opens Google's page in
-the browser, then the bar shows the signed-in address with **Import from Gmail**
-and **Sign out**. Access is `gmail.readonly`: the app can read mail, never send,
+the browser, then the bar shows the signed-in address with **Check for new
+emails**, **Read from a date**, and **Sign out**. Access is `gmail.readonly`: the app can read mail, never send,
 change, or delete it. The token stays in memory for the browser session (about
 an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
+
+**Checking for new mail.** Signing in checks right away. The first check reads
+the last 14 days; later checks read what arrived since the previous check, and
+emails already read are skipped (their bodies are not downloaded again). If the
+previous check is more than 7 days old, the app asks whether to read the whole
+gap or only the last 7 days. **Read from a date** reads back to any date in the
+last 60 days. Each check lists every new email with its result: new task, date
+updated, already saved, or **No deadline found** with a link to open the email,
+so a missed deadline is visible instead of silent. One check reads at most 100
+new emails; if more match, the next check continues with the rest.
+
+**Which emails are read.** The search defaults to the synthetic test emails,
+`in:inbox subject:"Student Secretary Test"`. For real course mail set
+`STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
+
+| Search | Reads |
+| --- | --- |
+| `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms |
+| `label:Courses` | Mail the student has labeled Courses in Gmail |
+
+A wider search misses fewer course emails but reads more unrelated mail; the
+current search is shown under the Gmail buttons. An email that arrives right at
+the boundary of a check may not be searchable yet and can be missed (no overlap
+is read).
 
 **One-time setup per computer (the app's OAuth client, not each student's).**
 Sign-in goes through one Google Cloud OAuth client that belongs to the app.

@@ -15,7 +15,15 @@ from secretary.processing.schedule_parser import parse_course_schedule
 from secretary.sources.course_schedule import fetch_schedule_html, load_snapshot
 from secretary.sources.gmail import read_messages
 from secretary.sources.sample_inbox import SAMPLE_INBOX
-from secretary.storage.task_store import import_records, list_tasks, load_corrections, update_task_due
+from secretary.storage.task_store import (
+    import_records,
+    list_tasks,
+    load_corrections,
+    record_seen,
+    seen_message_ids,
+    set_gmail_check,
+    update_task_due,
+)
 
 
 def read_course_schedule() -> tuple[list[dict], str]:
@@ -70,3 +78,73 @@ def import_gmail(credentials, database: Path) -> tuple[int, int]:
     with AuthorizedSession(credentials) as session:
         records, scanned = gmail_records(session)
     return save_merged(database, records), scanned
+
+
+FIRST_CHECK_DAYS = 14  # A first check reads this far back.
+ASK_AFTER_DAYS = 7  # A longer gap since the last check asks the student how far back to read.
+MAX_BACKFILL_DAYS = 60  # The earliest date a student can choose to read from.
+
+
+def check_window(last_check: int | None, now: int) -> tuple[str, int]:
+    """Where the next check starts: ("first", 14 days ago), ("since", last check), or ("ask", last check)
+    when the last check is more than 7 days old and the student should choose."""
+    if last_check is None:
+        return "first", now - FIRST_CHECK_DAYS * 86400
+    if now - last_check > ASK_AFTER_DAYS * 86400:
+        return "ask", last_check
+    return "since", last_check
+
+
+def process_messages(database: Path, messages: list[tuple[str, str, str]]) -> list[dict]:
+    """Parse and save each message on its own, and say what it produced: new tasks, a changed date,
+    tasks already saved, or no deadline found."""
+    results = []
+    for message_id, subject, body in messages:
+        records = message_records(message_id, subject, body)
+        if not records:
+            results.append({"id": message_id, "subject": subject, "result": "no_deadline", "tasks": []})
+            continue
+        before = {task["source_id"]: task["due"] for task in list_tasks(database)}
+        save_merged(database, records)
+        after = list_tasks(database)
+        added = [task["title"] for task in after if task["source_id"] not in before]
+        updated = [task["title"] for task in after if task["source_id"] in before and before[task["source_id"]] != task["due"]]
+        if added:
+            result, titles = "added", added + updated
+        elif updated:
+            result, titles = "updated", updated
+        else:
+            result, titles = "known", [record["title"] for record in records]
+        results.append({"id": message_id, "subject": subject, "result": result, "tasks": titles, "added": len(added), "updated": len(updated)})
+    return results
+
+
+def check_gmail_session(session, database: Path, account: str, *, after: int, now: int) -> dict:
+    """Read the messages received after `after` that were not read before, save their tasks, and report
+    one line per new message."""
+    seen = seen_message_ids(database, account)
+    stats: dict = {}
+    messages = read_messages(session, after=after, skip=seen, stats=stats)
+    messages = [message for message in messages if message[0] not in seen]
+    results = process_messages(database, messages)
+    record_seen(database, account, results, now)
+    if not stats.get("more"):
+        # With messages left over, the window stays where it was, so the next check continues
+        # with the older unread ones (the ones read now are skipped as seen).
+        set_gmail_check(database, account, now)
+    return {
+        "after": after,
+        "checked_at": now,
+        "messages": results,
+        "added": sum(r.get("added", 0) for r in results),
+        "updated": sum(r.get("updated", 0) for r in results),
+        "no_deadline": sum(r["result"] == "no_deadline" for r in results),
+        "more": bool(stats.get("more")),
+    }
+
+
+def check_gmail(credentials, database: Path, account: str, *, after: int, now: int) -> dict:
+    from google.auth.transport.requests import AuthorizedSession
+
+    with AuthorizedSession(credentials) as session:
+        return check_gmail_session(session, database, account, after=after, now=now)

@@ -8,6 +8,7 @@ read and update the storage layer directly.
 import html
 import os
 import re
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -18,15 +19,23 @@ from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
 from secretary.agent.secretary_agent import answer_question
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE
-from secretary.pipeline import import_course_schedule, import_gmail, import_sample_inbox
+from secretary.pipeline import (
+    ASK_AFTER_DAYS,
+    MAX_BACKFILL_DAYS,
+    check_gmail,
+    check_window,
+    import_course_schedule,
+    import_sample_inbox,
+)
 from secretary.processing.email_parser import gmail_link, link_problem
-from secretary.sources.gmail import client_config, revoke, sign_in
+from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
 from secretary.storage.task_store import (
     CATEGORIES,
     PROTECTED_DAYS,
     confirmed_plans,
     correct_task,
     delete_task,
+    last_gmail_check,
     latest_plan,
     list_steps,
     list_tasks,
@@ -251,6 +260,7 @@ def sign_in_gmail() -> None:
     st.session_state["gmail_account"] = email
     st.session_state.pop("gmail_setup_missing", None)
     log(f"Gmail · signed in as {email} · read-only")
+    start_gmail_check(email)  # Signing in checks for new mail right away.
 
 
 def sign_out_gmail() -> None:
@@ -260,15 +270,62 @@ def sign_out_gmail() -> None:
     forget_gmail()
 
 
-def run_gmail_import() -> None:
+def ago(seconds: int) -> str:
+    if seconds < 90:
+        return "just now"
+    if seconds < 5400:
+        return f"{round(seconds / 60)} min ago"
+    if seconds < 2 * 86400:
+        return f"{round(seconds / 3600)} h ago"
+    return f"{round(seconds / 86400)} days ago"
+
+
+def start_gmail_check(account: str) -> None:
+    """Check from the last check (or 14 days back the first time). After a gap of more than a week,
+    ask the student how far back to read instead of reading."""
+    kind, after = check_window(last_gmail_check(database, account), int(time.time()))
+    if kind == "ask":
+        st.session_state["gmail_ask_since"] = after
+        log(f"Gmail · last check {ago(int(time.time()) - after)} · asking how far back to read")
+        return
+    run_gmail_check(account, after)
+
+
+def run_gmail_check(account: str, after: int) -> None:
+    st.session_state.pop("gmail_ask_since", None)
     try:
-        with st.spinner("Reading course emails from Gmail…"):
-            count, scanned = import_gmail(st.session_state["gmail_credentials"], database)
-        log(f"Gmail import · {scanned} email(s) read · {count} task(s) added or updated")
-        st.toast(f"{count} task(s) added or updated from {scanned} Gmail message(s).", icon=":material/check:")
+        with st.spinner("Checking Gmail for new course emails…"):
+            report = check_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
     except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
-        log(f"Gmail import failed · {type(error).__name__} · saved tasks are still available")
+        log(f"Gmail check failed · {type(error).__name__} · saved tasks are still available")
         st.toast("Gmail could not be read. Sign in again and retry.", icon=":material/error:")
+        return
+    st.session_state["gmail_report"] = report
+    summary = gmail_summary(report)
+    log(f"Gmail check · {summary}")
+    st.toast(summary, icon=":material/inbox:" if report["messages"] else ":material/check:")
+
+
+def gmail_summary(report: dict) -> str:
+    count = len(report["messages"])
+    if not count:
+        return "No new emails"
+    parts = [f"{count} new email{'s' if count != 1 else ''}"]
+    if report["added"]:
+        parts.append(f"{report['added']} task{'s' if report['added'] != 1 else ''} added")
+    if report["updated"]:
+        parts.append(f"{report['updated']} date{'s' if report['updated'] != 1 else ''} updated")
+    if report["no_deadline"]:
+        parts.append(f"{report['no_deadline']} with no deadline found")
+    return " · ".join(parts)
+
+
+RESULT_TEXT = {
+    "added": ":green[New task]",
+    "updated": ":blue[Date updated]",
+    "known": ":gray[Already saved]",
+    "no_deadline": ":orange[No deadline found · check it yourself]",
+}
 
 
 def queue_suggestion() -> None:
@@ -410,13 +467,45 @@ with st.container(key="card-sources"):
             who.markdown(f"**Gmail** · :green-badge[Connected]  \nSigned in as {safe(account)} :gray[· read-only]")
             with st.container(horizontal=True):
                 if st.button(
-                    "Import from Gmail", icon=":material/inbox:", type="primary",
-                    help="Imports inbox emails whose subject contains “Student Secretary Test”.",
+                    "Check for new emails", icon=":material/inbox:", type="primary",
+                    help="Reads course emails received since the last check. Already-read emails are skipped.",
                 ):
-                    run_gmail_import()
+                    start_gmail_check(account)
+                with st.popover("Read from a date", icon=":material/history:", type="tertiary"):
+                    today = date.today()
+                    since_day = st.date_input(
+                        "Read emails received since", value=today - timedelta(days=14),
+                        min_value=today - timedelta(days=MAX_BACKFILL_DAYS), max_value=today, key="gmail-since",
+                    )
+                    if st.button("Read from this date", key="gmail-since-go", type="primary"):
+                        run_gmail_check(account, int(datetime.combine(since_day, datetime.min.time()).timestamp()))
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
                     st.rerun()
+            if (asked := st.session_state.get("gmail_ask_since")) is not None:
+                days = round((time.time() - asked) / 86400)
+                st.info(f"Your last Gmail check was {days} days ago. Read all {days} days, or only the last {ASK_AFTER_DAYS}?")
+                read_all, read_week = st.columns(2)
+                if read_all.button(f"Read all {days} days", key="gmail-ask-all", width="stretch"):
+                    run_gmail_check(account, asked)
+                if read_week.button(f"Only the last {ASK_AFTER_DAYS} days", key="gmail-ask-week", width="stretch"):
+                    run_gmail_check(account, int(time.time()) - ASK_AFTER_DAYS * 86400)
+            last = last_gmail_check(database, account)
+            st.caption(
+                (f"Last checked {ago(int(time.time()) - last)}" if last else "Not checked yet")
+                + f" · filter: `{gmail_query()}`"
+            )
+            report = st.session_state.get("gmail_report")
+            if report:
+                with st.expander(f"Last check · {gmail_summary(report)}", expanded=bool(report["no_deadline"])):
+                    if not report["messages"]:
+                        st.caption("No emails arrived since the previous check.")
+                    for item in report["messages"]:
+                        titles = f" · {safe(', '.join(item['tasks']))}" if item["tasks"] else ""
+                        link = gmail_link(item["id"], account)
+                        st.markdown(f"✉ {safe(item['subject'] or '(no subject)')}  \n{RESULT_TEXT[item['result']]}{titles} · [open]({link})")
+                    if report["more"]:
+                        st.warning("More emails matched than one check reads. Check again to continue.")
         saved_slots = {"Gmail": st.empty()}
     with course_col, st.container(key="tile-course"):
         st.html(

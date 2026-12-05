@@ -51,7 +51,7 @@ category, link, review}`. Pure functions. Email text is parsed with regexes and 
 
 | File | Does |
 | --- | --- |
-| `pipeline.py` | One function per source that runs ① → ② → ③: `import_course_schedule`, `import_sample_inbox`, `import_gmail`. All of them go through `save_merged`, which applies `merge_records` and saves new tasks and deadline updates. A deadline update marks any draft that used the task stale. |
+| `pipeline.py` | One function per source that runs ① → ② → ③: `import_course_schedule`, `import_sample_inbox`, and `check_gmail` (reads only mail since the last check, skips messages already read, and returns one result per email; `check_window` decides how far back to read). All of them go through `save_merged`, which applies `merge_records` and saves new tasks and deadline updates. A deadline update marks any draft that used the task stale. |
 | `config.py` | `DEMO_DATE` (2026-12-04, used to resolve "this week"), the default database `.local/tasks.sqlite3`, the OAuth client file `.local/gmail_client.json`, and the study-planning defaults (8-hour daily maximum, 30-minute minimum, one hour per task, 14:00 start, what "all day" means). |
 
 ## Where the old files went
@@ -61,6 +61,6 @@ category, link, review}`. Pure functions. Email text is parsed with regexes and 
 | `secretary_agent.py` | `agent/secretary_agent.py` (tools and routing), `agent/planner.py`, `agent/guardrails.py` |
 | `tasks.py` | `storage/task_store.py`, `processing/email_parser.py` (`parse_email_task`), `pipeline.py` (`import_sample_inbox`), `config.py` (`DEMO_DATE`), `sources/sample_inbox.py` (`SAMPLE_INBOX`) |
 | `course_source.py` | `sources/course_schedule.py` (fetch, snapshot), `processing/schedule_parser.py` (parse), `pipeline.py` (`read_course_schedule`) |
-| `gmail_source.py` | `sources/gmail.py` (OAuth, read), `processing/email_parser.py` (`message_records`), `pipeline.py` (`gmail_records`, `import_gmail`) |
+| `gmail_source.py` | `sources/gmail.py` (OAuth, read), `processing/email_parser.py` (`message_records`), `pipeline.py` (`gmail_records`, `check_gmail`) |
 | `sample_message.py` | `sources/sample_inbox.py` |
 | `app.py` | `ui/app.py` (root `app.py` is now a launcher) |

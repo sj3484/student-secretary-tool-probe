@@ -15,7 +15,7 @@ COMS 4995-15 Designing LLM Agents 期末项目。本文件给接手的人（或 
   - **输出校验**（`secretary/agent/guardrails.py`，由 `secretary/agent/secretary_agent.py` 调用）：lookup 回答里的日期必须来自 `find_tasks` 的结果，而且不能声称已添加、确认或删除了什么。否则就换成根据工具结果生成的列表，Activity 里会显示这次替换。
   - **真实模型 end-to-end 评估**：`evaluation/agent_eval.py` + `evaluation/agent_cases.json`（22 例：10 intended / 5 edge / 7 adversarial），用 `evaluate.py --live` 运行。
   - **离线测试** `tests/test_agent_eval.py`：验证判分器本身，并验证"即使模型每次都要求调用 create_task，只读用例里也写不进数据库"。
-  - **Gmail 导入**：`secretary/sources/gmail.py` + `secretary/pipeline.py` 和 **Import from Gmail** 按钮，见下面第 7 项。
+  - **Gmail 导入**：`secretary/sources/gmail.py` + `secretary/pipeline.py` 和 **Check for new emails** 按钮，见下面第 7 项。
   - **目录整理**：核心代码按工作流分层放进 `secretary/`：① `sources/` 获取数据 → ② `processing/` 处理数据 → ③ `storage/` 存储 → ④ `agent/` agent 使用数据 → ⑤ `ui/` 界面，`pipeline.py` 串起导入流程（①→②→③）。另外分出 `evaluation/`、`experiments/`、`tests/`、`docs/` 四个文件夹，每个文件夹都有 README。根目录的 `app.py` 现在只是启动器（实际界面在 `secretary/ui/app.py`），`evaluate.py` 也留在根目录，启动和评估命令都没变。新旧文件对照见 `secretary/README.md`。
 - 已有证据：
   - parser benchmark 50 例（含 10 封无关邮件，proposal 要求 ≥30）：recall / precision / 明确日期准确率 / 链接准确率 / 类别准确率全是 1.0，需复核标记全部抓到且没有误标（`evaluation/results.json`）。注意：12/5 新增的 18 例是边写提取器边写的，不算 held-out；设计文档里最好请组员不看 `secretary/processing/` 另写 15–20 封，单独报告分数。
@@ -73,7 +73,9 @@ python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --b
 7. **Gmail 登录和导入**：
    - **已完成：**
      - 标题下面有一个常驻的 Gmail 栏，每个用户都用自己的 Google 账号登录。
-     - 登录后显示当前账号，并提供 **Import from Gmail** 和 **Sign out** 两个按钮。
+     - 登录后显示当前账号，并提供 **Check for new emails**、**Read from a date** 和 **Sign out**。
+     - **12/5 晚改成增量检查**（`tests/test_gmail_check.py`）：登录后自动检查一次；第一次读最近 14 天，之后从上次检查的时间开始读；距上次超过 7 天时问学生读全部还是只读 7 天；**Read from a date** 可往前最多 60 天。读过的邮件记在 `seen_messages` 表里，不再下载正文。每次检查逐封列出结果：新任务 / 日期更新 / 已存在 / **没找到截止日期**（附 Gmail 链接），漏提取的邮件学生能看到。一次最多读 100 封新邮件，有剩余时不推进检查时间，下次接着读。
+     - 搜索条件可配置：默认 `in:inbox subject:"Student Secretary Test"`（演示用），真实使用设 `STUDENT_SECRETARY_GMAIL_QUERY`，例子见 README。没有做重叠读取，边界上刚到的邮件可能漏掉（已写进 README）。
      - Sign out 时会向 Google 撤销 token。
      - 权限只有 `gmail.readonly`，token 只放在内存里（大约 1 小时）。
      - 邮件正文只走正则解析，不进 LLM。

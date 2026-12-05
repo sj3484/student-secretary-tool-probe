@@ -10,5 +10,5 @@ from the repository root so they can import `secretary`.
 | `date_interaction.py` | For an email with no exact date, should the app ask during import or before planning? Streamlit prototype of both flows. | `python -m streamlit run experiments/date_interaction.py` |
 
 `gmail_probe.py` searches for mail the inbox sent to itself. To read course
-mail sent from another address, use the app's **Import from Gmail** button
+mail sent from another address, use the app's **Check for new emails** button
 (`secretary/sources/gmail.py`, run through `secretary/pipeline.py`).

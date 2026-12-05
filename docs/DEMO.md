@@ -71,7 +71,10 @@ Checklist for the night before:
      step that runs out of time is marked *part 1* and listed as partly
      scheduled with the minutes still needed. Point out that the model only
      chose `propose_plan(360, saturday, 10:00)`; every block came from code.
-5. With Gmail signed in, click **Import from Gmail**. Open a Gmail task's menu
+5. Sign in with Google; the app checks right away. Open the **Last check** list:
+   each new email shows its result, and an email with no deadline is marked
+   **No deadline found** with a link to open it. Click **Check for new emails**
+   again to show "No new emails". Open a Gmail task's menu
    and click **Open email in Gmail** to show the source link. If the test
    mailbox holds a payment notice with a look-alike link, show the orange
    **Check** badge, the reminder line, and that the link is shown as text, not a

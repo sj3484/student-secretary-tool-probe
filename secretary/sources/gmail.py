@@ -17,8 +17,16 @@ MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 CLIENT_ENV = "STUDENT_SECRETARY_GMAIL_CLIENT"
+# Which emails the app reads. The default matches the synthetic test emails; for real course mail set
+# STUDENT_SECRETARY_GMAIL_QUERY, for example 'in:inbox from:(columbia.edu OR edstem.org)' or 'label:Courses'.
 QUERY = 'in:inbox subject:"Student Secretary Test"'
-MAX_MESSAGES = 20
+QUERY_ENV = "STUDENT_SECRETARY_GMAIL_QUERY"
+MAX_MESSAGES = 100  # Per check; the result says when more matched.
+
+
+def gmail_query() -> str:
+    """The search the app runs: the environment variable if set, else the demo default."""
+    return os.environ.get(QUERY_ENV, "").strip() or QUERY
 
 
 def client_config() -> Path | None:
@@ -97,17 +105,49 @@ def plain_text(part):
     return ""
 
 
-def read_messages(session, query: str = QUERY, limit: int = MAX_MESSAGES) -> list[tuple[str, str, str]]:
-    """Return (id, subject, plain-text body) for inbox messages matching the query."""
-    response = session.get(MESSAGES_URL, params={"q": query, "maxResults": limit}, timeout=10)
-    response.raise_for_status()
+def read_messages(
+    session,
+    query: str | None = None,
+    limit: int = MAX_MESSAGES,
+    *,
+    after: int | None = None,
+    skip=frozenset(),
+    stats: dict | None = None,
+) -> list[tuple[str, str, str]]:
+    """Return (id, subject, plain-text body) for messages matching the query.
+
+    after: only messages Gmail received after this Unix time (seconds).
+    skip: message IDs already read; their bodies are not downloaded again and they do not count toward the limit.
+    stats, if given, receives how many unread messages were read and whether more remain.
+    """
+    search = query or gmail_query()
+    if after is not None:
+        search += f" after:{int(after)}"
+    # List newest first, page by page, until `limit` unread messages are found or the list ends.
+    unread: list[str] = []
+    page_token = None
+    while True:
+        params = {"q": search, "maxResults": 100}
+        if page_token:
+            params["pageToken"] = page_token
+        response = session.get(MESSAGES_URL, params=params, timeout=10)
+        response.raise_for_status()
+        page = response.json()
+        unread += [entry["id"] for entry in page.get("messages", []) if entry["id"] not in skip]
+        page_token = page.get("nextPageToken")
+        if not page_token or len(unread) >= limit:
+            break
+    more = len(unread) > limit or bool(page_token)
+    ids = unread[:limit]
+    if stats is not None:
+        stats.update(unread=len(ids), more=more)
     messages = []
-    for entry in response.json().get("messages", []):
-        response = session.get(f"{MESSAGES_URL}/{entry['id']}", params={"format": "full"}, timeout=10)
+    for message_id in ids:
+        response = session.get(f"{MESSAGES_URL}/{message_id}", params={"format": "full"}, timeout=10)
         response.raise_for_status()
         payload = response.json().get("payload", {})
         subject = next(
             (h["value"] for h in payload.get("headers", []) if h["name"].lower() == "subject"), ""
         )
-        messages.append((entry["id"], subject, plain_text(payload)))
+        messages.append((message_id, subject, plain_text(payload)))
     return messages

@@ -55,8 +55,13 @@ The student interacts in three ways: import buttons, chat, and panel actions
 (check off, edit date, delete, confirm/cancel/replan). Only chat goes through
 the model.
 
-1. **Import.** **Import from Gmail** reads inbox messages whose subject
-   contains `Student Secretary Test` with a read-only token. Each body goes
+1. **Import.** Signing in, or **Check for new emails**, reads the inbox
+   messages that match the configured search (default: subject contains
+   `Student Secretary Test`; `STUDENT_SECRETARY_GMAIL_QUERY` changes it) and
+   arrived since the last check (14 days the first time), with a read-only
+   token. Messages already read are skipped via the `seen_messages` table, and
+   the check lists one result per new email, including emails where no deadline
+   was found. Each body goes
    through the regex extractor (`secretary/processing/email_parser.py`), which
    finds every deadline, payment, appointment, and form sentence and returns
    task records. Dates are resolved by `processing/dates.py`; anything relative
@@ -238,7 +243,12 @@ patterns reaches the proposal's targets (section 6).
 **Limitations.** Phrasings outside the patterns are missed. The benchmark was
 written alongside the extractor, so it measures coverage of supported formats,
 not generalization (section 6.1). The Gmail OAuth app is in Testing mode: only
-listed test users can sign in.
+listed test users can sign in. The default Gmail search only matches the synthetic test
+emails; real use needs `STUDENT_SECRETARY_GMAIL_QUERY` (a sender list or a Gmail
+label), which trades missed course mail against reading more unrelated mail.
+Checks read from the previous check with no overlap, so an email that becomes
+searchable late can be missed; emails where no deadline was found are listed
+after each check so the student can catch a missed one.
 
 ### 4.2 Memory and retrieval
 
