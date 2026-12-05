@@ -46,6 +46,32 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(missing.text, "Set these deadlines in Tasks, then ask for a plan again: Homework 3.")
         self.assertIsNone(latest_plan(self.database))
 
+    def test_invalid_time_budget_says_which_check_failed(self):
+        cases = [
+            ({"available_minutes": 10}, "10 minutes is outside 30–360 minutes."),
+            ({"available_minutes": 60, "study_date": "Dec 6"}, "'Dec 6' is not a date in YYYY-MM-DD format."),
+            ({"available_minutes": 60, "study_date": "2026-12-01"}, "2026-12-01 is before today (2026-12-04)"),
+            ({"available_minutes": 60, "start_time": "2pm"}, "'2pm' is not a start time in HH:MM format."),
+            ({"available_minutes": 120, "start_time": "23:00"}, "23:00 plus 120 minutes runs past midnight"),
+        ]
+        for args, reason in cases:
+            with self.subTest(**args):
+                reply = self.plan_reply(**args)
+                self.assertEqual(reply.planning["status"], "invalid_availability")
+                self.assertIn(reason, reply.text)
+                self.assertIn(reason, reply.planning["reason"])
+        self.assertIsNone(latest_plan(self.database))
+
+    def test_invalid_time_budget_reason_in_chinese(self):
+        reply = answer_question(
+            "帮我排个计划", self.database,
+            model=FunctionModel(lambda messages, _info: ModelResponse(parts=[
+                TextPart("ok") if isinstance(messages[-1].parts[0], ToolReturnPart)
+                else ToolCallPart("propose_plan", {"available_minutes": 400})
+            ])),
+        )
+        self.assertIn("400 分钟不在 30 到 360 分钟之间", reply.text)
+
     def test_draft_has_ordered_blocks_and_reports_capacity_conflict(self):
         self.change_due("Homework 3", date(2026, 12, 8))
         draft = self.propose(available_minutes=120)

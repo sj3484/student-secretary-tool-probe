@@ -13,6 +13,11 @@ from secretary.config import DEMO_DATE
 from secretary.storage.task_store import latest_plan, list_tasks, save_plan_draft
 
 
+def invalid(reason: str, reason_zh: str) -> dict:
+    """The time budget failed one check; say which one, in both languages."""
+    return {"status": "invalid_availability", "reason": reason, "reason_zh": reason_zh}
+
+
 def build_plan(
     database: Path,
     available_minutes: int | None,
@@ -25,7 +30,10 @@ def build_plan(
     if available_minutes is None:
         return {"status": "needs_availability"}
     if not 30 <= available_minutes <= 360:
-        return {"status": "invalid_availability", "reason": "Choose 30–360 minutes."}
+        return invalid(
+            f"{available_minutes} minutes is outside 30–360 minutes.",
+            f"{available_minutes} 分钟不在 30 到 360 分钟之间。",
+        )
 
     day_offset = 6 if day == "sunday" else 5
     monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
@@ -34,18 +42,30 @@ def build_plan(
         try:
             session_date = date.fromisoformat(study_date)
         except ValueError:
-            return {"status": "invalid_availability", "reason": "Use a date in YYYY-MM-DD format."}
+            return invalid(
+                f"{study_date!r} is not a date in YYYY-MM-DD format.",
+                f"{study_date!r} 不是 YYYY-MM-DD 格式的日期。",
+            )
         if session_date < DEMO_DATE:
-            return {"status": "invalid_availability", "reason": "Choose the demo date or later."}
+            return invalid(
+                f"{session_date} is before today ({DEMO_DATE}); choose today or later.",
+                f"{session_date} 早于今天（{DEMO_DATE}），请选今天或之后的日期。",
+            )
     start_time = start_time or "14:00"
     start_time = start_time.strip()
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
-        return {"status": "invalid_availability", "reason": "Use a local start time in HH:MM format."}
+        return invalid(
+            f"{start_time!r} is not a start time in HH:MM format.",
+            f"{start_time!r} 不是 HH:MM 格式的开始时间。",
+        )
 
     start = datetime.combine(session_date, time.fromisoformat(start_time))
     end = start + timedelta(minutes=available_minutes)
     if end.date() != session_date:
-        return {"status": "invalid_availability", "reason": "The session must end on the same day."}
+        return invalid(
+            f"{start_time} plus {available_minutes} minutes runs past midnight; the session must end the same day.",
+            f"{start_time} 开始学 {available_minutes} 分钟会跨过午夜，学习时段必须在当天结束。",
+        )
 
     tasks = list_tasks(database, include_completed=False)
     if not tasks:
@@ -123,6 +143,13 @@ def describe_plan(result: dict, question: str) -> str:
         if chinese:
             return f"这段时间排不下待办。请调整日期或可用时长。冲突：{conflicts}。"
         return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}."
+    if status == "invalid_availability" and "reason" in result:
+        if chinese:
+            return f"没法排这个时间：{result['reason_zh']}请给出同一天内的开始时间和 30 到 360 分钟的时长。"
+        return (
+            f"That time doesn't work: {result['reason']} "
+            "Give a start time and a 30–360 minute session that ends on the same day."
+        )
     prompts = {
         "needs_availability": ("周末你有多少时间可以学习？", "How much time is available this weekend?"),
         "invalid_availability": (
