@@ -11,22 +11,32 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
-from secretary.agent.planner import describe_plan, replan_stale
+from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
 from secretary.agent.secretary_agent import answer_question
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE
 from secretary.pipeline import import_course_schedule, import_gmail, import_sample_inbox
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, revoke, sign_in
 from secretary.storage.task_store import (
+    CATEGORIES,
+    PROTECTED_DAYS,
     confirmed_plans,
+    correct_task,
     delete_task,
     latest_plan,
+    list_steps,
     list_tasks,
+    load_preferences,
     resolve_plan,
+    save_preferences,
+    save_steps,
+    set_step_done,
     set_task_completion,
+    set_task_minutes,
     update_task_due,
 )
 
@@ -127,6 +137,7 @@ CATEGORY_BADGES = {
     "appointment": ":blue-badge[Appointment]",
     "deadline": ":gray-badge[Admin deadline]",
 }
+CATEGORY_NAMES = {"assignment": "Assignment", "payment": "Payment", "appointment": "Appointment", "deadline": "Admin deadline"}
 AVATARS = {"user": ":material/person:", "assistant": ":material/event_note:"}
 PLAN_STATUS = {
     "draft": ("Draft · needs your confirmation", "blue"),
@@ -280,6 +291,22 @@ def toggle_task(task: dict) -> None:
     done = st.session_state[f"done-{task['source_id']}"]
     set_task_completion(database, task["source_id"], done)
     log(f"{'Marked complete' if done else 'Reopened'} · {task['title']}")
+    if done and task["actual_minutes"] is None and task["category"] == "assignment":
+        st.toast("Add how long it took in the task's menu, so future estimates learn from it.", icon=":material/timer:")
+
+
+def toggle_step(task: dict, step: dict) -> None:
+    done = st.session_state[f"step-{step['id']}"]
+    if set_step_done(database, step["id"], done):
+        log(f"All steps done · {task['title']} marked complete")
+    else:
+        log(f"Step {'done' if done else 'reopened'} · {task['title']} · {step['title']}")
+
+
+def fill_suggested_steps(task: dict, minutes: int) -> None:
+    st.session_state[f"steps-text-{task['source_id']}"] = "\n".join(
+        f"{title} | {length}" for title, length in suggest_steps(task["title"], minutes)
+    )
 
 
 def run_chat(question: str) -> tuple[str, str]:
@@ -428,6 +455,9 @@ with st.container(key="card-sources"):
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
 open_tasks = [task for task in all_tasks if not task["completed"]]
+preferences = load_preferences(database)
+finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
+all_steps = list_steps(database)
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
     if saved:
@@ -582,7 +612,17 @@ with tasks_tab:
                 due = f":{tone}[{when[0].upper() + when[1:]}]"
             kind = CATEGORY_BADGES.get(task["category"], "")
             check_badge = ":orange-badge[Check]" if task["review"] and task["due"] and not task["completed"] else ""
-            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}]")
+            steps = all_steps.get(key, [])
+            if task["completed"] and task["actual_minutes"]:
+                effort = f" · took {task['actual_minutes']} min"
+            elif steps:
+                effort = f" · {sum(step['done'] for step in steps)}/{len(steps)} steps"
+            elif task["category"] == "assignment" and not task["completed"]:
+                minutes, basis = estimate(task, finished_history, preferences)
+                effort = f" · ~{minutes} min" + (" (learned)" if basis.startswith("learned") else "")
+            else:
+                effort = ""
+            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 st.caption(task["excerpt"])
                 if task["review"]:
@@ -602,6 +642,75 @@ with tasks_tab:
                         log(f"Deadline updated · {task['title']} · {new_due}")
                         st.rerun()
                     st.warning("The task changed or would duplicate an existing task.")
+
+                # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
+                new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
+                new_category = st.selectbox(
+                    "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
+                    format_func=CATEGORY_NAMES.get,
+                )
+                changed = new_title.strip() != task["title"] or new_category != task["category"]
+                if st.button("Save correction", key=f"correct-{key}", disabled=not changed or not new_title.strip()):
+                    if correct_task(database, task, title=new_title, category=new_category):
+                        log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})")
+                        st.rerun()
+                    st.warning("The task changed; reopen the menu and try again.")
+                if task["source_subject"] != "Manual entry":
+                    st.caption("Future imports of this notice will use your correction.")
+
+                if task["category"] == "assignment":
+                    st.markdown("**Time**")
+                    guess, basis = estimate(task, finished_history, preferences)
+                    left, right = st.columns(2)
+                    own = left.number_input(
+                        "Estimate (min)", min_value=0, max_value=1440, step=15,
+                        value=task["estimate_minutes"] or 0, key=f"estimate-{key}",
+                        help=f"0 = automatic (now {guess} min, {basis}).",
+                    )
+                    took = right.number_input(
+                        "It took (min)", min_value=0, max_value=1440, step=15,
+                        value=task["actual_minutes"] or 0, key=f"actual-{key}",
+                        help="After you finish. Finished tasks teach the planner how long this kind of task takes.",
+                    )
+                    if st.button("Save time", key=f"time-{key}"):
+                        try:
+                            set_task_minutes(database, key, estimate=own or None, actual=took or None)
+                        except ValueError as error:
+                            st.warning(str(error))
+                        else:
+                            log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
+                            st.rerun()
+
+                    st.markdown("**Steps**")
+                    steps = all_steps.get(key, [])
+                    for step in steps:
+                        st.checkbox(
+                            f"{step['title']} · {step['minutes']} min", value=bool(step["done"]),
+                            key=f"step-{step['id']}", on_change=toggle_step, args=(task, step),
+                        )
+                    text_key = f"steps-text-{key}"
+                    if text_key not in st.session_state:
+                        st.session_state[text_key] = "\n".join(f"{step['title']} | {step['minutes']}" for step in steps)
+                    st.text_area(
+                        "Break it into steps", key=text_key, height=120,
+                        placeholder="One step per line, for example:\nOutline | 30\nDraft | 90",
+                        help="The planner schedules the open steps in order. Leave empty to plan the task as one piece.",
+                    )
+                    suggest, save = st.columns(2)
+                    suggest.button(
+                        "Suggest steps", key=f"suggest-{key}", width="stretch",
+                        on_click=fill_suggested_steps, args=(task, guess),
+                    )
+                    if save.button("Save steps", key=f"save-steps-{key}", type="primary", width="stretch"):
+                        try:
+                            parsed = parse_steps(st.session_state[text_key], guess)
+                            save_steps(database, key, parsed)
+                        except ValueError as error:
+                            st.warning(str(error))
+                        else:
+                            log(f"Steps saved · {task['title']} · {len(parsed)} step(s)")
+                            st.session_state.pop(text_key, None)
+                            st.rerun()
                 st.divider()
                 # Two steps, so one stray click never removes a task.
                 if st.session_state.get("confirm_delete") != key:
@@ -633,7 +742,11 @@ with plan_tab:
             for block in plan["blocks"]:
                 when, what = st.columns([0.3, 0.7])
                 when.html(f"<span class='ss-time'>{block['start']}–{block['end']}</span>")
-                what.markdown(f"{safe(block['title'])}  \n:gray[due {short_day(block['due'])}]")
+                detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
+                estimate_note = f" · {safe(block['estimate'])}" if block.get("estimate") else ""
+                what.markdown(f"{safe(block['title'])}{detail}  \n:gray[due {short_day(block['due'])}{estimate_note}]")
+        for window in plan.get("protected", []):
+            st.caption(f"🔒 {safe(window['label'])} {window['start']}–{window['end']} kept free")
         if plan["conflicts"]:
             st.caption("Not scheduled")
             for conflict in plan["conflicts"]:
@@ -641,7 +754,7 @@ with plan_tab:
 
         status = plan["status"]
         if status == "draft":
-            st.caption("Earliest deadline first · one hour per task.")
+            st.caption("Earliest deadline first · steps and estimates from your tasks · protected time kept free.")
             if any(saved["day"] == plan["day"] for saved in confirmed_plans(database)):
                 st.caption("Confirming replaces the saved plan for this date.")
             confirm, cancel = st.columns(2)
@@ -666,7 +779,49 @@ with plan_tab:
             for session in reversed(saved):
                 st.markdown(f"**{short_day(session['day'])}**")
                 for block in session["blocks"]:
-                    st.markdown(f":gray[{block['start']}–{block['end']}] {safe(block['title'])}")
+                    detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
+                    st.markdown(f":gray[{block['start']}–{block['end']}] {safe(block['title'])}{detail}")
+
+    # Study preferences: the planner applies these instead of asking.
+    with st.expander("Study preferences"):
+        with st.form("preferences"):
+            left, right, third = st.columns(3)
+            start_pref = left.text_input("Default start", value=preferences["default_start"], help="HH:MM, 24-hour.")
+            daily_pref = right.number_input(
+                "Daily max (min)", min_value=60, max_value=720, step=30, value=preferences["max_daily_minutes"]
+            )
+            task_pref = third.number_input(
+                "Default task (min)", min_value=15, max_value=480, step=15, value=preferences["default_task_minutes"],
+                help="Used until the planner has learned from at least two finished tasks.",
+            )
+            st.caption("Protected times · the planner never schedules study here (meals, class, sleep, work).")
+            protected = st.data_editor(
+                pd.DataFrame(preferences["protected"], columns=["label", "start", "end", "days"]),
+                num_rows="dynamic", key="protected-editor", width="stretch",
+                column_config={
+                    "label": st.column_config.TextColumn("Label", max_chars=40),
+                    "start": st.column_config.TextColumn("Start", help="HH:MM"),
+                    "end": st.column_config.TextColumn("End", help="HH:MM"),
+                    "days": st.column_config.SelectboxColumn("Days", options=list(PROTECTED_DAYS), default="every day"),
+                },
+                column_order=["label", "start", "end", "days"],
+            )
+            if st.form_submit_button("Save preferences", type="primary"):
+                rows = [
+                    {field: (str(value).strip() if pd.notna(value) else "") for field, value in row.items()}
+                    for row in protected.to_dict("records")
+                ]
+                rows = [row for row in rows if any(row[field] for field in ("label", "start", "end"))]
+                problems = save_preferences(database, {
+                    "default_start": start_pref.strip(), "max_daily_minutes": int(daily_pref),
+                    "default_task_minutes": int(task_pref), "protected": rows,
+                })
+                if problems:
+                    for problem in problems:
+                        st.warning(problem)
+                else:
+                    log(f"Preferences saved · {len(rows)} protected time(s)")
+                    st.rerun()
 
 with activity_tab:
     if not activity:

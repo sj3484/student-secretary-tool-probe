@@ -43,7 +43,9 @@ approved by the student.
 | Five agent tools | Three tools; email reading and extraction are buttons | Keeps email text away from the model (section 5.6). |
 | LLM extraction | Regex extraction | Deterministic, testable, and no injection path (section 5.1). |
 | Numeric confidence | A yes/no review flag with a reason | A reason ("relative date", "look-alike link") tells the student what to check; a score does not. |
-| Task breakdown, learned estimates, protected hours, stored preferences | Not built | Time; the planner uses fixed defaults in `secretary/config.py`. |
+| Task breakdown into steps | Student-written steps, with a "Suggest steps" template by task type | No model call: a template plus the student's edits keeps steps deterministic and editable (section 4.3). |
+| Learning from student corrections | A renamed or recategorized imported task is stored as a correction and applied to later imports of the same notice | The regex extractor has no examples to learn from; a lookup keyed by the extracted title gives the same effect and is testable. |
+| Learned time estimates | Median of the recorded times of finished tasks in the same category (at least two) | Simple, explainable, and overridden by the student's own estimate. |
 | Google Calendar export | Not built | Stretch goal in the proposal. |
 | Opening sign-in to any Gmail user | Google "Testing" mode with listed test users | `gmail.readonly` is a restricted scope that needs Google verification and a security assessment. |
 
@@ -297,11 +299,22 @@ devices. Session memory is lost on page reload (saved tasks and plans are not).
   student's text contains an explicit add verb that is not negated, and reads
   the due date with `guardrails.explicit_due_date` from the student's message.
   More than one date, or none, asks the student for one.
-- The planner (`agent/planner.py`) is ordinary code: one hour per task,
-  earliest deadline first, at most 8 hours a day (longer requests are capped
-  and the reply says so), a 30-minute minimum, 14:00 default start, and
-  payments and appointments never get study blocks. Undated tasks are listed
-  as not scheduled instead of blocking the plan.
+- The planner (`agent/planner.py`) is ordinary code, earliest deadline first.
+  A task broken into steps is scheduled step by step; otherwise it gets its
+  estimate: the student's own, else the median recorded time of at least two
+  finished tasks of the same category, else the default length (60 minutes).
+  Protected times from the student's preferences (meals, class, work) are
+  never used: a block that would cross one is split around it, and a unit that
+  only partly fits is scheduled in part and listed with the minutes still
+  needed. Preferences (default start, daily maximum, default task length,
+  protected times) live in the `preferences` table and are edited in the Plan
+  tab; the defaults are 14:00, 8 hours (longer requests are capped and the
+  reply says so), and 60 minutes. Payments and appointments never get study
+  blocks, and undated tasks are listed as not scheduled instead of blocking
+  the plan.
+- The draft's snapshot covers everything the plan depends on: each open study
+  task's title, date, estimate, and open steps, plus the preferences. Changing
+  any of them makes the draft stale on confirm.
 - Deleting tasks and marking them complete are deliberately *not* tools. They
   are panel actions only.
 
@@ -323,8 +336,9 @@ the arguments against the function signatures.
   message. We allow one call and two model requests per turn to bound cost,
   latency, and the damage a manipulated turn can do.
 
-**Limitations.** The planner schedules one session at a time with a fixed hour
-per task. A request that needs two tools in one turn exceeds the limit (see
+**Limitations.** The planner schedules one session at a time. Suggested steps
+come from a few fixed templates, and learned estimates need at least two
+finished tasks with a recorded time. A request that needs two tools in one turn exceeds the limit (see
 section 6.3).
 
 ### 4.4 Robust system design
@@ -571,7 +585,7 @@ database, and reply. Graders check:
 
 ### 6.4 Offline tests
 
-65 unittest tests (`python evaluate.py --tests`) run with scripted models and a
+79 unittest tests (`python evaluate.py --tests`) run with scripted models and a
 fake Gmail session, no network. `tests/test_proposal_criteria.py` covers each
 proposal section 6 scenario: duplicate announcements, vague dates filled by a
 later notice, "moved to" updates, time-zone conversion, missing and suspicious
@@ -579,6 +593,8 @@ payment links, payments getting no study block, Gmail and the model being
 unavailable, and the full path from Gmail import through dashboard, reminder,
 stale plan, and revised draft. Other files cover the graders themselves, the
 output check, sign-in, deletion, and plan transactions (`tests/README.md`).
+`tests/test_personalization.py` covers steps, learned estimates, preferences,
+protected hours, and reused corrections, including the screens that edit them.
 
 ## 7. Transcripts
 
@@ -683,9 +699,9 @@ until the student replans and confirms.
   trusting the model's output.
 - **Tool-limit message.** Distinguish the one-call limit from provider
   failures (section 6.3).
-- **Planning.** One session per request and one hour per task. Splitting large
-  tasks, learning durations from completed work, and protected hours were
-  proposed but not built.
+- **Planning.** One session per request. Step templates are fixed by task type;
+  an LLM could suggest steps for the student to edit, kept out of the plan
+  until the student saves them.
 - **Deployment.** Local and single-user; a hosted version needs a Web OAuth
   client, per-user databases, and Google verification for `gmail.readonly`.
 - **Calendar export.** A confirmed plan could be written to Google Calendar

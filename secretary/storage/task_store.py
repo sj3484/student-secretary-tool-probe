@@ -1,13 +1,21 @@
 """Layer 3 · Storage: SQLite tables for tasks (with their source) and study plans (with task snapshots)."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
-from secretary.config import DEMO_DATE, STUDY_CATEGORIES
+from secretary.config import (
+    DEFAULT_START,
+    DEMO_DATE,
+    MAX_DAILY_STUDY_MINUTES,
+    MINUTES_PER_TASK,
+    STUDY_CATEGORIES,
+)
+from secretary.processing.dedupe import title_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -41,6 +49,34 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
+    # Steps a student breaks a large task into; the planner schedules the open ones in order.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS steps (
+          id INTEGER PRIMARY KEY,
+          source_id TEXT NOT NULL,
+          position INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          minutes INTEGER NOT NULL,
+          done INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    # Study preferences, one JSON value per key (see PREFERENCE_DEFAULTS).
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"
+    )
+    # A student's fix to an imported task, keyed by the normalized title the extractor produced.
+    # Later imports of the same notice reuse the fix (see processing.dedupe.apply_corrections).
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS corrections (
+          key TEXT PRIMARY KEY NOT NULL,
+          title TEXT,
+          category TEXT
+        )
+        """
+    )
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
     if not set(ADDED_COLUMNS).issubset(columns):
         with connection:
@@ -61,7 +97,11 @@ ADDED_COLUMNS = {
     "category": "TEXT NOT NULL DEFAULT 'assignment'",  # assignment, payment, appointment, deadline
     "link": "TEXT",  # a link found in the email, such as a payment page
     "review": "TEXT",  # why the student should check this task; NULL means high confidence
+    "source_title": "TEXT",  # the title the extractor produced, kept when the student renames the task
+    "estimate_minutes": "INTEGER",  # the student's own estimate; NULL means learned or default
+    "actual_minutes": "INTEGER",  # how long the task took, entered by the student
 }
+CATEGORIES = ("assignment", "payment", "appointment", "deadline")
 RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None}
 
 
@@ -79,12 +119,12 @@ def import_records(path: Path, records: list[dict], *, refresh_dates: bool = Fal
         connection.executemany(
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
-                               category, link, review)
+                               category, link, review, source_title)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
-                    :category, :link, :review)
+                    :category, :link, :review, :source_title)
             ON CONFLICT(source_id)
             """ + on_conflict,
-            [{**RECORD_DEFAULTS, **record} for record in records],
+            [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
         )
         return connection.total_changes
 
@@ -124,8 +164,8 @@ def list_tasks(
     categories: tuple[str, ...] | None = None,
 ) -> list[dict]:
     query = (
-        "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review "
-        "FROM tasks"
+        "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
+        "source_title, estimate_minutes, actual_minutes FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -198,14 +238,60 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
 DATE_NOTES = ("Relative date", "Invalid date", "Unclear date", "Time ", "Invalid time")
 
 
-def task_snapshot(tasks) -> list[list]:
-    return sorted([row["source_id"], row["title"], row["due"]] for row in tasks)
+def study_snapshot(connection: sqlite3.Connection) -> list[list]:
+    """Everything a plan depends on: each open study task with its estimate and open steps, plus preferences.
+
+    Rows are [source_id, title, due, inputs as JSON]. Any change to them marks a draft stale on confirm.
+    """
+    rows = connection.execute(
+        "SELECT source_id, title, due, estimate_minutes FROM tasks WHERE completed = 0 AND deleted = 0 "
+        f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
+        STUDY_CATEGORIES,
+    ).fetchall()
+    steps = open_steps(connection)
+    snapshot = [
+        [row["source_id"], row["title"], row["due"],
+         json.dumps({"estimate": row["estimate_minutes"], "steps": steps.get(row["source_id"], [])})]
+        for row in rows
+    ]
+    snapshot.append(["~preferences", "Study preferences", None, json.dumps(read_preferences(connection), sort_keys=True)])
+    return sorted(snapshot, key=lambda row: row[0])
+
+
+def open_steps(connection: sqlite3.Connection) -> dict[str, list[list]]:
+    steps: dict[str, list[list]] = {}
+    for row in connection.execute("SELECT source_id, title, minutes FROM steps WHERE done = 0 ORDER BY source_id, position"):
+        steps.setdefault(row["source_id"], []).append([row["title"], row["minutes"]])
+    return steps
+
+
+def planning_inputs(path: Path) -> dict:
+    """One consistent read of what the planner needs, with the snapshot to save alongside the draft."""
+    with closing(open_tasks(path)) as connection:
+        query = (
+            "SELECT source_id, title, due, category, estimate_minutes FROM tasks WHERE completed = 0 AND deleted = 0 "
+            f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))}) ORDER BY due IS NULL, due, title"
+        )
+        tasks = [dict(row) for row in connection.execute(query, STUDY_CATEGORIES)]
+        history = [
+            dict(row) for row in connection.execute(
+                "SELECT category, actual_minutes FROM tasks WHERE completed = 1 AND deleted = 0 "
+                "AND actual_minutes IS NOT NULL"
+            )
+        ]
+        return {
+            "tasks": tasks,
+            "steps": open_steps(connection),
+            "history": history,
+            "preferences": read_preferences(connection),
+            "snapshot": study_snapshot(connection),
+        }
 
 
 def save_plan_draft(
-    path: Path, tasks: list[dict], proposal: dict, *, replaces: int | None = None
+    path: Path, snapshot: list[list], proposal: dict, *, replaces: int | None = None
 ) -> int | None:
-    """Save a proposal and the task values that were used to produce it."""
+    """Save a proposal and the inputs that were used to produce it."""
     with closing(open_tasks(path)) as connection, connection:
         if replaces is not None:
             connection.execute("BEGIN IMMEDIATE")
@@ -216,7 +302,7 @@ def save_plan_draft(
                 return None
         result = connection.execute(
             "INSERT INTO plans (task_snapshot, proposal) VALUES (?, ?)",
-            (json.dumps(task_snapshot(tasks)), json.dumps(proposal)),
+            (json.dumps(snapshot), json.dumps(proposal)),
         )
         return result.lastrowid
 
@@ -248,12 +334,7 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
         proposal = json.loads(plan["proposal"])
         if approve:
             before = {tuple(row) for row in json.loads(plan["task_snapshot"])}
-            rows = connection.execute(
-                "SELECT source_id, title, due FROM tasks WHERE completed = 0 AND deleted = 0 "
-                f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
-                STUDY_CATEGORIES,
-            )
-            current = {tuple(row) for row in rows}
+            current = {tuple(row) for row in study_snapshot(connection)}
             status = "confirmed" if before == current else "stale"
             if status == "confirmed":
                 connection.execute(
@@ -262,9 +343,170 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
                     (proposal["day"],),
                 )
             if status == "stale":
-                proposal["changed_tasks"] = sorted({title for _, title, _ in before ^ current})
+                proposal["changed_tasks"] = sorted({row[1] for row in before ^ current})
         connection.execute(
             "UPDATE plans SET status = ?, proposal = ? WHERE id = ?",
             (status, json.dumps(proposal), plan_id),
         )
         return status
+
+
+# Study preferences. The planner applies them instead of asking; the student edits them in the Plan tab.
+PREFERENCE_DEFAULTS = {
+    "default_start": DEFAULT_START,
+    "max_daily_minutes": MAX_DAILY_STUDY_MINUTES,
+    "default_task_minutes": MINUTES_PER_TASK,
+    # Times the planner never uses: [{"label": "Lunch", "start": "12:00", "end": "13:00", "days": "every day"}]
+    "protected": [],
+}
+PROTECTED_DAYS = ("every day", "weekdays", "weekends", "mon", "tue", "wed", "thu", "fri", "sat", "sun")
+CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
+def read_preferences(connection: sqlite3.Connection) -> dict:
+    saved = {row["key"]: json.loads(row["value"]) for row in connection.execute("SELECT key, value FROM preferences")}
+    return {key: saved.get(key, default) for key, default in PREFERENCE_DEFAULTS.items()}
+
+
+def load_preferences(path: Path) -> dict:
+    with closing(open_tasks(path)) as connection:
+        return read_preferences(connection)
+
+
+def check_preferences(preferences: dict) -> list[str]:
+    """Problems that would make the planner misbehave; empty when the preferences can be saved."""
+    problems = []
+    if not CLOCK.fullmatch(str(preferences["default_start"])):
+        problems.append("Default start time must be HH:MM.")
+    if not 60 <= int(preferences["max_daily_minutes"]) <= 720:
+        problems.append("Daily maximum must be between 1 and 12 hours.")
+    if not 15 <= int(preferences["default_task_minutes"]) <= 480:
+        problems.append("Default task length must be between 15 and 480 minutes.")
+    for window in preferences["protected"]:
+        name = window.get("label") or "A protected time"
+        if not (CLOCK.fullmatch(str(window.get("start"))) and CLOCK.fullmatch(str(window.get("end")))):
+            problems.append(f"{name}: start and end must be HH:MM.")
+        elif window["start"] >= window["end"]:
+            problems.append(f"{name}: the end must be after the start, on the same day.")
+        if window.get("days", "every day") not in PROTECTED_DAYS:
+            problems.append(f"{name}: days must be one of {', '.join(PROTECTED_DAYS)}.")
+        if len(str(window.get("label", ""))) > 40:
+            problems.append(f"{name}: keep the label under 40 characters.")
+    return problems
+
+
+def save_preferences(path: Path, preferences: dict) -> list[str]:
+    """Validate and save. Returns the problems found; nothing is saved if there are any."""
+    merged = {**PREFERENCE_DEFAULTS, **preferences}
+    merged["protected"] = [
+        {"label": str(w.get("label") or "Protected").strip()[:40] or "Protected", "start": w.get("start"),
+         "end": w.get("end"), "days": w.get("days") or "every day"}
+        for w in merged["protected"]
+    ]
+    problems = check_preferences(merged)
+    if problems:
+        return problems
+    with closing(open_tasks(path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO preferences (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [(key, json.dumps(merged[key])) for key in PREFERENCE_DEFAULTS],
+        )
+    return []
+
+
+# Steps
+def list_steps(path: Path) -> dict[str, list[dict]]:
+    with closing(open_tasks(path)) as connection:
+        steps: dict[str, list[dict]] = {}
+        for row in connection.execute("SELECT id, source_id, title, minutes, done FROM steps ORDER BY source_id, position"):
+            steps.setdefault(row["source_id"], []).append(dict(row))
+        return steps
+
+
+def save_steps(path: Path, source_id: str, steps: list[tuple[str, int]]) -> None:
+    """Replace a task's steps. A step already checked off stays done if it is kept with the same title."""
+    cleaned = []
+    for title, minutes in steps:
+        title = " ".join(str(title).split())
+        if not 1 <= len(title) <= 120:
+            raise ValueError("Each step needs a title of 1 to 120 characters.")
+        if not 5 <= int(minutes) <= 480:
+            raise ValueError("Each step must take 5 to 480 minutes.")
+        cleaned.append((title, int(minutes)))
+    if len(cleaned) > 20:
+        raise ValueError("Use at most 20 steps.")
+    with closing(open_tasks(path)) as connection, connection:
+        done = {row["title"] for row in connection.execute(
+            "SELECT title FROM steps WHERE source_id = ? AND done = 1", (source_id,))}
+        connection.execute("DELETE FROM steps WHERE source_id = ?", (source_id,))
+        connection.executemany(
+            "INSERT INTO steps (source_id, position, title, minutes, done) VALUES (?, ?, ?, ?, ?)",
+            [(source_id, index, title, minutes, title in done) for index, (title, minutes) in enumerate(cleaned)],
+        )
+
+
+def set_step_done(path: Path, step_id: int, done: bool) -> bool:
+    """Check a step off or reopen it. Returns True when this completed every step, which completes the task."""
+    with closing(open_tasks(path)) as connection, connection:
+        row = connection.execute("SELECT source_id FROM steps WHERE id = ?", (step_id,)).fetchone()
+        if row is None:
+            return False
+        connection.execute("UPDATE steps SET done = ? WHERE id = ?", (done, step_id))
+        remaining = connection.execute(
+            "SELECT COUNT(*) FROM steps WHERE source_id = ? AND done = 0", (row["source_id"],)
+        ).fetchone()[0]
+        if done and remaining == 0:
+            connection.execute("UPDATE tasks SET completed = 1 WHERE source_id = ?", (row["source_id"],))
+            return True
+        return False
+
+
+# Time: the student's estimate and how long a task actually took (used to learn estimates).
+def set_task_minutes(path: Path, source_id: str, *, estimate: int | None, actual: int | None) -> None:
+    for value in (estimate, actual):
+        if value is not None and not 5 <= value <= 1440:
+            raise ValueError("Minutes must be between 5 and 1440.")
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute(
+            "UPDATE tasks SET estimate_minutes = ?, actual_minutes = ? WHERE source_id = ?",
+            (estimate, actual, source_id),
+        )
+
+
+# Corrections: a student's fix to an imported title or category is reused by later imports.
+def correct_task(path: Path, task: dict, *, title: str | None = None, category: str | None = None) -> bool:
+    """Apply a title or category fix if the task still shows the values the student saw."""
+    if title is not None:
+        title = " ".join(title.split())
+        if not 1 <= len(title) <= 160:
+            raise ValueError("Task title must have 1 to 160 characters.")
+    if category is not None and category not in CATEGORIES:
+        raise ValueError(f"Category must be one of {', '.join(CATEGORIES)}.")
+    new_title = title or task["title"]
+    new_category = category or task["category"]
+    imported = task["source_subject"] != "Manual entry"
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "UPDATE tasks SET title = ?, category = ? WHERE source_id = ? AND title = ? AND category = ?",
+            (new_title, new_category, task["source_id"], task["title"], task["category"]),
+        )
+        if result.rowcount != 1:
+            return False
+        if imported:
+            key = title_key(task.get("source_title") or task["title"])
+            connection.execute(
+                """
+                INSERT INTO corrections (key, title, category) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET title = excluded.title, category = excluded.category
+                """,
+                (key, new_title, new_category),
+            )
+        return True
+
+
+def load_corrections(path: Path) -> dict[str, dict]:
+    with closing(open_tasks(path)) as connection:
+        return {
+            row["key"]: {"title": row["title"], "category": row["category"]}
+            for row in connection.execute("SELECT key, title, category FROM corrections")
+        }

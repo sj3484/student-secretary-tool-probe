@@ -9,13 +9,13 @@ from datetime import date
 from pathlib import Path
 from urllib.error import URLError
 
-from secretary.processing.dedupe import merge_records
+from secretary.processing.dedupe import apply_corrections, merge_records
 from secretary.processing.email_parser import extract_tasks, message_records
 from secretary.processing.schedule_parser import parse_course_schedule
 from secretary.sources.course_schedule import fetch_schedule_html, load_snapshot
 from secretary.sources.gmail import read_messages
 from secretary.sources.sample_inbox import SAMPLE_INBOX
-from secretary.storage.task_store import import_records, list_tasks, update_task_due
+from secretary.storage.task_store import import_records, list_tasks, load_corrections, update_task_due
 
 
 def read_course_schedule() -> tuple[list[dict], str]:
@@ -27,7 +27,11 @@ def read_course_schedule() -> tuple[list[dict], str]:
 
 
 def save_merged(database: Path, records: list[dict], *, refresh_dates: bool = False) -> int:
-    """Merge with saved tasks, save new ones, apply deadline updates. Returns tasks added or updated."""
+    """Merge with saved tasks, save new ones, apply deadline updates. Returns tasks added or updated.
+
+    The student's earlier title and category fixes are applied first, so a corrected task is recognized.
+    """
+    records = apply_corrections(records, load_corrections(database))
     saved = list_tasks(database)
     saved_ids = {task["source_id"] for task in saved}
     # Rows already saved under the same source go straight to storage (a live refresh may update them).

@@ -25,20 +25,20 @@ category, link, review}`. Pure functions. Email text is parsed with regexes and 
 | `email_parser.py` | `extract_tasks` reads every task in an email: "X is due DATE", "X was moved to DATE", "turn in / submit X by DATE", "pay X by DATE", and "X is scheduled for / on DATE". Each task gets a category (assignment, payment, appointment, or admin deadline), the link the email gives for it, and a `review` note when the student should check it: an unclear date, or a payment link that is missing, not https, a bare IP, shortened, a look-alike of a school site, or off the trusted list in `config.py`. `message_records` does this for a Gmail message and links each task to the original email (`gmail_link`). |
 | `dates.py` | `parse_deadline` reads ISO dates and timestamps and month-name dates ("Friday, December 11 at 9 a.m. CST") and converts a time in another zone to the student's (America/New_York). A relative date ("next week"), an invalid date, or a time without a zone gives no date and a reason, never a guess. |
 | `schedule_parser.py` | Reads HW, proposal, and final project deadlines from the schedule HTML and rejects a page whose layout changed. |
-| `dedupe.py` | `merge_records` keeps each task once across notices and sources. Titles match after normalization (`title_key`: "HW 3" = "Homework 3"). A repeat is dropped; a "moved to" notice, or a clear date for a task still waiting for one, becomes an update to the saved task. |
+| `dedupe.py` | `merge_records` keeps each task once across notices and sources. Titles match after normalization (`title_key`: "HW 3" = "Homework 3"). A repeat is dropped; a "moved to" notice, or a clear date for a task still waiting for one, becomes an update to the saved task. `apply_corrections` gives a new notice the title and category the student chose for it earlier. |
 
 ## ③ storage/ — store data
 
 | File | Does |
 | --- | --- |
-| `task_store.py` | SQLite `tasks` table (each task keeps its source) and `plans` table (each draft keeps a snapshot of the tasks it used). Lookups by period, completion, date edits, deletion (`delete_task` keeps a marker row so a re-import does not restore the task), plan drafts, and confirm/cancel in one transaction that marks a draft `stale` if the tasks changed. This is the only code that writes the database. |
+| `task_store.py` | SQLite `tasks` table (each task keeps its source, estimate, and recorded time), `plans` table (each draft keeps a snapshot of the tasks, steps, and preferences it used), `steps`, `preferences`, and `corrections`. Lookups by period, completion, date edits, deletion (`delete_task` keeps a marker row so a re-import does not restore the task), plan drafts, and confirm/cancel in one transaction that marks a draft `stale` if the tasks changed. This is the only code that writes the database. |
 
 ## ④ agent/ — the agent uses the data
 
 | File | Does |
 | --- | --- |
 | `secretary_agent.py` | `answer_question`: Pydantic AI runs Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite`) with three tools, `find_tasks`, `create_task`, and `propose_plan`, and allows at most one tool call and two model requests per turn. Rules answer plan confirmations and pending-date replies before the model is called. |
-| `planner.py` | Deterministic scheduling with the defaults in `config.py`: one hour per task, earliest deadline first, at most 8 hours a day, undated tasks listed as not scheduled. `parse_availability` reads replies such as "all day" or "两个小时". Saves a draft; `replan_stale` rebuilds a stale draft for the same time window. |
+| `planner.py` | Deterministic scheduling, earliest deadline first: steps if a task has them, else its estimate (student's, learned from finished tasks, or the default); protected times are kept free and blocks are split around them; at most the daily maximum; undated tasks listed as not scheduled. `suggest_steps` and `parse_steps` draft and read steps. `parse_availability` reads replies such as "all day" or "两个小时". Saves a draft; `replan_stale` rebuilds a stale draft for the same time window. |
 | `guardrails.py` | Input: reads one clear due date from the student's own message. Output: a lookup answer is kept only if every date in it came from `find_tasks` and it does not claim a write; otherwise it is replaced with a list built from the tool result. |
 
 ## ⑤ ui/ — what the student sees

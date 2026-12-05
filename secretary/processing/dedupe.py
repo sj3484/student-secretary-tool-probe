@@ -50,3 +50,23 @@ def merge_records(records: list[dict], saved_tasks: list[dict]) -> tuple[list[di
             known[key] = existing
         # A different date without "moved to" is kept as the earlier fact; the student can edit it.
     return fresh, list(updates.values())
+
+
+def apply_corrections(records: list[dict], corrections: dict[str, dict]) -> list[dict]:
+    """Reuse the student's earlier fixes: a notice whose extracted title was renamed or recategorized
+    gets the corrected title and category, so it merges with the saved task instead of reappearing.
+    The extracted title is kept as source_title so a later fix still finds it.
+    """
+    corrected = []
+    for record in records:
+        fix = corrections.get(title_key(record["title"]))
+        if fix is None:
+            corrected.append(record)
+            continue
+        corrected.append({
+            **record,
+            "source_title": record.get("source_title") or record["title"],
+            "title": fix["title"] or record["title"],
+            "category": fix["category"] or record.get("category", "assignment"),
+        })
+    return corrected

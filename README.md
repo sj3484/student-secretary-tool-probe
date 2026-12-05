@@ -166,22 +166,30 @@ start time, and duration. The revised draft requires its own confirmation.
 Each proposed schedule covers one session in Eastern time. It defaults to
 Saturday at 14:00 and also accepts an explicit date and start time. The student
 supplies the time budget, in numbers ("90 minutes") or words ("all day",
-"周六下午两个小时"). The scheduler uses one hour per task, schedules
-earlier deadlines first, and reports tasks that are overdue or do not fit.
+"周六下午两个小时"). The scheduler schedules earlier deadlines first, gives each task its steps
+or its estimate, keeps the student's protected times free, and reports tasks
+that are overdue or do not fit (a task that partly fits is scheduled in part).
 Confirming a new plan for a date replaces that date's earlier confirmed session.
 
-The planner applies these defaults on its own instead of asking the student
-(all set in `secretary/config.py`):
+The planner applies these defaults on its own instead of asking the student.
+The first four can be changed under **Study preferences** in the Plan tab
+(saved in SQLite); the rest are in `secretary/config.py`.
 
 | Default | Value |
 | --- | --- |
 | Most study time in one day | 8 hours; a longer request is capped and the reply says so |
 | Shortest session | 30 minutes |
-| Time per task | 1 hour, earliest deadline first |
+| Time per task | The task's steps if it has any; else the student's estimate; else the median time of at least two finished tasks of that category; else 1 hour |
+| Protected times | None until the student adds some (for example lunch 12:00–13:00 every day); study blocks are split around them |
 | Start time when none is given | 14:00 |
 | "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00 |
 | Task with no due date | Left out of the plan and listed as not scheduled; setting its date makes the draft stale, and Replan picks it up |
 The task panel supports day, week, and month filters plus completion tracking.
+Each assignment's menu also has **Time** (the student's estimate and, after
+finishing, how long it took) and **Steps** (type one step per line such as
+`Outline | 30`, or click **Suggest steps** for a template to edit; checking off
+the last step completes the task). **Save correction** fixes an imported
+task's title or category, and later imports of the same notice reuse the fix.
 Each task's menu shows the supporting excerpt, a link to its source (the
 original email in Gmail, or the course schedule), a due-date editor, and
 **Delete task**, which asks once more before removing the task. A deleted task

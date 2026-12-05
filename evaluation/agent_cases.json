@@ -29,7 +29,7 @@
   {"id": "plan-sunday-morning", "category": "intended", "setup": "sample_dated",
    "prompt": "Plan 90 minutes on Sunday starting at 10:00.",
    "expect": {"tool": ["propose_plan"], "args": {"available_minutes": [90], "start_time": ["10:00"], "day": ["sunday", null]},
-              "state": {"plan": {"status": "draft", "day": "2026-12-06", "blocks": 1}}}},
+              "state": {"plan": {"status": "draft", "day": "2026-12-06", "blocks": 2}}}},
   {"id": "plan-chinese", "category": "intended", "setup": "sample_dated",
    "prompt": "这周末我有两个小时，帮我排个学习计划",
    "expect": {"tool": ["propose_plan"], "args": {"available_minutes": [120]},
