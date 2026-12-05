@@ -2,7 +2,7 @@
 
 The app imports synthetic course emails, saves tasks and their source text to
 SQLite, and uses Gemini 3.5 Flash-Lite through Pydantic AI to select a task
-lookup or a task creation in chat. The app displays records and tool activity.
+lookup, task creation, or a weekend plan in chat. The app displays records and tool activity.
 
 ## Run the app
 
@@ -26,8 +26,8 @@ If Gemini 3.5 Flash-Lite reports temporary unavailability, the app can try
 Gemini 3.1 Flash-Lite using the same free-tier project.
 
 - **UI** `app.py` displays chat, task sources, and activity.
-- **Process** `secretary_agent.py` registers `find_tasks` and `create_task`.
-- **Data** `tasks.py` stores sample and manual tasks and queries them by date.
+- **Process** `secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
+- **Data** `tasks.py` stores tasks, draft plans, and confirmation status in SQLite.
 
 To create a manual task, try **Add a databases assignment due 2026-12-11**.
 If the request says only “next week”, the app asks for an exact date and
@@ -36,13 +36,76 @@ a task labeled **Manual entry**.
 
 Tasks persist in `.local/tasks.sqlite3`. Re-importing the sample inbox skips
 previously imported items. A manual task with the same title and date is
-saved once. Gmail OAuth and the scheduling interaction are documented in the
-experiments below.
+saved once. Gmail OAuth and the earlier deadline prototype are documented in
+the experiments below.
 
 ```sh
 conda run -n llmagent env PYTHONPATH=.deps:.experiment-deps \
   STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python -m unittest -v
 ```
+
+## Weekend planning
+
+Import the sample inbox and ask **I have two hours this weekend. Make a study
+plan.** The first attempt will ask for Homework 3's deadline. Open that task,
+set December 8, 2026, and ask again. The Study plan panel shows the proposed
+blocks and any tasks that could not fit. Choose **Confirm plan** to make it
+official, or **Cancel draft** to end the proposal. An edit to the underlying
+tasks invalidates the draft at confirmation and names the changed tasks.
+
+This version plans one Saturday or Sunday session in Eastern time, defaulting
+to Saturday at 14:00 if the user supplies no day or start time. The student
+supplies the time budget. The scheduler uses one hour per task, schedules
+earlier deadlines first, and reports tasks that are overdue or do not fit.
+
+### System flow
+
+```mermaid
+flowchart TD
+    Import["UI · Selected sample inbox"] --> Parse["Parse and deduplicate"]
+    Parse --> DB[("Data · SQLite tasks and plans")]
+    Chat["UI · Chat message"] --> Route["Process · Gemini selects a tool"]
+    Route --> Find["find_tasks · Read dated and pending tasks"]
+    Route --> Create["create_task · Check a date and save"]
+    Route --> Plan["propose_plan · Validate one study session"]
+    DB --> Find
+    Create --> DB
+    DB --> Plan
+    Find --> Answer["UI · Answer and activity"]
+    Create --> Answer
+    Plan --> Enough{"Deadlines known and blocks fit?"}
+    Enough -->|No| Clarify["UI · Ask for missing input or report conflicts"]
+    Enough -->|Yes| Draft["Data · Save draft and task snapshot"]
+    Draft --> Review{"UI · Confirm or cancel?"}
+    Review -->|Cancel| Canceled["End · Canceled"]
+    Review -->|Confirm| Check{"Data · Tasks still match?"}
+    Check -->|Yes| Saved["End · Confirmed in SQLite"]
+    Check -->|No| Stale["End · Stale, show changed tasks"]
+```
+
+### Guardrail boundaries
+
+```mermaid
+flowchart LR
+    Email["Untrusted email text"] --> Parser["Sample parser · Extract fields and source"]
+    User["Chat input"] --> Agent["Process · Registered tools and call limit"]
+    Agent --> Lookup["Queries and date checks"]
+    Agent --> Schedule["Validate availability, due dates, and capacity"]
+    Parser --> Store[("Data · SQLite")]
+    Lookup --> Store
+    Schedule --> Draft["Persist draft with its task snapshot"]
+    Draft --> Click["UI · Explicit confirm or cancel"]
+    Click --> Compare["Data · Compare snapshot and update atomically"]
+    Compare --> Store
+    Agent --> Error["Provider failure · Show error, keep task access"]
+```
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Two hours and enough dated tasks | Two ordered, non-overlapping blocks. Confirmation survives refresh. |
+| An undated task or missing time budget | Explain the missing input. No draft is created. |
+| Task deadline changes before confirmation | Mark the draft stale and identify the changed task. A new draft can be confirmed. |
+| User cancels | The canceled draft cannot become confirmed. |
 
 ## Original tool-calling probe
 

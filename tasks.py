@@ -1,5 +1,6 @@
 """Data tier for sample and manually entered tasks."""
 
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -34,6 +35,16 @@ def open_tasks(path: Path) -> sqlite3.Connection:
           excerpt TEXT NOT NULL,
           title TEXT NOT NULL,
           due TEXT
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS plans (
+          id INTEGER PRIMARY KEY,
+          status TEXT NOT NULL DEFAULT 'draft',
+          task_snapshot TEXT NOT NULL,
+          proposal TEXT NOT NULL
         )
         """
     )
@@ -105,3 +116,71 @@ def list_tasks(path: Path, period: Period = "all", today: date = DEMO_DATE) -> l
 
     with closing(open_tasks(path)) as connection:
         return [dict(row) for row in connection.execute(query, dates)]
+
+
+def update_task_due(path: Path, task: dict, due: date) -> bool:
+    """Apply a deadline edit if the task still has the displayed value."""
+    deadline = due.isoformat()
+    source_id = task["source_id"]
+    updated_id = source_id
+    if source_id.startswith("manual:"):
+        updated_id = f"manual:{deadline}:{task['title'].casefold()}"
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "UPDATE OR IGNORE tasks SET source_id = ?, due = ? WHERE source_id = ? AND due IS ?",
+            (updated_id, deadline, source_id, task["due"]),
+        )
+        return result.rowcount == 1
+
+
+def task_snapshot(tasks) -> list[list]:
+    return sorted([row["source_id"], row["title"], row["due"]] for row in tasks)
+
+
+def save_plan_draft(path: Path, tasks: list[dict], proposal: dict) -> int:
+    """Save a proposal and the task values that were used to produce it."""
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "INSERT INTO plans (task_snapshot, proposal) VALUES (?, ?)",
+            (json.dumps(task_snapshot(tasks)), json.dumps(proposal)),
+        )
+        return result.lastrowid
+
+
+def latest_plan(path: Path) -> dict | None:
+    """Read the latest proposal and its persisted status."""
+    with closing(open_tasks(path)) as connection:
+        row = connection.execute(
+            "SELECT id, status, proposal FROM plans ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return None
+    return {"id": row["id"], "status": row["status"], **json.loads(row["proposal"])}
+
+
+def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
+    """Confirm or cancel a draft and check for stale tasks in the same write transaction."""
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        plan = connection.execute(
+            "SELECT status, task_snapshot, proposal FROM plans WHERE id = ?", (plan_id,)
+        ).fetchone()
+        if plan is None:
+            return "missing"
+        if plan["status"] != "draft":
+            return plan["status"]
+
+        status = "canceled"
+        proposal = json.loads(plan["proposal"])
+        if approve:
+            before = {tuple(row) for row in json.loads(plan["task_snapshot"])}
+            rows = connection.execute("SELECT source_id, title, due FROM tasks")
+            current = {tuple(row) for row in rows}
+            status = "confirmed" if before == current else "stale"
+            if status == "stale":
+                proposal["changed_tasks"] = sorted({title for _, title, _ in before ^ current})
+        connection.execute(
+            "UPDATE plans SET status = ?, proposal = ? WHERE id = ?",
+            (status, json.dumps(proposal), plan_id),
+        )
+        return status

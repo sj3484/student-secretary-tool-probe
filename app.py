@@ -7,7 +7,14 @@ import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
 from secretary_agent import answer_question
-from tasks import DEMO_DATE, import_sample_inbox, list_tasks
+from tasks import (
+    DEMO_DATE,
+    import_sample_inbox,
+    latest_plan,
+    list_tasks,
+    resolve_plan,
+    update_task_due,
+)
 
 st.set_page_config(page_title="Student Secretary", layout="wide")
 st.title("Student Secretary")
@@ -34,7 +41,7 @@ with chat:
         with st.chat_message(role):
             st.write(text)
     if question := st.chat_input(
-        "Ask about tasks or add one with a date", max_chars=500
+        "Ask about tasks, add one, or plan study time", max_chars=500
     ):
         cleaned = question.strip()
         if cleaned:
@@ -45,7 +52,10 @@ with chat:
                 with st.spinner("Checking your question…"):
                     try:
                         reply = answer_question(
-                            cleaned, database, pending_title=st.session_state.get("pending_title")
+                            cleaned,
+                            database,
+                            pending_title=st.session_state.get("pending_title"),
+                            pending_plan=st.session_state.get("pending_plan", False),
                         )
                         text = reply.text
                         if reply.lookup is not None:
@@ -68,6 +78,12 @@ with chat:
                                 activity.insert(0, f"{label} · {creation['title']}")
                             elif status == "needs_title":
                                 st.session_state.pop("pending_title", None)
+                        if reply.planning is not None:
+                            planning_status = reply.planning["status"]
+                            st.session_state["pending_plan"] = planning_status in (
+                                "needs_availability", "invalid_availability"
+                            )
+                            activity.insert(0, f"propose_plan · {planning_status.replace('_', ' ')}")
                     except ModelHTTPError as error:
                         text = (
                             "The model's free-tier limit is busy. Try again later."
@@ -94,10 +110,50 @@ with task_panel:
         with st.expander(f"{task['title']} · {date_label}"):
             st.write(task["source_subject"])
             st.text(task["excerpt"])
+            due = st.date_input(
+                "Deadline", value=task["due"], key=f"due-{task['source_id']}"
+            )
+            if st.button("Save deadline", key=f"save-{task['source_id']}", disabled=due is None):
+                if update_task_due(database, task, due):
+                    activity.insert(0, f"Deadline updated · {task['title']} · {due}")
+                    st.rerun()
+                st.warning("The task changed or would duplicate an existing task.")
+
+with inbox:
+    st.subheader("Study plan")
+    plan = latest_plan(database)
+    if plan is None:
+        st.caption("Ask in chat, for example: Plan two hours this weekend.")
+    else:
+        st.caption(f"{plan['day']} · {plan['start']} · {plan['minutes']} minutes · Eastern time")
+        for block in plan["blocks"]:
+            st.write(f"{block['start']}–{block['end']} · {block['title']} (due {block['due']})")
+        for conflict in plan["conflicts"]:
+            st.caption(f"{conflict['title']} · {conflict['reason']}")
+
+        status = plan["status"]
+        if status == "draft":
+            st.info("Draft · earliest deadlines first · one hour per task")
+            confirm, cancel = st.columns(2)
+            if confirm.button("Confirm plan", type="primary", key=f"confirm-{plan['id']}"):
+                status = resolve_plan(database, plan["id"], approve=True)
+                activity.insert(0, f"Plan {status}")
+                st.rerun()
+            if cancel.button("Cancel draft", key=f"cancel-{plan['id']}"):
+                status = resolve_plan(database, plan["id"], approve=False)
+                activity.insert(0, f"Plan {status}")
+                st.rerun()
+        elif status == "stale":
+            changes = ", ".join(plan["changed_tasks"])
+            st.warning(f"Tasks changed: {changes}. Ask for a new draft.")
+        elif status == "confirmed":
+            st.success("Plan confirmed")
+        elif status == "canceled":
+            st.caption("Draft canceled")
 
 with inbox:
     st.subheader("Activity")
     if not activity:
-        st.caption("Imports, lookups, and new tasks appear here.")
+        st.caption("Task and plan activity appears here.")
     for event in activity:
         st.text(event)

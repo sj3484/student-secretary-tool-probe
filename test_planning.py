@@ -1,0 +1,72 @@
+import unittest
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+
+from secretary_agent import answer_question
+from tasks import import_sample_inbox, latest_plan, list_tasks, resolve_plan, update_task_due
+
+
+class PlanningTest(unittest.TestCase):
+    def setUp(self):
+        storage = self.enterContext(TemporaryDirectory())
+        self.database = Path(storage) / "tasks.sqlite3"
+        import_sample_inbox(self.database)
+
+    def change_due(self, title, due):
+        task = next(task for task in list_tasks(self.database) if task["title"] == title)
+        self.assertTrue(update_task_due(self.database, task, due))
+
+    def plan_reply(self, **args):
+        def model(messages, _info):
+            for part in messages[-1].parts:
+                if isinstance(part, ToolReturnPart):
+                    return ModelResponse(parts=[TextPart("The plan has already been confirmed.")])
+            return ModelResponse(parts=[ToolCallPart("propose_plan", args)])
+
+        reply = answer_question("Help me plan this weekend.", self.database, model=FunctionModel(model))
+        return reply
+
+    def propose(self, **args):
+        return self.plan_reply(**args).planning
+
+    def test_missing_information_never_creates_a_draft(self):
+        self.assertEqual(self.propose()["status"], "needs_availability")
+        missing = self.plan_reply(available_minutes=120)
+        self.assertEqual(missing.planning, {"status": "needs_deadlines", "tasks": ["Homework 3"]})
+        self.assertEqual(missing.text, "Set these deadlines in Tasks, then ask for a plan again: Homework 3.")
+        self.assertIsNone(latest_plan(self.database))
+
+    def test_draft_has_ordered_blocks_and_reports_capacity_conflict(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        draft = self.propose(available_minutes=120)
+        self.assertEqual(draft["status"], "draft")
+        self.assertEqual(draft["day"], "2026-12-05")
+        self.assertEqual(
+            [(block["title"], block["start"], block["end"]) for block in draft["blocks"]],
+            [("Linear Algebra Problem Set", "14:00", "15:00"), ("Homework 3", "15:00", "16:00")],
+        )
+        self.assertEqual(draft["conflicts"][0]["title"], "Databases Reading")
+        self.assertEqual(latest_plan(self.database)["status"], "draft")
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
+
+    def test_changed_deadline_invalidates_draft_and_new_draft_can_be_confirmed(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        draft = self.propose(available_minutes=120)
+        self.change_due("Linear Algebra Problem Set", date(2026, 12, 10))
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
+        self.assertEqual(latest_plan(self.database)["changed_tasks"], ["Linear Algebra Problem Set"])
+        revised = self.propose(available_minutes=120)
+        self.assertEqual(revised["blocks"][0]["title"], "Homework 3")
+        self.assertEqual(resolve_plan(self.database, revised["plan_id"], approve=True), "confirmed")
+
+    def test_canceled_draft_cannot_be_confirmed(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        draft = self.propose(available_minutes=120, day="sunday", start_time="15:30")
+        self.assertEqual((draft["day"], draft["start"]), ("2026-12-06", "15:30"))
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=False), "canceled")
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "canceled")
