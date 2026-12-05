@@ -4,7 +4,7 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-APP = Path(__file__).with_name("date_interaction.py")
+APP = Path(__file__).resolve().parents[1] / "experiments" / "date_interaction.py"
 
 
 class DateInteractionTest(unittest.TestCase):

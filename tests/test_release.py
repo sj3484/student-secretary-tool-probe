@@ -8,10 +8,10 @@ from urllib.error import URLError
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
-from course_source import parse_course_schedule, read_course_schedule
+from secretary.course_source import parse_course_schedule, read_course_schedule
 from evaluate import grade
-from secretary_agent import answer_question
-from tasks import (
+from secretary.secretary_agent import answer_question
+from secretary.tasks import (
     confirmed_plans,
     import_records,
     import_sample_inbox,
@@ -42,7 +42,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(edited["due"], "2026-12-15")
 
     def test_network_failure_uses_snapshot(self):
-        with patch("course_source.urlopen", side_effect=URLError("offline")):
+        with patch("secretary.course_source.urlopen", side_effect=URLError("offline")):
             tasks, mode = read_course_schedule()
         self.assertEqual(mode, "snapshot")
         self.assertIn("Final Project", [task["title"] for task in tasks])

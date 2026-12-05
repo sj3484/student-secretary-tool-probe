@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
-from secretary_agent import answer_question
-from tasks import import_sample_inbox, list_tasks
+from secretary.secretary_agent import answer_question
+from secretary.tasks import import_sample_inbox, list_tasks
 
 
 class SecretaryTest(unittest.TestCase):

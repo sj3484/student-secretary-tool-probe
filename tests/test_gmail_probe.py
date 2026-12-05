@@ -2,8 +2,8 @@ import base64
 import unittest
 from unittest.mock import Mock
 
-from gmail_probe import MESSAGES_URL, read_sample
-from sample_message import BODY, SUBJECT
+from experiments.gmail_probe import MESSAGES_URL, read_sample
+from secretary.sample_message import BODY, SUBJECT
 
 
 class GmailProbeTest(unittest.TestCase):

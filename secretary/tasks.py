@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from sample_message import BODY, SUBJECT
+from secretary.sample_message import BODY, SUBJECT
 
 DEMO_DATE = date(2026, 12, 4)
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]

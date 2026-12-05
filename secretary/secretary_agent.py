@@ -16,7 +16,7 @@ from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.usage import UsageLimits
 
-from tasks import DEMO_DATE, Period, latest_plan, list_tasks, save_manual_task, save_plan_draft
+from secretary.tasks import DEMO_DATE, Period, latest_plan, list_tasks, save_manual_task, save_plan_draft
 
 MODEL = "gemini-3.5-flash-lite"
 BACKUP_MODEL = "gemini-3.1-flash-lite"

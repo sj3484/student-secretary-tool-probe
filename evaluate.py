@@ -6,7 +6,7 @@ import os
 import unittest
 from pathlib import Path
 
-from tasks import parse_email_task
+from secretary.tasks import parse_email_task
 
 BENCHMARK = Path(__file__).with_name("evaluation") / "benchmark.json"
 
@@ -55,10 +55,10 @@ if __name__ == "__main__":
     if args.live:
         if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
             raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --live.")
-        from agent_eval import evaluate_agent
+        from evaluation.agent_eval import evaluate_agent
 
         report = evaluate_agent(trials=args.trials, delay=args.delay, case_ids=args.cases, save=not args.cases)
         print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
     if args.tests:
-        result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("."))
+        result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover("tests", top_level_dir=str(Path(__file__).parent)))
         raise SystemExit(not result.wasSuccessful())

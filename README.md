@@ -5,7 +5,42 @@ saves tasks and provenance to SQLite, and uses Gemini through Pydantic AI to
 select a lookup, task creation, or study plan. The app displays task progress,
 plan state, and tool activity.
 
+## Project structure
+
+```text
+app.py                  Streamlit UI (entry point)
+evaluate.py             Parser benchmark, offline tests (--tests), live agent eval (--live)
+secretary/              Core package used by the app
+  secretary_agent.py    Pydantic AI agent, tools, output check, planner
+  tasks.py              SQLite task and plan store, email parser
+  course_source.py      Public course schedule importer
+  gmail_source.py       Read-only Gmail importer
+  sample_message.py     Synthetic Homework 3 email
+  data/                 Bundled course schedule snapshot
+evaluation/             Benchmark data, agent cases, saved results, live-eval runner
+experiments/            Early probes kept as design evidence (not used by the app)
+tests/                  Offline unittest suite
+docs/                   Demo script and handoff notes
+.streamlit/             Streamlit theme
+```
+
+Each folder has its own README with details.
+
 ## Run the app
+
+### Windows (venv)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt -r experiment-requirements.txt
+$env:PYDANTIC_AI_NO_BANNER = "1"
+$env:STREAMLIT_GLOBAL_DEVELOPMENT_MODE = "false"
+python evaluate.py --tests
+python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
+```
+
+### macOS (Conda)
 
 From this directory, install the dependencies into the local checkout using
 the `llmagent` Conda environment.
@@ -28,8 +63,8 @@ If Gemini 3.5 Flash-Lite reports temporary unavailability, the app can try
 Gemini 3.1 Flash-Lite using the same free-tier project.
 
 - **UI** `app.py` displays chat, source links, deadline views, task completion, plan status, and activity.
-- **Process** `secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
-- **Data** `course_source.py` fetches and parses the public course schedule, and `tasks.py` stores tasks and plans in SQLite.
+- **Process** `secretary/secretary_agent.py` registers `find_tasks`, `create_task`, and `propose_plan`.
+- **Data** `secretary/course_source.py` fetches and parses the public course schedule, and `secretary/tasks.py` stores tasks and plans in SQLite.
 
 To create a manual task, try **Add a databases assignment due 2026-12-11**.
 If the request says only “next week”, the app asks for an exact date and
@@ -83,7 +118,7 @@ returned by `find_tasks` (or is the period's first or last day) and it does not
 claim that something was added, confirmed, or deleted. Otherwise the app
 replaces it with a list built from the tool result, and Activity shows the
 replacement. A reply that states dates without a lookup is blocked.
-See [DEMO.md](DEMO.md) for the 20-minute presentation and live cases.
+See [docs/DEMO.md](docs/DEMO.md) for the 20-minute presentation and live cases.
 
 ## Study planning
 
@@ -181,7 +216,7 @@ available. Dependencies install into a local directory inside the checkout.
 
 ```sh
 conda run -n llmagent python -m pip install --target .deps -r requirements.txt
-conda run -n llmagent env PYTHONPATH=.deps python probe.py
+conda run -n llmagent env PYTHONPATH=.deps python -m experiments.probe
 ```
 
 The default run simulates the model and exercises the actual Pydantic AI tool
@@ -189,7 +224,7 @@ loop. For live inference, use an existing `GEMINI_API_KEY` from a Gemini Develop
 API project on the free tier.
 
 ```sh
-conda run -n llmagent env PYTHONPATH=.deps python probe.py --live
+conda run -n llmagent env PYTHONPATH=.deps python -m experiments.probe --live
 ```
 
 The probe passes when the model calls `find_tasks` once for the current week,
@@ -214,7 +249,7 @@ Install the additional dependencies in a separate checkout directory.
 ```sh
 conda run -n llmagent python -m pip install --target .experiment-deps -r experiment-requirements.txt
 conda run -n llmagent env PYTHONPATH=.experiment-deps \
-  python -m unittest -v test_date_interaction test_gmail_probe
+  python -m unittest -v tests.test_date_interaction tests.test_gmail_probe
 ```
 
 ### Gmail
@@ -227,18 +262,18 @@ unverified test-app screen and was canceled before any mailbox access was grante
 API calls have a fixture test and still need a live authorized run.
 
 To run the direct test, keep a Desktop OAuth client JSON outside this repo.
-If using another inbox, send the sample in `sample_message.py` to that inbox from
+If using another inbox, send the sample in `secretary/sample_message.py` to that inbox from
 itself. The script requests only `gmail.readonly`, searches for the synthetic
 message, and keeps the resulting access token in memory for that run.
 
 ```sh
 conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
-  python gmail_probe.py /path/to/desktop-oauth-client.json
+  python -m experiments.gmail_probe /path/to/desktop-oauth-client.json
 ```
 
 ### Gmail import in the app
 
-`gmail_source.py` adds an **Import from Gmail** button. The button appears only
+`secretary/gmail_source.py` adds an **Import from Gmail** button. The button appears only
 when `STUDENT_SECRETARY_GMAIL_CLIENT` points to a Desktop OAuth client JSON kept
 outside this repo. The first click opens Google sign-in in the browser. Use an
 inbox that is listed as a test user on the OAuth consent screen. Access is
@@ -248,7 +283,7 @@ Nothing is written to disk.
 The importer reads inbox messages whose subject contains
 `Student Secretary Test`. Each sentence that names a deadline becomes a task,
 so one email can add several tasks. Message bodies go only through the regex
-parser in `tasks.py` and never reach the model. Tasks already saved with the
+parser in `secretary/tasks.py` and never reach the model. Tasks already saved with the
 same title and date, from any source, are skipped. The task list labels these
 tasks **Gmail**.
 
@@ -257,7 +292,7 @@ $env:STUDENT_SECRETARY_GMAIL_CLIENT = "D:\path\outside\repo\client_secret.json"
 python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730
 ```
 
-`test_gmail_source.py` covers parsing, the query, re-import, and
+`tests/test_gmail_source.py` covers parsing, the query, re-import, and
 cross-source duplicates with a fake Gmail session.
 
 ### Deadline clarification
@@ -265,7 +300,7 @@ cross-source duplicates with a fake Gmail session.
 ```sh
 conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
   STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false python -m streamlit run \
-  date_interaction.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+  experiments/date_interaction.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
 Both modes receive the same synthetic “Homework 3 is due next week” email and a

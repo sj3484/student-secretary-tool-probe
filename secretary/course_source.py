@@ -12,7 +12,7 @@ URL = "https://designing-agents.github.io/index.html#schedule"
 FETCH_URL = URL.split("#", 1)[0]
 SUBJECT = "COMS 4995-15 · Public course schedule"
 COURSE_YEAR = 2026
-SNAPSHOT = Path(__file__).with_name("course_snapshot.json")
+SNAPSHOT = Path(__file__).parent / "data" / "course_snapshot.json"
 RESPONSE_LIMIT = 256_000
 
 

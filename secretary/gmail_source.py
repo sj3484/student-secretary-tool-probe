@@ -4,12 +4,29 @@ Message bodies are parsed only by the regex parser in tasks.py. They are never
 sent to the language model. The OAuth token stays in memory for the app session.
 """
 
+import base64
 import os
 import re
 from pathlib import Path
 
-from gmail_probe import MESSAGES_URL, READ_ONLY, plain_text
-from tasks import list_tasks, parse_email_task
+from secretary.tasks import list_tasks, parse_email_task
+
+READ_ONLY = "https://www.googleapis.com/auth/gmail.readonly"
+MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+
+
+def plain_text(part):
+    """Return an inline text/plain body from a Gmail MIME tree."""
+    value = part.get("body", {}).get("data")
+    if part.get("mimeType") == "text/plain" and not part.get("filename") and value:
+        payload = value + "=" * (-len(value) % 4)
+        return base64.urlsafe_b64decode(payload).decode("utf-8")
+    for child in part.get("parts", []):
+        body = plain_text(child)
+        if body:
+            return body
+    return ""
+
 
 CLIENT_ENV = "STUDENT_SECRETARY_GMAIL_CLIENT"
 QUERY = 'in:inbox subject:"Student Secretary Test"'

@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from gmail_probe import MESSAGES_URL
-from gmail_source import QUERY, gmail_records, message_records
-from tasks import import_records, import_sample_inbox, list_tasks
+from secretary.gmail_source import MESSAGES_URL
+from secretary.gmail_source import QUERY, gmail_records, message_records
+from secretary.tasks import import_records, import_sample_inbox, list_tasks
 
 INBOX = {
     "m-homework": (

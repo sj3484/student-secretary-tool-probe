@@ -1,10 +1,14 @@
 """Compare two ways to ask for a missing due date."""
 
+import sys
 from datetime import date
+from pathlib import Path
 
 import streamlit as st
 
-from sample_message import AMBIGUOUS_EXCERPT, BODY, SUBJECT
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # streamlit run puts only this folder on the path
+
+from secretary.sample_message import AMBIGUOUS_EXCERPT, BODY, SUBJECT
 
 st.set_page_config(page_title="Student Secretary · Deadline Lab", layout="centered")
 st.title("Deadline clarification")

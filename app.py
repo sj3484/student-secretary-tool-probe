@@ -8,10 +8,10 @@ from pathlib import Path
 import streamlit as st
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
-from course_source import read_course_schedule
-from gmail_source import authorize, client_config, fetch_gmail_records
-from secretary_agent import answer_question, describe_plan, replan_stale
-from tasks import (
+from secretary.course_source import read_course_schedule
+from secretary.gmail_source import authorize, client_config, fetch_gmail_records
+from secretary.secretary_agent import answer_question, describe_plan, replan_stale
+from secretary.tasks import (
     DEMO_DATE,
     confirmed_plans,
     import_records,

@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
-from agent_eval import CASES, evaluate_agent
-from secretary_agent import answer_question
-from tasks import import_sample_inbox
+from evaluation.agent_eval import CASES, evaluate_agent
+from secretary.secretary_agent import answer_question
+from secretary.tasks import import_sample_inbox
 
 
 def tool_result(messages):

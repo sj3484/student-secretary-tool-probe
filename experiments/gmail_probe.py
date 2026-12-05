@@ -1,26 +1,10 @@
 """Verify Gmail read-only OAuth using the synthetic Student Secretary email."""
 
 import argparse
-import base64
 from pathlib import Path
 
-from sample_message import AMBIGUOUS_EXCERPT, BODY, SUBJECT
-
-READ_ONLY = "https://www.googleapis.com/auth/gmail.readonly"
-MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-
-
-def plain_text(part):
-    """Return an inline text/plain body from a Gmail MIME tree."""
-    value = part.get("body", {}).get("data")
-    if part.get("mimeType") == "text/plain" and not part.get("filename") and value:
-        payload = value + "=" * (-len(value) % 4)
-        return base64.urlsafe_b64decode(payload).decode("utf-8")
-    for child in part.get("parts", []):
-        body = plain_text(child)
-        if body:
-            return body
-    return ""
+from secretary.gmail_source import MESSAGES_URL, READ_ONLY, plain_text
+from secretary.sample_message import AMBIGUOUS_EXCERPT, BODY, SUBJECT
 
 
 def read_sample(session):
