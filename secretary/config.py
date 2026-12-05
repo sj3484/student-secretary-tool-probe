@@ -8,3 +8,16 @@ DEMO_DATE = date(2026, 12, 4)  # Relative dates ("this week") are resolved again
 DEFAULT_DATABASE = LOCAL / "tasks.sqlite3"
 # The app's Google OAuth client (Desktop app type). Every user signs in through it.
 GMAIL_CLIENT_FILE = LOCAL / "gmail_client.json"
+
+# Study-planning defaults. The planner applies these on its own instead of asking the student.
+MAX_DAILY_STUDY_MINUTES = 480  # A student studies at most 8 hours a day; longer requests are capped.
+MIN_SESSION_MINUTES = 30
+MINUTES_PER_TASK = 60  # Each task gets one block of this length, earliest deadline first.
+DEFAULT_START = "14:00"  # When the student gives no start time.
+# Spoken time budgets: (pattern, minutes, start time). "All day" means the whole daily maximum.
+PARTS_OF_DAY = [
+    (r"\b(?:all|whole|full|entire)[ -]day\b|整天|全天", MAX_DAILY_STUDY_MINUTES, "09:00"),
+    (r"\b(?:all|whole|the)\s+afternoon\b|下午", 240, "13:00"),
+    (r"\b(?:all|whole|the)\s+morning\b|上午|早上", 180, "09:00"),
+    (r"\b(?:all|whole|the)\s+evening\b|晚上", 180, "18:00"),
+]

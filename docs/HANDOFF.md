@@ -28,6 +28,11 @@ COMS 4995-15 Designing LLM Agents 期末项目。本文件给接手的人（或 
 - **Agent** `secretary/agent/`（`secretary_agent.py` 路由、`planner.py` 排程、`guardrails.py` 校验）：Pydantic AI + Gemini（`gemini-3.5-flash-lite`，备用 `gemini-3.1-flash-lite`），三个工具 `find_tasks` / `create_task` / `propose_plan`，每轮最多 1 次工具调用、2 次请求。规则先拦截"在 chat 里确认计划"和待补日期的回复。
 - **Data** `secretary/sources/`（课程表抓取，失败时回退到 `sources/data/course_snapshot.json`；只读 Gmail；样例邮件）→ `secretary/processing/`（正则解析、去重）→ `secretary/storage/task_store.py`（SQLite：`tasks` 和 `plans` 两张表，保存来源和计划快照）。
 - 排程是确定性代码，不是 LLM 规划：每任务 1 小时，截止早的优先。确认时在事务内比对快照，不一致则 `stale`，可按原时间段 Replan。
+- 排程默认值集中在 `secretary/config.py`，系统自动套用，不再追问学生：
+  - 每天最多学 8 小时，超出的请求按 8 小时安排，回复里会说明。
+  - "all day" 等于 9:00 开始 8 小时。
+  - 没有截止日期的任务不再阻止整个计划，只列为"未安排"；补上日期后，确认时草案会变成 stale，点 Replan 就会排进去。
+  - 评估用例 `plan-undated-task` 和 `plan-too-long` 已按新规则更新（后者改成 10 小时）。`evaluation/agent_results.json` 里的真实模型结果是改动前跑的，演示前需要重新跑一次 `python evaluate.py --live`。
 - 演示参考日期固定为 2026-12-04。
 
 ## 在 Windows 上运行

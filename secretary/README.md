@@ -37,7 +37,7 @@ Pure functions. Email text is parsed with regexes and never sent to the model.
 | File | Does |
 | --- | --- |
 | `secretary_agent.py` | `answer_question`: Pydantic AI runs Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite`) with three tools, `find_tasks`, `create_task`, and `propose_plan`, and allows at most one tool call and two model requests per turn. Rules answer plan confirmations and pending-date replies before the model is called. |
-| `planner.py` | Deterministic scheduling: one hour per task, earliest deadline first, within the student's time budget. Saves a draft; `replan_stale` rebuilds a stale draft for the same time window. |
+| `planner.py` | Deterministic scheduling with the defaults in `config.py`: one hour per task, earliest deadline first, at most 8 hours a day, undated tasks listed as not scheduled. `parse_availability` reads replies such as "all day" or "两个小时". Saves a draft; `replan_stale` rebuilds a stale draft for the same time window. |
 | `guardrails.py` | Input: reads one clear due date from the student's own message. Output: a lookup answer is kept only if every date in it came from `find_tasks` and it does not claim a write; otherwise it is replaced with a list built from the tool result. |
 
 ## ⑤ ui/ — what the student sees
@@ -51,7 +51,7 @@ Pure functions. Email text is parsed with regexes and never sent to the model.
 | File | Does |
 | --- | --- |
 | `pipeline.py` | One function per source that runs ① → ② → ③: `import_course_schedule`, `import_sample_inbox`, `import_gmail`. |
-| `config.py` | `DEMO_DATE` (2026-12-04, used to resolve "this week"), the default database `.local/tasks.sqlite3`, and the OAuth client file `.local/gmail_client.json`. |
+| `config.py` | `DEMO_DATE` (2026-12-04, used to resolve "this week"), the default database `.local/tasks.sqlite3`, the OAuth client file `.local/gmail_client.json`, and the study-planning defaults (8-hour daily maximum, 30-minute minimum, one hour per task, 14:00 start, what "all day" means). |
 
 ## Where the old files went
 

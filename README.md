@@ -154,9 +154,22 @@ start time, and duration. The revised draft requires its own confirmation.
 
 Each proposed schedule covers one session in Eastern time. It defaults to
 Saturday at 14:00 and also accepts an explicit date and start time. The student
-supplies the time budget. The scheduler uses one hour per task, schedules
+supplies the time budget, in numbers ("90 minutes") or words ("all day",
+"周六下午两个小时"). The scheduler uses one hour per task, schedules
 earlier deadlines first, and reports tasks that are overdue or do not fit.
 Confirming a new plan for a date replaces that date's earlier confirmed session.
+
+The planner applies these defaults on its own instead of asking the student
+(all set in `secretary/config.py`):
+
+| Default | Value |
+| --- | --- |
+| Most study time in one day | 8 hours; a longer request is capped and the reply says so |
+| Shortest session | 30 minutes |
+| Time per task | 1 hour, earliest deadline first |
+| Start time when none is given | 14:00 |
+| "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00 |
+| Task with no due date | Left out of the plan and listed as not scheduled; setting its date makes the draft stale, and Replan picks it up |
 The task panel supports day, week, and month filters plus completion tracking.
 
 ### System flow
