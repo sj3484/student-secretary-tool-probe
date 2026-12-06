@@ -79,7 +79,9 @@ Reject buttons, and panel actions (check off, edit date or steps, delete).
    and an excerpt.
 3. **Saving.** `upsert_task(candidate_id)` merges the candidate with saved
    tasks (`processing/dedupe.py`): a repeat is dropped, a "moved to" notice
-   or a first clear date updates the saved task, and anything new is
+   or a first clear date updates the saved task, a later notice from the
+   same sender changes the date and flags it, the same title from another
+   source is kept as a flagged possible duplicate, and anything new is
    inserted. After a change it checks confirmed plans
    (`planner.plan_conflicts`); a conflict is reported back to the agent.
 4. **Conflict.** If a deadline now falls before its study block, or a new
@@ -255,10 +257,19 @@ student's message is an explicit, non-negated request to add, and only with
 a date written in the student's own message.
 
 **Merging** (`processing/dedupe.py`, inside `upsert_task`). Titles are
-normalized ("HW 3" = "Homework 3"). A repeat or vaguer notice is dropped; a
-"moved to" notice, or a clear date for a task still waiting for one, updates
-the saved task. A different date without "moved" is ignored, so a typo in a
-reminder cannot silently change a deadline.
+normalized ("HW 3" = "HW3" = "Homework 3"). A repeat or vaguer notice is
+dropped; a "moved to" notice, or a clear date for a task still waiting for
+one, updates the saved task. A different date is never dropped silently. From
+the same source (the same email sender, by its address, or the sample
+inbox), the more recent email wins, by Gmail's arrival time, and the task is
+flagged "Date changed by a later notice (was …)". From another source it may be
+another course's task with the same name (a Databases "HW 3" next to a COMS
+4995 "HW 3"), so both are kept and the new one is flagged "Possible duplicate". A
+notice that says a date changed without giving one ("extended by two days")
+flags the saved task. Before extraction, a reply's quoted history ("On …
+wrote:", "> …") is removed, so an old deadline quoted back is not saved again.
+These rules came from a live Gmail test on 2026-12-06: before them, a
+Databases "HW 3" email was merged into a COMS 4995 "HW 3" and its date lost.
 
 **Why.** The proposal asks for extraction from free-form course email, which
 rules cannot cover ("Deadline for HW5: Dec 10", tables, "by the 10th of December"). A model
@@ -449,9 +460,9 @@ the app run on the same computer.
 | --- | --- | --- | --- |
 | G1 | Email bodies stay inside the tools; the planning agent gets ids, subjects, and short verified excerpts | Isolation | `list_gmail_messages`, `candidate_view` |
 | G2 | The extraction model has no tools; each task must quote the email, and its date must match the quote | Output validation | `llm_extractor.verify` |
-| G3 | Relative, mismatched, or zone-shifted dates are flagged or dropped, never silently trusted | Input validation | `verify`, `processing/dates.py` |
+| G3 | Relative, mismatched, or zone-shifted dates are flagged or dropped, never silently trusted; an ISO date in the email is read by code | Input validation | `verify`, `processing/dates.py` |
 | G4 | Payment links that are missing, http, bare IP, shortened, look-alike, or untrusted are flagged and shown as text | Input validation | `link_problem` |
-| G5 | Merges only on normalized title; dates change only on "moved to" or a first clear date | Memory integrity | `processing/dedupe.py` |
+| G5 | Merges on normalized title; dates change on "moved to", a first clear date, or a newer notice from the same sender (flagged); another source's different date is kept as a flagged possible duplicate, never dropped | Memory integrity | `processing/dedupe.py` |
 | G6 | Chat input of 1–1000 characters | Input validation | `run_turn` |
 | G7 | "Approve/confirm/reject the plan" in chat is answered by a rule, without the model | Approval boundary | `run_turn` |
 | G8 | Five tools only; no delete, complete, or approve tool; request, call, and time limits per turn | Tool restriction | `build_agent`, `CHAT_LIMITS`, `SYNC_LIMITS` |
@@ -682,7 +693,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-168 unittest tests (`python evaluate.py --tests`) run with scripted models
+188 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

@@ -317,7 +317,7 @@ def describe_creation(outcome: dict) -> str:
         return "Enter a short task title."
     if status == "exists_with_other_date":
         return f"{title} is already saved, due {outcome['due']}. If the date changed, edit it in Tasks."
-    action = {"created": "Added", "updated": "Updated"}.get(status, "Already saved")
+    action = {"created": "Added", "updated": "Updated", "flagged": "Flagged to check"}.get(status, "Already saved")
     return f"{action}: {title}, due {outcome['due']}."
 
 

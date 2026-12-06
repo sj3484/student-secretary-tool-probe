@@ -451,6 +451,7 @@ def show_report(report: dict | None, account: str | None) -> None:
 RESULT_TEXT = {
     "added": ":green[New task]",
     "updated": ":blue[Date updated]",
+    "flagged": ":orange[Saved task flagged · its date may have changed]",
     "known": ":gray[Already saved]",
     "no_deadline": ":orange[No deadline found · check it yourself]",
     "personal": ":gray[Not school mail · not read further]",

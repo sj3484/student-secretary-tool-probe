@@ -30,9 +30,12 @@ class Database(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.database = Path(folder) / "tasks.sqlite3"
 
-    def receive(self, message_id: str, body: str, subject: str = "Student Secretary Test") -> int:
-        """Import one Gmail message through the real merge path."""
-        return save_merged(self.database, message_records(message_id, subject, body))
+    def receive(self, message_id: str, body: str, subject: str = "Student Secretary Test",
+                sender: str = "Prof. Lee <lee@cs.columbia.edu>", received: int | None = None) -> int:
+        """Import one Gmail message from a sender through the real merge path."""
+        records = [{**r, "source_sender": sender, "source_received": received}
+                   for r in message_records(message_id, subject, body)]
+        return save_merged(self.database, records)
 
     def tasks(self) -> dict[str, dict]:
         return {task["title"]: task for task in list_tasks(self.database)}
@@ -72,10 +75,34 @@ class VagueAndChangedDeadlineTest(Database):
         self.receive("m2", "Essay 2 was moved to December 15.")
         self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Essay 2", "2026-12-15")])
 
-    def test_a_different_date_without_moved_to_does_not_overwrite(self):
-        self.receive("m1", "Essay 2 is due December 11.")
-        self.receive("m2", "Essay 2 is due December 20.")
-        self.assertEqual(self.tasks()["Essay 2"]["due"], "2026-12-11")
+    def test_a_later_notice_from_the_same_sender_changes_the_date_and_says_so(self):
+        self.receive("m1", "Essay 2 is due December 11.", received=100)
+        self.receive("m2", "Essay 2 is due December 20.", received=200)
+        [essay] = list_tasks(self.database)
+        self.assertEqual(essay["due"], "2026-12-20")
+        self.assertIn("Date changed by a later notice (was 2026-12-11)", essay["review"])
+
+    def test_an_older_notice_from_the_same_sender_does_not_win(self):
+        self.receive("m2", "Essay 2 is due December 20.", received=200)
+        self.receive("m1", "Essay 2 is due December 11.", received=100)  # Read later, sent earlier.
+        [essay] = list_tasks(self.database)
+        self.assertEqual((essay["due"], essay["review"]), ("2026-12-20", None))
+
+    def test_the_same_title_from_another_source_is_kept_and_flagged(self):
+        self.receive("m1", "HW 3 is due December 9.", sender="Linear Algebra <linalg@math.columbia.edu>")
+        self.receive("m2", "HW 3 is due December 11.", sender="Databases <db@cs.columbia.edu>")
+        homework = sorted((t["due"], t["review"] or "") for t in list_tasks(self.database))
+        self.assertEqual([due for due, _ in homework], ["2026-12-09", "2026-12-11"])
+        self.assertIn("Possible duplicate", homework[1][1])
+
+    def test_a_change_without_a_date_flags_the_saved_task(self):
+        self.receive("m1", "HW 4 is due December 10.")
+        records = [{"source_id": "gmail:m2:0", "source_subject": "Deadline change", "title": "HW 4", "due": None,
+                    "excerpt": "HW 4 has been extended by two days.", "source_sender": "Prof. Lee <lee@cs.columbia.edu>"}]
+        save_merged(self.database, records)
+        [homework] = list_tasks(self.database)
+        self.assertEqual(homework["due"], "2026-12-10")
+        self.assertIn("Date may have changed", homework["review"])
 
 
 class TimeZoneTest(unittest.TestCase):
