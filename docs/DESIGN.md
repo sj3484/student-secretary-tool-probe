@@ -271,7 +271,15 @@ flagged "Date changed by a later notice (was …)". From another source it may b
 another course's task with the same name (a Databases "HW 3" next to a COMS
 4995 "HW 3"), so both are kept and the new one is flagged "Possible duplicate". A
 notice that says a date changed without giving one ("extended by two days")
-flags the saved task. A student's rename or recategorization is reused only
+flags the saved task. A possible duplicate has two buttons in its menu, "Same
+task" and "Different task", next to both senders' names. "Same" merges it into
+the saved task with the newer email's date; "Different" keeps both and clears
+the flag. The answer is remembered for the two senders (`sender_answers`), so
+later notices from them are merged, or kept apart, without asking again;
+senders answered "same" form one group (two TAs matched to one professor count
+as one source). A platform sender is never remembered this way. The list is
+under Plan → Remembered senders, where an answer can be forgotten.
+A student's rename or recategorization is reused only
 for later notices from the same course or sender ("homework 3 @ coms4111").
 Before extraction, a reply's quoted history ("On …
 wrote:", "> …") is removed, so an old deadline quoted back is not saved again.
@@ -700,7 +708,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-195 unittest tests (`python evaluate.py --tests`) run with scripted models
+201 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

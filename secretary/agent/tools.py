@@ -55,6 +55,7 @@ from secretary.storage.task_store import (
     list_steps,
     list_tasks,
     load_corrections,
+    load_sender_answers,
     load_preferences,
     save_manual_task,
     seen_message_ids,
@@ -310,7 +311,7 @@ class Workflow:
             status = "already_saved"
         else:
             notes: list[tuple[dict, str]] = []
-            fresh, updates = merge_records([dict(record)], saved, notes)
+            fresh, updates = merge_records([dict(record)], saved, notes, load_sender_answers(self.database))
             import_records(self.database, fresh)
             changed = [task for task, due in updates if update_task_due(self.database, task, date.fromisoformat(due))]
             for task, note in notes:  # After the date updates, which clear older date notes.

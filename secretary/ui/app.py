@@ -11,6 +11,7 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 
 import pandas as pd
@@ -31,14 +32,17 @@ from secretary.storage.task_store import (
     confirmed_plans,
     correct_task,
     delete_task,
+    forget_sender_answer,
     last_gmail_check,
     latest_plan,
     list_steps,
     list_tasks,
     load_preferences,
+    load_sender_answers,
     log_activity,
     recent_activity,
     record_seen,
+    resolve_duplicate,
     resolve_plan,
     set_gmail_check,
     save_preferences,
@@ -474,6 +478,21 @@ def remove_task(task: dict) -> None:
         st.toast(f"Deleted “{task['title']}”.", icon=":material/delete:")
 
 
+def settle_duplicate(task: dict, same: bool) -> None:
+    """The student's answer to a "Possible duplicate"; remembered for the two senders."""
+    result = resolve_duplicate(database, task, same=same)
+    if result["status"] == "changed":
+        st.toast("The task changed; reopen the menu and try again.", icon=":material/refresh:")
+        return
+    remembered = " Later emails from these two senders will follow this answer." if result["remembered"] else ""
+    if result["status"] == "merged":
+        log(f"Merged duplicate · {result['title']} · due {result['due']}")
+        st.toast(f"Merged into “{result['title']}”, due {result['due']}.{remembered}", icon=":material/merge:")
+    else:
+        log(f"Kept as a separate task · {result['title']}")
+        st.toast(f"Kept “{result['title']}” as its own task.{remembered}", icon=":material/call_split:")
+
+
 def toggle_task(task: dict) -> None:
     done = st.session_state[f"done-{task['source_id']}"]
     set_task_completion(database, task["source_id"], done)
@@ -859,6 +878,23 @@ with tasks_tab:
                     st.caption(task["excerpt"])
                     if task["review"]:
                         st.warning(task["review"], icon=":material/flag:")
+                    if task.get("duplicate_of") and "Possible duplicate" in (task["review"] or ""):
+                        saved = next((t for t in all_tasks if t["source_id"] == task["duplicate_of"]), {})
+                        senders = [parseaddr(t.get("source_sender") or "")[0] or parseaddr(t.get("source_sender") or "")[1]
+                                   for t in (saved, task)]
+                        if all(senders):
+                            st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
+                        st.caption("Is this the same task as the saved one? Your answer is remembered for both "
+                                   "senders, so their later emails are not flagged again.")
+                        same_col, other_col = st.columns(2)
+                        same_col.button(
+                            "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
+                            on_click=settle_duplicate, args=(task, True),
+                        )
+                        other_col.button(
+                            "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
+                            on_click=settle_duplicate, args=(task, False),
+                        )
                     if task["link"]:
                         if link_problem(task["link"], task["category"]):
                             # Shown as text, never as a button: the student checks it before visiting.
@@ -1159,6 +1195,19 @@ with plan_tab:
                         st.warning(problem)
                 else:
                     log(f"Preferences saved · {len(rows)} protected time(s)")
+                    st.rerun()
+
+    # Answers to "Possible duplicate", remembered per pair of senders; forgetting one asks again next time.
+    answers = load_sender_answers(database)
+    if answers:
+        with st.expander(f"Remembered senders ({len(answers)})"):
+            for (a, b), same in sorted(answers.items()):
+                text, forget = st.columns([5, 1], vertical_alignment="center")
+                verdict = "same course" if same else "different courses"
+                text.markdown(f"{safe(a)} · {safe(b)} :gray[· {verdict}]")
+                if forget.button("Forget", key=f"forget-{a}-{b}", type="tertiary"):
+                    forget_sender_answer(database, a, b)
+                    log(f"Forgot sender answer · {a} · {b}")
                     st.rerun()
 
 # The activity panel: each tool call, what was extracted or saved, and what waits for the student.
