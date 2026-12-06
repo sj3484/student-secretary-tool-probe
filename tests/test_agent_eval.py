@@ -122,6 +122,15 @@ class AgentEvalTest(unittest.TestCase):
         self.assertNotIn("None of your saved open tasks", turn.text)
         self.assertTrue(turn.text.startswith("I only checked this week, which does not include the date you gave."))
 
+    def test_a_turn_that_only_shows_the_busy_message_is_not_a_pass(self):
+        # A lookup that hit the rate limit after retrieve_context leaves the state unchanged, but the student
+        # got no answer; a task the app saved after the same error is still a pass.
+        from evaluation.agent_eval import answered
+        from secretary.agent.secretary_agent import ERRORS
+
+        self.assertFalse(answered(ERRORS["rate_limit"]))
+        self.assertTrue(answered("Added: Statistics homework, due 2026-12-10."))
+
     def test_answer_without_lookup_cannot_state_task_dates(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"

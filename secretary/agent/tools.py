@@ -92,6 +92,7 @@ class Workflow:
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
     context_read: bool = False
     lookup: dict | None = None
+    not_connected: bool = False  # list_gmail_messages found no mailbox this turn.
     plan: dict | None = None
     conflicts: list[dict] = field(default_factory=list)
     clarify: dict | None = None  # the question the turn ends with, if any
@@ -117,6 +118,7 @@ class Workflow:
                 return {"status": "not_requested",
                         "detail": "The student did not ask to check email. Answer from retrieve_context."}
             if self.mailbox is None:
+                self.not_connected = True
                 result = {"status": "not_connected", "detail": "No mailbox is connected. The student can sign in to Gmail or load the sample inbox."}
                 self.log("list_gmail_messages", f"{query!r}, {limit}", "no mailbox connected")
                 return result
@@ -378,7 +380,7 @@ class Workflow:
             if result["status"] in ("needs_availability", "invalid_availability"):
                 self.clarify = {"kind": "availability"}
             if result["status"] == "draft":
-                summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len(result['days'])} day(s) · waiting for approval"
+                summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len({b.get('day', result['day']) for b in result['blocks']})} day(s) · waiting for approval"
             else:
                 summary = result["status"].replace("_", " ") + (f" · {result['reason']}" if result.get("reason") else "")
             self.log("build_plan", args, summary)

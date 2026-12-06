@@ -162,6 +162,33 @@ class SecretaryTest(unittest.TestCase):
         self.assertEqual(turn.trace, [("extract_action_items", "agent"), ("upsert_task", "app")])
         self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Statistics homework", "2026-12-10")])
 
+    def test_no_mailbox_is_reported_even_when_the_model_stops_after_listing(self):
+        # Live run: the model listed mail, got "no mailbox", then hit the rate limit; the student saw "busy".
+        from pydantic_ai.exceptions import ModelHTTPError
+
+        def quota(_messages):
+            raise ModelHTTPError(429, "gemini", "quota")
+
+        model = scripted([("list_gmail_messages", {})], quota)
+        turn = run_turn("Check my email for new deadlines.", self.database, model=model)
+        self.assertEqual(turn.error, "rate_limit")
+        self.assertTrue(turn.text.startswith("No mailbox is connected."))
+
+    def test_a_lookup_is_answered_from_data_when_the_model_stops_after_reading(self):
+        from pydantic_ai.exceptions import ModelHTTPError
+
+        def quota(_messages):
+            raise ModelHTTPError(429, "gemini", "quota")
+
+        import_sample_inbox(self.database)
+        model = scripted([("retrieve_context", {"period": "all"})], quota)
+        turn = run_turn("My chemistry quiz is due 2026-12-11, right?", self.database, model=model)
+        self.assertEqual((turn.error, turn.check), ("rate_limit", "replaced"))
+        lines = turn.text.splitlines()
+        self.assertTrue(lines[0].startswith("The model stopped before finishing, so nothing was planned or changed."))
+        self.assertEqual(lines[1], "None of your saved open tasks is due on the date you gave.")
+        self.assertIn("- Linear Algebra Problem Set · 2026-12-06", lines)
+
     def test_upsert_takes_only_candidates_from_this_turn(self):
         forged = scripted([("upsert_task", {"candidate_id": "c1"})])
         turn = run_turn("Add HW 9 due 2026-12-12", self.database, model=forged)

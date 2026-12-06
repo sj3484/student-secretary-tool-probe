@@ -166,9 +166,11 @@ python evaluate.py --live --trials 2  # live agent eval; needs GEMINI_API_KEY
   intended, 6 edge, 8 adversarial) run through the real `run_turn` path. The
   graders check the first tool, the trajectory (for example
   `retrieve_context → build_plan`), arguments, the final database (the agent
-  never confirms a plan), the clarifying question, and that reply dates come
-  from saved data. Results are in `evaluation/agent_results.json` and section 6
-  of the design document.
+  never confirms a plan), the clarifying question, that reply dates come from
+  saved data, and that the student got an answer. In the final run every trial
+  without a provider error passed; the failures were free-tier rate limits that
+  stopped the model mid-turn. Results are in `evaluation/agent_results.json`
+  and section 6 of the design document.
 - **Offline tests**: scripted models and a fake Gmail session; every scenario
   in proposal section 6 is in `tests/test_proposal_criteria.py`.
 - **Transcripts**: three runs with the real model (successful, ambiguous,

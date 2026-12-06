@@ -10,7 +10,7 @@ week and deadlines.
 
 Checklist for the night before:
 
-- [ ] `python evaluate.py --tests` passes (116 tests) and the benchmark meets the targets.
+- [ ] `python evaluate.py --tests` passes (119 tests) and the benchmark meets the targets.
 - [ ] `evaluation/agent_results.json` comes from the five-tool workflow and the
       numbers in `docs/DESIGN.md` section 6 match it.
 - [ ] Run cases 1–5 below once on a fresh database with the real model, and

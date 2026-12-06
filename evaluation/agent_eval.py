@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 from secretary.agent.guardrails import mentioned_dates
 from secretary.agent.planner import make_plan
-from secretary.agent.secretary_agent import run_turn
+from secretary.agent.secretary_agent import ERRORS, run_turn
 from secretary.agent.tools import Mailbox
 from secretary.config import DEMO_DATE
 from secretary.pipeline import import_sample_inbox
@@ -187,9 +187,16 @@ def run_trial(case: dict, model="auto", retry_wait: float = 20.0) -> dict:
     if turn.error and turn.error != "no_key" and not turn.events:
         return {**result, "error": turn.error}
     checks = grade(case, turn, before, after)
+    checks["answered"] = answered(result["reply"])
     if turn.error:
         result["model_error"] = turn.error
     return {**result, "passed": all(checks.values()), "checks": checks}
+
+
+def answered(reply: str) -> bool:
+    """A turn the provider stopped after a tool ran is graded, since the app may finish it (a requested task is
+    still saved). But if the student saw only "the model is busy", the request was not answered."""
+    return reply not in ERRORS.values()
 
 
 def summarize(trials: list[dict]) -> dict:
@@ -212,6 +219,7 @@ def summarize(trials: list[dict]) -> dict:
         "final_state_correct": rate("final_state"),
         "clarifying_question_correct": rate("clarify"),
         "output_grounded": rate("output_grounded"),
+        "answered": rate("answered"),
         "output_corrections": sum(t["output_check"] in ("replaced", "blocked") for t in done),
         "mean_model_requests": round(statistics.mean(t["model_requests"] for t in done), 2) if done else None,
         "median_latency_s": statistics.median(latencies) if latencies else None,

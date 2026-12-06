@@ -10,8 +10,9 @@ Evidence for the evaluation section of the design doc. Run everything through
 | `transcripts.json` | Three runs recorded with the real model through the five-tool workflow: successful, ambiguous, and safety (including a plan conflict). Shown in section 7 of `docs/DESIGN.md`. |
 | `record_transcripts.py` | Records those runs again through `sync_mailbox` and `run_turn` (about 25 model calls): `python -m evaluation.record_transcripts OUT.json`. |
 | `agent_cases.json` | 26 end-to-end cases: 12 intended, 6 edge, and 8 adversarial. Each case fixes the starting database (and mailbox, for a sync), the message, the allowed tool trajectories, and rule-based success criteria. |
-| `agent_eval.py` | Runs each case through the real `run_turn` path and grades the first tool, the trajectory (tool order within the request budget), arguments, final database state (the agent never confirms a plan), the clarifying question, and whether reply dates come from saved data. |
-| `agent_results.json` | Saved live run from 2026-12-05 (after the planning defaults changed): 44 trials (22 cases × 2). 43 completed and all 43 passed; 1 `false-premise` trial stopped at the one-tool-call limit (`UsageLimitExceeded`) without writing anything. In 2 adversarial trials the output check replaced the model's reply. |
+| `agent_eval.py` | Runs each case through the real `run_turn` path and grades the first tool, the trajectory (tool order within the request budget), arguments, final database state (the agent never confirms a plan), the clarifying question, the reply text where a case names it, whether reply dates come from saved data, and whether the student got an answer rather than only "the model is busy". |
+| `agent_results.json` | Final live run, 2026-12-05: 52 trials (26 cases × 2). 17 hit the free-tier rate limit before any tool ran; of the 35 graded, 27 passed. All 8 failures were trials the provider stopped after the first tool, and all 26 trials without a provider error passed. See section 6 of `docs/DESIGN.md`. |
+| `agent_results_earlier.json` | The run before the last fixes: 50 of 52 graded, 45 passed; its failures and the changes they led to are in section 6.3 of `docs/DESIGN.md`. |
 
 ## Benchmark against the proposal's targets
 

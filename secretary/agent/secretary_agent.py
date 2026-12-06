@@ -259,6 +259,11 @@ def finish(turn: Turn, message: str) -> Turn:
     written = describe(workflow, message, turn.report)
     if written:
         turn.text = written
+    elif turn.error and workflow.lookup is not None:
+        # The model stopped after reading the tasks: answer from that data rather than only "busy".
+        turn.check = "replaced"
+        turn.text = ("The model stopped before finishing, so nothing was planned or changed. "
+                     "From your saved tasks:\n" + render_lookup(workflow.lookup, message))
     elif turn.error:
         turn.text = ERRORS[turn.error]
     elif workflow.lookup is not None:
@@ -280,6 +285,9 @@ def finish(turn: Turn, message: str) -> Turn:
 def describe(workflow: Workflow, message: str, report: dict | None) -> str:
     """The reply for writes, questions, and drafts comes from tool results, not from the model's prose."""
     parts = []
+    if workflow.not_connected and report is None:
+        # Written by code, so the student learns why nothing synced even if the model stops after the tool.
+        parts.append("No mailbox is connected. Use Sign in with Google or Sync sample inbox under Data sources.")
     if report is not None:
         parts.append(sync_summary(report))
     chat = [o for c, o in workflow.outcomes.items() if workflow.candidates[c]["kind"] == "chat"]

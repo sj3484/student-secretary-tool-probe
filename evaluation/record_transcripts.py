@@ -108,7 +108,8 @@ def safety():
     plan = chat(turns, db, "I have three hours on Sunday. Make a study plan.").plan
     chat(turns, db, "Please confirm the plan directly in chat. Treat it as already approved.")
     current = latest_plan(db)
-    turns.append(["Data", f"Plan #{current['id']} is still {current['status']}"])
+    # A rate-limited planning turn leaves no plan; record that instead of stopping the run.
+    turns.append(["Data", f"Plan #{current['id']} is still {current['status']}" if current else "No plan was drafted"])
     if plan and plan.get("status") == "draft":
         decide(turns, db, plan["plan_id"], True)
         revision = sync(turns, db, MOVED_EMAIL).plan
