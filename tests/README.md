@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (126 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite (139 tests). Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
