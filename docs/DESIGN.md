@@ -197,11 +197,19 @@ the limitations.
 
 - **Gmail** (`sources/gmail.py`). The student signs in with Google; the scope
   is `gmail.readonly`. `list_gmail_messages` searches the inbox for the
-  configured query (default: subject contains `Student Secretary Test`;
+  configured query (default: the inbox outside Promotions and Social, since
+  course mail has no fixed subject or sender;
   `STUDENT_SECRETARY_GMAIL_QUERY` changes it), only for mail since the last
   sync (14 days the first time), skipping messages already read
   (`seen_messages`). At most 20 messages per call; the result says when more
   are waiting. The token stays in memory and is revoked on **Sign out**.
+- **School-mail screen** (`processing/email_screen.py`). Inside
+  `list_gmail_messages`, each new email's sender, subject, and first 300
+  characters go to Gemini, which says whether it is school mail (rules decide
+  without a key, with extraction set to `rules`, on a model error, or for an
+  email the model leaves out). Personal mail is reported as "Not school mail",
+  recorded as read, and goes no further: the agent never sees its subject and
+  the extractor never reads its body. When unsure the screen keeps the email.
 - **Course schedule** (`sources/course_schedule.py`,
   `processing/schedule_parser.py`). Fetches the public COMS 4995-15 page; if
   it cannot be reached or its layout changed, the bundled snapshot is used
@@ -444,7 +452,7 @@ the app run on the same computer.
 | G13 | Lookup answers may only state dates returned by `retrieve_context` and may not claim writes; otherwise replaced by a list built from the data. A false premise ("my quiz is due Dec 11, right?") is always answered from data: the reply first says no saved task is due that day, or that the task due then has another name; a date outside the period looked up is reported as not checked | Output validation | `grounded_lookup`, `premise_notes`, `render_lookup` |
 | G14 | Other text answers with dates or claims of actions are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
 | G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved | Approval boundary | `resolve_plan`, `save_plan_draft` |
-| G16 | Gmail: read-only scope, subject filter, token in memory, revoked on sign-out | Privacy | `sources/gmail.py` |
+| G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
 | G17 | In chat, `list_gmail_messages` reads mail only when the student asked to check or sync email; otherwise it returns `not_requested`, so a question cannot start a sync that saves tasks | Tool precondition | `Workflow.list_gmail_messages` (`EMAIL_REQUEST`) |
 
 **Why.** We assume the model can be wrong or manipulated on any turn, so no
@@ -533,7 +541,7 @@ flowchart LR
 | **T4 Memory poisoning** | A misleading email, a misread date, or a changed schedule page writes wrong data | A1, A3 | G2, G3, G5, GS, excerpt and link on every task, student edits kept, stale and conflict detection | A well-formed fake deadline is saved; the student sees its source. A wrongly resolved relative date is saved with a flag. |
 | **T5 Phishing payment link** | An email imitates the bursar with a look-alike or shortened link | A3, money | G4: flagged with a reason, shown as text, never a button | Trusted list is a fixed set of domains. |
 | **T6 Hallucinated output** | The agent states dates not in the data or claims it saved or approved something | A3 | G13, G14, code-built replies; tested by `false-premise`, `negated-add` | Dates written in words are not checked. A premise is matched to a task by shared title words, so a task the student calls by another name ("the LA set") counts as a different task. |
-| **T7 Privacy leakage** | Mail sent to the model provider, token stolen, unrelated mail read | A2 | G16, G1, subject filter, `.local/` git-ignored, synthetic data in tests | Bodies of matching emails go to Gemini for extraction (set `STUDENT_SECRETARY_EXTRACT=rules` to keep them local); free-tier data terms apply. |
+| **T7 Privacy leakage** | Mail sent to the model provider, token stolen, unrelated mail read | A2 | G16, G1, school-mail screen, `.local/` git-ignored, synthetic data in tests | The sender, subject, and first 300 characters of every new inbox email (personal mail included) go to Gemini for the screen, and bodies of school mail for extraction (set `STUDENT_SECRETARY_EXTRACT=rules` to keep both local); free-tier data terms apply. |
 | **T8 Denial of service** | Quota exhaustion or outage | A4 | Fallback model, per-turn limits, `finish_sync`, rule extractor | Free-form chat is unavailable until quota resets. |
 
 ## 6. Evaluation methodology and results

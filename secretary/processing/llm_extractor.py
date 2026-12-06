@@ -65,12 +65,29 @@ def extract_mode() -> str:
     return "rules" if os.environ.get(EXTRACT_ENV, "").strip().lower() == "rules" else "model"
 
 
+def fallback_errors() -> tuple:
+    """Errors on which the backup model takes the request. The main model (gemini-3.5) is not always
+    stable, so any temporary failure moves to the backup: outage or overload (503), server error (500),
+    timeout or dropped connection, and rate or quota limits (the free tier counts each model separately).
+    A request the API rejects (bad key, unknown model, too long) would fail on the backup too."""
+    from pydantic_ai.exceptions import (
+        ModelConnectionError,
+        ModelQuotaExceededError,
+        ModelRateLimitError,
+        ModelRequestTimeout,
+        ModelServerError,
+        ModelUnavailableError,
+    )
+
+    return (ModelUnavailableError, ModelServerError, ModelConnectionError, ModelRequestTimeout,
+            ModelRateLimitError, ModelQuotaExceededError)
+
+
 def default_model():
     """The Gemini pair from config, or None when no API key is set (the caller then uses rules)."""
     key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not key:
         return None
-    from pydantic_ai.exceptions import ModelUnavailableError
     from pydantic_ai.models.fallback import FallbackModel
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.providers.google import GoogleProvider
@@ -79,7 +96,7 @@ def default_model():
     return FallbackModel(
         GoogleModel(GEMINI_MODEL, provider=provider),
         GoogleModel(GEMINI_BACKUP_MODEL, provider=provider),
-        fallback_on=(ModelUnavailableError,),
+        fallback_on=fallback_errors(),
     )
 
 

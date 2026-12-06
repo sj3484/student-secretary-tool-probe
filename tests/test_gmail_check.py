@@ -45,10 +45,10 @@ class FakeGmail:
             return reply
         message_id = url.rsplit("/", 1)[-1]
         self.downloaded.append(message_id)
-        subject, body = self.inbox[message_id]
+        subject, body, *sender = self.inbox[message_id]
         data = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
-        reply.json.return_value = {"payload": {
-            "mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject}], "body": {"data": data}}}
+        headers = [{"name": "Subject", "value": subject}] + [{"name": "From", "value": s} for s in sender]
+        reply.json.return_value = {"payload": {"mimeType": "text/plain", "headers": headers, "body": {"data": data}}}
         return reply
 
 

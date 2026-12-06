@@ -17,9 +17,11 @@ MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 CLIENT_ENV = "STUDENT_SECRETARY_GMAIL_CLIENT"
-# Which emails the app reads. The default matches the synthetic test emails; for real course mail set
+# Which emails the app reads. Course mail has no fixed subject or sender and arrives mixed with personal
+# mail, so the default reads the whole inbox except Gmail's Promotions and Social tabs; the screen in
+# processing/email_screen.py then decides which of those emails are school mail. To narrow the search set
 # STUDENT_SECRETARY_GMAIL_QUERY, for example 'in:inbox from:(columbia.edu OR edstem.org)' or 'label:Courses'.
-QUERY = 'in:inbox subject:"Student Secretary Test"'
+QUERY = "in:inbox -category:promotions -category:social"
 QUERY_ENV = "STUDENT_SECRETARY_GMAIL_QUERY"
 MAX_MESSAGES = 100  # Per check; the result says when more matched.
 
@@ -113,12 +115,14 @@ def read_messages(
     after: int | None = None,
     skip=frozenset(),
     stats: dict | None = None,
+    senders: dict | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (id, subject, plain-text body) for messages matching the query.
 
     after: only messages Gmail received after this Unix time (seconds).
     skip: message IDs already read; their bodies are not downloaded again and they do not count toward the limit.
     stats, if given, receives how many unread messages were read and whether more remain.
+    senders, if given, receives each message's From header by id (the screen uses it).
     """
     search = query or gmail_query()
     if after is not None:
@@ -146,8 +150,8 @@ def read_messages(
         response = session.get(f"{MESSAGES_URL}/{message_id}", params={"format": "full"}, timeout=10)
         response.raise_for_status()
         payload = response.json().get("payload", {})
-        subject = next(
-            (h["value"] for h in payload.get("headers", []) if h["name"].lower() == "subject"), ""
-        )
-        messages.append((message_id, subject, plain_text(payload)))
+        headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+        if senders is not None:
+            senders[message_id] = headers.get("from", "")
+        messages.append((message_id, headers.get("subject", ""), plain_text(payload)))
     return messages

@@ -12,7 +12,7 @@ Fetch raw data from outside the app. No parsing, no database writes.
 | File | Returns |
 | --- | --- |
 | `course_schedule.py` | The public COMS 4995-15 schedule page as HTML (`fetch_schedule_html`), or the saved records in `data/course_snapshot.json` when offline (`load_snapshot`). |
-| `gmail.py` | Each student's Google sign-in (`sign_in` returns the token and their address; `revoke` on sign-out), then `(id, subject, body)` for inbox emails whose subject contains `Student Secretary Test`. Read-only (`gmail.readonly`); the token stays in memory. The app's OAuth client is read from `.local/gmail_client.json` or `STUDENT_SECRETARY_GMAIL_CLIENT`. |
+| `gmail.py` | Each student's Google sign-in (`sign_in` returns the token and their address; `revoke` on sign-out), then `(id, subject, body)` for inbox emails outside Promotions and Social (and each sender, for the school-mail screen in `processing/email_screen.py`). Read-only (`gmail.readonly`); the token stays in memory. The app's OAuth client is read from `.local/gmail_client.json` or `STUDENT_SECRETARY_GMAIL_CLIENT`. |
 | `sample_inbox.py` | Three synthetic course emails, including "Homework 3 is due next week". |
 
 ## ② processing/ — process data

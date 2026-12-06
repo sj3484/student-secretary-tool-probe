@@ -36,6 +36,7 @@ from secretary.agent.planner import (
     revise_plan,
 )
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
+from secretary.processing.email_screen import screen
 from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records
 from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
 from secretary.sources.sample_inbox import SAMPLE_INBOX
@@ -84,9 +85,12 @@ class Workflow:
     message: str = ""  # the student's words this turn; empty for a sync started with a button
     mailbox: Mailbox | None = None
     extract_model: object = None  # the model extract_action_items uses, or None for the rule parser
+    screen_model: object = None  # the model that sorts school mail from personal mail, or None for rules
     driver: str = "agent"  # who is calling the tools: "agent" (the model) or "app" (a rule or the fallback)
     emails: dict[str, tuple[str, str, str]] = field(default_factory=dict)  # source_id -> (id, subject, body)
     listed: list[str] = field(default_factory=list)
+    personal: list[tuple[str, str]] = field(default_factory=list)  # (Gmail id, subject) the screen set aside
+    screener: str | None = None  # who screened this turn's Gmail messages
     extracted: dict[str, dict] = field(default_factory=dict)  # source_id -> extraction result
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
@@ -131,14 +135,29 @@ class Workflow:
                 from secretary.sources.gmail import gmail_query, read_messages
 
                 seen = seen_message_ids(self.database, self.mailbox.account)
+                seen |= {m[0] for m in self.personal}
                 stats: dict = {}
+                senders: dict = {}
                 search = gmail_query() + (f" {query}" if query else "")
                 messages = read_messages(
-                    self.mailbox.session, search, limit, after=self.mailbox.after, skip=seen, stats=stats
+                    self.mailbox.session, search, limit, after=self.mailbox.after, skip=seen, stats=stats,
+                    senders=senders,
                 )
                 messages = [m for m in messages if m[0] not in seen]
+                # The inbox mixes school and personal mail: only school mail goes on to the agent and the
+                # extractor. Personal mail is recorded as read so later syncs skip it.
+                fresh = [m for m in messages if f"gmail:{m[0]}" not in self.emails]
+                school, screener = self.screen_messages(fresh, senders)
+                if fresh and "failed" not in (self.screener or ""):  # A failure earlier this turn stays reported.
+                    self.screener = screener
+                personal = [m for m in fresh if not school[m[0]]]
+                self.personal += [(m[0], m[1]) for m in personal]
+                messages = [m for m in messages if school.get(m[0], True)]
                 ids = [f"gmail:{m[0]}" for m in messages]
                 self.more = self.more or bool(stats.get("more"))
+                if personal:
+                    self.log("screen", f"{len(fresh)} new message(s)",
+                             f"{len(personal)} personal set aside · {screener}")
             listed = []
             for source_id, message in zip(ids, messages):
                 if source_id not in self.emails:
@@ -147,8 +166,17 @@ class Workflow:
                 link = gmail_link(message[0], self.mailbox.account) if self.mailbox.kind == "gmail" else None
                 listed.append({"source_id": source_id, "subject": message[1][:120], "link": link})
             result = {"mailbox": self.mailbox.label, "messages": listed, "more": self.more}
+            if self.personal:
+                result["personal_skipped"] = len(self.personal)
             self.log("list_gmail_messages", f"{query!r}, {limit}", f"{len(listed)} message(s) from {self.mailbox.label}")
             return result
+
+    def screen_messages(self, messages: list, senders: dict) -> tuple[dict[str, bool], str]:
+        if self.screen_model is None or not messages:
+            return screen(messages, senders, None)
+        # Its own model call, on a fresh thread for the same reason as the extractor's.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(screen, messages, senders, self.screen_model).result()
 
     # 2 ───────────────────────────────────────────────────────────────────────────
     def extract_action_items(self, text: str = "", source_id: str = "") -> dict:
@@ -426,7 +454,7 @@ def finish_sync(workflow: Workflow) -> None:
     still handled. The calls are logged as made by the app.
     """
     workflow.driver = "app"
-    if not workflow.listed and workflow.mailbox is not None:
+    if not workflow.listed and not workflow.personal and workflow.mailbox is not None:
         workflow.list_gmail_messages("", MAX_LIST)
     for source_id in list(workflow.listed):
         workflow.extract_action_items("", source_id)
@@ -439,7 +467,7 @@ def finish_sync(workflow: Workflow) -> None:
 
 
 def sync_report(workflow: Workflow) -> dict:
-    """One line per message read: new tasks, a changed date, already saved, or no deadline found."""
+    """One line per message read: new tasks, a changed date, already saved, no deadline found, or personal."""
     messages = []
     for source_id in workflow.listed:
         message_id, subject, _ = workflow.emails[source_id]
@@ -459,6 +487,9 @@ def sync_report(workflow: Workflow) -> dict:
             "id": message_id, "subject": subject, "result": result, "tasks": titles,
             "rejected": extraction["rejected"], "added": len(added), "updated": len(updated),
         })
+    for message_id, subject in workflow.personal:
+        messages.append({"id": message_id, "subject": subject, "result": "personal", "tasks": [],
+                         "rejected": [], "added": 0, "updated": 0})
     extractors = {workflow.extracted[s]["extractor"] for s in workflow.listed if s in workflow.extracted}
     return {
         "mailbox": workflow.mailbox.label if workflow.mailbox else None,
@@ -467,6 +498,8 @@ def sync_report(workflow: Workflow) -> dict:
         "added": sum(m["added"] for m in messages),
         "updated": sum(m["updated"] for m in messages),
         "no_deadline": sum(m["result"] == "no_deadline" for m in messages),
+        "personal": len(workflow.personal),
+        "screener": workflow.screener,
         "rejected": sum(len(m["rejected"]) for m in messages),
         "more": workflow.more,
     }
