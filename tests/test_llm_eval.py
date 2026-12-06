@@ -13,8 +13,7 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 import evaluation.llm_eval as llm_eval
-from evaluate import find_label_match, grade
-from secretary.processing.dedupe import title_key
+from evaluate import find_label_match, grade, match_key
 
 
 def scripted(school: bool):
@@ -38,19 +37,25 @@ def failing(messages, info):
 
 class MatchTest(unittest.TestCase):
     def test_same_title_matches_exactly(self):
-        self.assertEqual(find_label_match("Homework 3", {title_key("Homework 3"): {}}), (title_key("Homework 3"), False))
+        self.assertEqual(find_label_match("Homework 3", {match_key("Homework 3"): {}}), (match_key("Homework 3"), False))
 
     def test_model_wording_matches_loosely(self):
-        tasks = {title_key("Homework 3 submission"): {}}
+        tasks = {match_key("Homework 3 submission"): {}}
         key, loose = find_label_match("Homework 3", tasks)
-        self.assertEqual(key, title_key("Homework 3 submission"))
+        self.assertEqual(key, match_key("Homework 3 submission"))
         self.assertTrue(loose)
 
     def test_a_different_number_does_not_match(self):
-        self.assertEqual(find_label_match("Homework 3", {title_key("Homework 4"): {}}), (None, False))
+        self.assertEqual(find_label_match("Homework 3", {match_key("Homework 4"): {}}), (None, False))
+
+    def test_abbreviation_matches_exactly(self):
+        self.assertEqual(find_label_match("Homework 5", {match_key("HW5"): {}}), (match_key("HW5"), False))
+
+    def test_same_number_with_another_name_does_not_match(self):
+        self.assertEqual(find_label_match("Homework 5", {match_key("Quiz 5"): {}}), (None, False))
 
     def test_unrelated_title_does_not_match(self):
-        self.assertEqual(find_label_match("Homework 3", {title_key("Tuition payment"): {}}), (None, False))
+        self.assertEqual(find_label_match("Homework 3", {match_key("Tuition payment"): {}}), (None, False))
 
 
 class GradeTest(unittest.TestCase):

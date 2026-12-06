@@ -4,6 +4,7 @@ and the offline test suite (--tests)."""
 import argparse
 import json
 import os
+import re
 import unittest
 from pathlib import Path
 
@@ -19,20 +20,28 @@ def ratio(hits: int, total: int) -> float | None:
     return round(hits / total, 4) if total else None
 
 
+def match_key(title: str) -> str:
+    """title_key with letters and digits split first, so "HW5" reads like "HW 5" (which is "homework 5")."""
+    return title_key(re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", title))
+
+
 def find_label_match(label_title: str, by_key: dict[str, dict]) -> tuple[str | None, bool]:
-    """The predicted task for a label: the same normalized title, or else (loose) a title that contains the
-    label's, or that the label contains, or that shares at least half the label's words. A model names
-    tasks in its own words ("Homework 3 submission" for "Homework 3"); the rule parser copies them."""
-    key = title_key(label_title)
+    """The predicted task for a label: the same normalized title, or else (loose) a title with the same
+    numbers that contains the label's, sits inside it, or shares a word with it that is not a number.
+    A model names tasks in its own words ("Homework 3 submission" for "Homework 3"); the rule parser
+    copies them. "Quiz 5" is never "Homework 5", and "Homework 3" is never "Homework 4"."""
+    key = match_key(label_title)
     if key in by_key:
         return key, False
     words = set(key.split())
     numbers = {word for word in words if any(ch.isdigit() for ch in word)}
+    names = words - numbers
     for other in by_key:
         other_words = set(other.split())
-        if not numbers <= other_words:  # "Homework 3" is never "Homework 4".
+        other_numbers = {word for word in other_words if any(ch.isdigit() for ch in word)}
+        if numbers != other_numbers:
             continue
-        if key in other or other in key or (words and len(words & other_words) * 2 >= len(words)):
+        if key in other or other in key or names & other_words:
             return other, True
     return None, False
 
@@ -53,7 +62,7 @@ def grade(predictions: dict[int, list[dict]] | None = None) -> dict:
             predicted = extract_tasks(f"case-{number}", case["subject"], case["text"])
         else:
             predicted = predictions.get(number, [])
-        by_key = {title_key(task["title"]): task for task in predicted}
+        by_key = {match_key(task["title"]): task for task in predicted}
         counts["labeled"] += len(case["tasks"])
         counts["predicted"] += len(predicted)
         problems = []
