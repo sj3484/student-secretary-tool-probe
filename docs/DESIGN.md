@@ -186,6 +186,15 @@ apply to the email bodies sent for extraction; `STUDENT_SECRETARY_EXTRACT=rules`
 keeps them on the computer (threat T7), and without any key the sync buttons
 still work with the rule extractor.
 
+For development we added a testing switch (`secretary/models.py`):
+`STUDENT_SECRETARY_MODEL=claude` runs the chat agent, the school-mail screen, and the extractor on
+Claude Haiku 5.5 through the Anthropic API (paid, `ANTHROPIC_API_KEY`), so
+routine test runs leave the Gemini free-tier quota for the evaluation and the
+demo. It is off by default; every number in section 6 is from Gemini. The
+activity log, the transcripts, and the evaluation report name the model that
+answered, and a Claude evaluation run is saved to
+`evaluation/agent_results_claude.json`, never over the Gemini results.
+
 ## 4. Components
 
 Each subsection says what was built, why, the alternatives we considered, and
@@ -673,7 +682,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-162 unittest tests (`python evaluate.py --tests`) run with scripted models
+168 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

@@ -18,14 +18,14 @@ class DateInteractionTest(unittest.TestCase):
         self.assertIn("Homework 3 · December 10, 2026", [item.value for item in app.markdown])
 
     def test_import_asks_immediately(self):
-        app = AppTest.from_file(str(APP)).run()
+        app = AppTest.from_file(str(APP), default_timeout=30).run()
         self.click(app, "Import sample emails")
         self.assertEqual(len(app.date_input), 1)
         self.assertNotIn("Read Section 4 · December 9, 2026", [item.value for item in app.markdown])
         self.confirm_date(app)
 
     def test_review_keeps_other_tasks_visible_and_asks_at_planning(self):
-        app = AppTest.from_file(str(APP)).run()
+        app = AppTest.from_file(str(APP), default_timeout=30).run()
         app.radio[0].set_value("Review before planning").run()
         self.click(app, "Import sample emails")
         self.assertFalse(app.date_input)

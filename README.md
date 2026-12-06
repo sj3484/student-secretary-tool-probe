@@ -102,6 +102,11 @@ sync buttons still work (the app runs the tools itself with the rule
 extractor); chat says a key is needed. `STUDENT_SECRETARY_EXTRACT=rules` keeps
 email text away from the model entirely. Use synthetic data when testing.
 
+Testing switch: `STUDENT_SECRETARY_MODEL=claude` with `ANTHROPIC_API_KEY` runs
+chat, the school-mail screen, and extraction on Claude Haiku 5.5 (paid) instead, so test runs do not use
+the Gemini free-tier quota. Unset it to go back to Gemini, the model the
+evaluation reports.
+
 Tasks persist in `.local/tasks.sqlite3`; set `STUDENT_SECRETARY_DB` to use a
 different file. Syncs are repeatable: emails already read are skipped, and a
 deleted task stays deleted.

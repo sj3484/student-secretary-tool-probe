@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from secretary.config import GEMINI_BACKUP_MODEL, GEMINI_MODEL
+from secretary.models import model_label, provider
 from secretary.processing.email_screen import SCREEN_BATCH, rule_screen
 from secretary.processing.email_screen import ask_model as ask_screen
 from secretary.processing.llm_extractor import EXTRACT_BATCH, default_model, extract_with_model
@@ -29,6 +30,7 @@ HERE = Path(__file__).parent
 BENCHMARK = HERE / "benchmark.json"
 SCREEN_SET = HERE / "screen_benchmark.json"
 RESULTS = HERE / "llm_results.json"
+CLAUDE_RESULTS = HERE / "llm_results_claude.json"  # testing switch runs never overwrite the Gemini results
 RETRY_WAIT = 60  # Seconds before the one retry of a failed batch (free-tier limits are per minute).
 
 
@@ -119,8 +121,10 @@ def evaluate_llm(delay: float = 4.0, save: bool = True) -> dict:
     from evaluate import TARGETS, grade
 
     model = default_model()
+    claude = provider() == "claude"
     if model is None:
-        raise SystemExit("Set GEMINI_API_KEY to run the Gemini evaluation.")
+        raise SystemExit("Set ANTHROPIC_API_KEY to run --llm with STUDENT_SECRETARY_MODEL=claude." if claude
+                         else "Set GEMINI_API_KEY to run the Gemini evaluation.")
     predictions, rejected, extract_failed, extract_log = run_extraction(model, delay)
     extraction = grade(predictions)
     screen, screen_failed, screen_log = run_screen(model, delay)
@@ -138,7 +142,7 @@ def evaluate_llm(delay: float = 4.0, save: bool = True) -> dict:
         **({"failed_batches": failed} if failed else {}),
     }
     report = {
-        "model": f"{GEMINI_MODEL} (backup {GEMINI_BACKUP_MODEL})",
+        "model": model_label() if claude else f"{GEMINI_MODEL} (backup {GEMINI_BACKUP_MODEL})",
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "targets": TARGETS,
         "summary": summary,
@@ -147,7 +151,7 @@ def evaluate_llm(delay: float = 4.0, save: bool = True) -> dict:
         "screen": screen,
     }
     if save and not failed:
-        RESULTS.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (CLAUDE_RESULTS if claude else RESULTS).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     elif failed:
         summary["note"] = "Not saved: a batch failed twice. Wait for the free-tier limit to reset and run again."
     return report

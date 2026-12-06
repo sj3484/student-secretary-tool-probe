@@ -35,6 +35,11 @@ PARTS_OF_DAY = [
 # Gemini models (free tier). The chat agent and the email extractor use the same pair.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite"
+# Testing switch: STUDENT_SECRETARY_MODEL=claude runs chat and extraction on Claude Haiku through the
+# Anthropic API (paid, needs ANTHROPIC_API_KEY), so development runs leave the Gemini free-tier quota for
+# the evaluation and the demo. Unset, or any other value, means Gemini, the model the evaluation reports.
+MODEL_ENV = "STUDENT_SECRETARY_MODEL"
+CLAUDE_MODEL = "claude-haiku-5-5"
 # How Gmail messages become tasks: "model" (Gemini reads each new email, code verifies the result;
 # rules are the fallback when no API key is set or the model fails) or "rules" (regex only, no email
 # text leaves the computer).

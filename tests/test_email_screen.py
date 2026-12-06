@@ -120,7 +120,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(turn.report["screener"], "rules (model failed: OSError)")
         self.assertEqual({m["id"]: m["result"] for m in turn.report["messages"]},
                          {"t": "added", "m": "personal", "s": "personal"})
-        self.assertIn("Gemini was unavailable", turn.text)
+        self.assertIn("The model was unavailable", turn.text)
         self.assertIn("may have missed", turn.text)
 
     def test_no_warning_when_the_model_screened(self):

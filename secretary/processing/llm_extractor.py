@@ -28,9 +28,8 @@ from secretary.config import (
     EXTRACT_BATCH,
     EXTRACT_ENV,
     EXTRACT_MAX_CHARS,
-    GEMINI_BACKUP_MODEL,
-    GEMINI_MODEL,
 )
+from secretary.models import configured_model, fallback_errors, sampling_settings  # noqa: F401 (re-exported)
 from secretary.processing.dates import MONTHS, ZONES, infer_year, parse_deadline, short_date
 from secretary.processing.email_parser import URL, gmail_link, link_problem
 
@@ -69,39 +68,10 @@ def extract_mode() -> str:
     return "rules" if os.environ.get(EXTRACT_ENV, "").strip().lower() == "rules" else "model"
 
 
-def fallback_errors() -> tuple:
-    """Errors on which the backup model takes the request. The main model (gemini-3.5) is not always
-    stable, so any temporary failure moves to the backup: outage or overload (503), server error (500),
-    timeout or dropped connection, and rate or quota limits (the free tier counts each model separately).
-    A request the API rejects (bad key, unknown model, too long) would fail on the backup too."""
-    from pydantic_ai.exceptions import (
-        ModelConnectionError,
-        ModelQuotaExceededError,
-        ModelRateLimitError,
-        ModelRequestTimeout,
-        ModelServerError,
-        ModelUnavailableError,
-    )
-
-    return (ModelUnavailableError, ModelServerError, ModelConnectionError, ModelRequestTimeout,
-            ModelRateLimitError, ModelQuotaExceededError)
-
-
 def default_model():
-    """The Gemini pair from config, or None when no API key is set (the caller then uses rules)."""
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not key:
-        return None
-    from pydantic_ai.models.fallback import FallbackModel
-    from pydantic_ai.models.google import GoogleModel
-    from pydantic_ai.providers.google import GoogleProvider
-
-    provider = GoogleProvider(api_key=key)
-    return FallbackModel(
-        GoogleModel(GEMINI_MODEL, provider=provider),
-        GoogleModel(GEMINI_BACKUP_MODEL, provider=provider),
-        fallback_on=fallback_errors(),
-    )
+    """The configured model (Gemini, or Claude Haiku when the testing switch is on), or None when it has
+    no API key (the caller then uses rules)."""
+    return configured_model()
 
 
 def normalize(text: str) -> str:
@@ -244,7 +214,7 @@ def ask_model(messages: list[tuple[str, str, str]], model, corrections: dict[str
     result = agent.run_sync(
         "<emails>\n" + json.dumps(emails, ensure_ascii=False, indent=1) + "\n</emails>",
         usage_limits=UsageLimits(request_limit=3),
-        model_settings={"temperature": 0},
+        model_settings=sampling_settings(model),
     )
     return result.output.tasks
 
