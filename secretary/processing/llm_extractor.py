@@ -80,6 +80,31 @@ def normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
+
+
+def whole_sentence(evidence: str, subject: str, body: str) -> str:
+    """The evidence widened to the full sentence(s) it sits in.
+
+    Gmail hard-wraps plain text near 76 characters, and the model often quotes only up to the line break
+    ("Peer reviews are due Monday,"), leaving the date on the next line. The date checks read the whole
+    sentence, so a stated date is not mistaken for a relative one. Falls back to the evidence as quoted."""
+    target = normalize(evidence)
+    for paragraph in re.split(r"\n\s*\n", f"{subject}\n\n{body}"):
+        flat = " ".join(paragraph.split())
+        folded = normalize(flat)
+        start = folded.find(target)
+        if start < 0 or len(folded) != len(flat):
+            continue
+        end = start + len(target)
+        cuts = [0] + [m.end() for m in SENTENCE_END.finditer(flat)] + [len(flat)]
+        left = max(c for c in cuts if c <= start)
+        right = min(c for c in cuts if c >= end)
+        sentence = flat[left:right].strip()
+        return sentence if len(sentence) <= 500 else evidence
+    return evidence
+
+
 STOPWORDS = {"the", "a", "an", "your", "our", "due", "for", "of", "and", "to", "is"}
 
 
@@ -141,10 +166,18 @@ def verify(
     sentence has none (an email with a lab and a survey must not give the survey's link to the lab)."""
     message_id, subject, body = message
     evidence = " ".join(task.evidence.split())
+    text = normalize(f"{subject}\n{body}")
+    if normalize(evidence) not in text:
+        # The model sometimes writes a line break as the two characters "\n"; read it as the space it was.
+        evidence = " ".join(re.sub(r"\\[nrt]", " ", task.evidence).split())
     if not evidence or len(evidence) > 500:
         return None, f"{task.title!r}: no usable evidence"
-    if normalize(evidence) not in normalize(f"{subject}\n{body}"):
+    if normalize(evidence) not in text:
         return None, f"{task.title!r}: evidence is not in the email"
+    if not stated_dates(evidence):
+        # Only when the quote holds no date (cut at a line wrap): widening a quote that has its own date
+        # could pull in another task's date and let a wrong date pass the check below.
+        evidence = whole_sentence(evidence, subject, body)
     title = " ".join(task.title.split())[:160]
     if not title or not title_in(title, f"{evidence} {subject}"):
         return None, f"{task.title!r}: title is not in the evidence"

@@ -126,6 +126,14 @@ class AgentEvalTest(unittest.TestCase):
         self.assertIn('say "add ... due YYYY-MM-DD"', turn.text)
         self.assertNotIn("2026-12-11", turn.text)  # The reply states only saved dates.
 
+    def test_a_wrong_date_for_a_saved_task_points_to_the_saved_date(self):
+        # Seen live: "Is my tuition payment due Dec 20?" listed every task and suggested adding a new one.
+        turn = self.premise("Is the Linear Algebra problem set due 2026-12-20, right?", "Yes.")
+        lines = turn.text.splitlines()
+        self.assertEqual(lines[:2], ["None of your saved open tasks is due on the date you gave.",
+                                     "Saved with that name: Linear Algebra Problem Set · 2026-12-06."])
+        self.assertNotIn("To save a new one", turn.text)
+
     def test_a_different_task_due_that_day_does_not_confirm_the_premise(self):
         turn = self.premise("My chemistry quiz is due 2026-12-06, right?", "Yes, something is due 2026-12-06.")
         self.assertEqual(turn.check, "replaced")
