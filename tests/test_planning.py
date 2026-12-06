@@ -119,6 +119,20 @@ class PlanningTest(unittest.TestCase):
             "Sunday 2-4pm": (120, "sunday", "14:00"),
             "Saturday 11 to 1pm": (120, "saturday", "11:00"),
             "2 hours on Saturday and Sunday": (120, "weekend", None),
+            # A time to finish by is the end of the session, not its start.
+            "I have 2 hours on Saturday, done before 5pm": (120, "saturday", "15:00"),
+            "2 hours on Saturday, I must leave by 6pm": (120, "saturday", "16:00"),
+            "2 hours on Saturday, finish by 11:59pm": (120, "saturday", "21:59"),
+            "90 minutes, no later than 21:00": (90, None, "19:30"),
+            "two hours, done by noon": (120, None, "10:00"),
+            "Saturday afternoon, done by 4pm": (180, "saturday", "13:00"),
+            "from 1pm, done by 5pm": (240, None, "13:00"),
+            "2 hours from 9am, I leave by 6pm": (120, None, "09:00"),
+            "Sunday between 1 and 3pm": (120, "sunday", "13:00"),
+            "two hours this weekend, not before 10 a.m.": (120, None, "10:00"),
+            "2 hours and 30 minutes, done by 6pm": (150, None, "15:30"),
+            "I studied last night; plan 2 hours on Saturday": (120, "saturday", None),
+            "2 hours at night": (120, None, "18:00"),
         }
         for text, (minutes, day, start) in cases.items():
             with self.subTest(text=text):
@@ -126,7 +140,7 @@ class PlanningTest(unittest.TestCase):
                     parse_availability(text), {"available_minutes": minutes, "day": day, "start_time": start}
                 )
         for text in ("not sure", "whenever", "What is due this week?", "I have a meeting", "read pages 12-14",
-                     "Is Homework 3 due 2026-12-11?"):
+                     "Is Homework 3 due 2026-12-11?", "done before 5pm"):
             with self.subTest(text=text):
                 self.assertIsNone(parse_availability(text))
 

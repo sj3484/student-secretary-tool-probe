@@ -170,7 +170,7 @@ tier for both the chat agent and the email extractor, for four reasons:
   failures we saw were mostly provider rate limits rather than wrong decisions
   (section 6.2).
 - **Turns are short and frequent.** A trial took 1.5–2 model requests on
-  average and a sample-inbox sync about 5, with a median of 1.7–2.6 s per
+  average and a sample-inbox sync 4, with a median of 1.7–2.6 s per
   trial. Latency and quota per request matter more here than peak capability.
 - **Anyone can run it.** A free Gemini Developer API key is enough, for users
   and for graders. Pydantic AI's Google provider gives typed tool arguments and

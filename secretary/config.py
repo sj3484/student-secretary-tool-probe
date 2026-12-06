@@ -28,7 +28,7 @@ PARTS_OF_DAY = [
     (r"\b(?:all|whole|full|entire)[ -]day\b", MAX_DAILY_STUDY_MINUTES, "09:00"),
     (r"\bafternoon\b", 240, "13:00"),
     (r"\bmorning\b", 180, "09:00"),
-    (r"\b(?:evening|tonight|night)\b", 180, "18:00"),
+    (r"\b(?:evening|tonight|at night)\b", 180, "18:00"),  # Not bare "night": "I studied last night".
 ]
 
 # Gemini models (free tier). The chat agent and the email extractor use the same pair.

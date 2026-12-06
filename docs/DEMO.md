@@ -15,7 +15,7 @@ Checklist for the night before:
       numbers in `docs/DESIGN.md` section 6 match it.
 - [ ] Run cases 1–5 below once on a fresh database with the real model, and
       screen-record it as the fallback if the network or the model fails in class.
-      A sync of the sample inbox takes about 5 model requests; leave a minute
+      A sync of the sample inbox takes about 4 model requests; leave a minute
       between runs on the free tier.
 - [ ] If Gmail is shown live: `.local/gmail_client.json` is on the demo laptop and
       the presenting account is a test user. Sign in once before class.
