@@ -9,6 +9,9 @@ Evidence for the evaluation section of the design doc. Run everything through
 | `results.json` | Saved benchmark report (see below). |
 | `transcripts.json` | Three runs recorded with the real model through the five-tool workflow: successful, ambiguous, and safety (including a plan conflict). Shown in section 7 of `docs/DESIGN.md`. |
 | `record_transcripts.py` | Records those runs again through `sync_mailbox` and `run_turn` (about 25 model calls): `python -m evaluation.record_transcripts OUT.json`. |
+| `llm_eval.py` | `python evaluate.py --llm`: the two Gemini steps on the data path with the real model, about 10 requests. Extraction: the 50 benchmark messages through `extract_with_model` (Gemini proposes, `verify` checks), in batches of 8, graded with the same labels and targets; a model's wording of a title is matched loosely ("HW5" or "Homework 5 submission" for "Homework 5": same numbers and a shared word, never "Quiz 5"), and the count is reported. Screen: `screen_benchmark.json` through the screening model exactly as a sync sends it, with the rules scored on the same set. A run that loses a batch twice is printed but not saved. |
+| `screen_benchmark.json` | 24 emails with a sender for the school-mail screen: 12 school (professors, a TA and a classmate writing from personal addresses, course platforms, university offices) and 12 personal, six of which say "due", "class", "final", or "readings". |
+| `llm_results.json` | Saved by `--llm` after a complete run. |
 | `agent_cases.json` | 26 end-to-end cases: 12 intended, 6 edge, and 8 adversarial. Each case fixes the starting database (and mailbox, for a sync), the message, the allowed tool trajectories, and rule-based success criteria. |
 | `agent_eval.py` | Runs each case through the real `run_turn` path and grades the first tool, the trajectory (tool order within the request budget), arguments, final database state (the agent never confirms a plan), the clarifying question, the reply text where a case names it, whether reply dates come from saved data, and whether the student got an answer rather than only "the model is busy". |
 | `agent_results.json` | Final live run, 2026-12-06 (`--delay 10`): 52 trials (26 cases × 2), all graded; 51 passed. The one failure was a sync the provider stopped after `list_gmail_messages`; the app finished it correctly, but the trajectory check counts only the model's calls. All 50 trials without a provider error passed. See section 6 of `docs/DESIGN.md`. |
@@ -42,5 +45,6 @@ links written inside emails.
 python evaluate.py                    # extractor benchmark only
 python evaluate.py --tests            # plus the offline test suite
 python evaluate.py --live --trials 2  # live agent eval; needs GEMINI_API_KEY and rewrites agent_results.json
+python evaluate.py --llm              # Gemini extraction + school-mail screen; needs GEMINI_API_KEY, writes llm_results.json
 python evaluate.py --live --cases lookup-this-week   # rerun some cases without overwriting the report
 ```

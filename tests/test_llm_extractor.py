@@ -115,6 +115,56 @@ class VerifyTest(unittest.TestCase):
         self.assertTrue(seen[0].startswith("<emails>") and '"id": "m7"' in seen[0] and '"id": "m8"' in seen[1])
 
 
+class WrittenDateTest(unittest.TestCase):
+    """Dates the email writes exactly are read by code; a task without a usable date keeps its name."""
+
+    def records(self, body, proposed, message_id="m"):
+        return extract_with_model([(message_id, "Subject", body)], scripted(proposed))[message_id]["records"]
+
+    def test_iso_timestamps_are_converted_by_code_without_a_flag(self):
+        for body, model_due, eastern in (
+            ("Canvas reflection is due 2026-12-07T02:30:00Z.", "2026-12-07", "2026-12-06"),
+            ("Code checkpoint is due 2026-12-07T23:30:00-08:00.", "2026-12-08", "2026-12-08"),
+        ):
+            title = body.split(" is ")[0]
+            [record] = self.records(body, [task("m", title, model_due, body)])
+            self.assertEqual((record["due"], record["review"]), (eastern, None), body)
+
+    def test_a_timestamp_without_a_zone_or_an_impossible_date_is_left_for_the_student(self):
+        for body, reason in (
+            ("Lab 5 is due 2026-12-10T18:00:00.", "has no time zone"),
+            ("Assignment 5 is due 2026-02-30.", "Invalid date"),
+            ("Assignment 5 is due Feb 30.", "Invalid date"),
+        ):
+            title = body.split(" is ")[0]
+            [record] = self.records(body, [task("m", title, None, body)])
+            self.assertIsNone(record["due"], body)
+            self.assertIn(reason, record["review"], body)
+
+    def test_an_explicit_date_far_ahead_is_kept(self):
+        [record] = self.records("Quiz reflection is due 2028-02-29.",
+                                [task("m", "Quiz reflection", "2028-02-29", "Quiz reflection is due 2028-02-29.")])
+        self.assertEqual((record["due"], record["review"]), ("2028-02-29", None))
+
+    def test_the_emails_only_link_goes_to_a_task_only_when_it_is_the_only_task(self):
+        body = "Lab 6 is due December 9. The course survey is due December 12 at https://columbia.edu/survey."
+        lab, survey = self.records(body, [
+            task("m", "Lab 6", "2026-12-09", "Lab 6 is due December 9."),
+            task("m", "Course survey", "2026-12-12", "The course survey is due December 12 at https://columbia.edu/survey."),
+        ])
+        self.assertIsNone(lab["link"])
+        self.assertEqual(survey["link"], "https://columbia.edu/survey")
+        [alone] = self.records("Pay the lab fee by December 9. https://ssol.columbia.edu/pay",
+                               [task("m", "Lab fee", "2026-12-09", "Pay the lab fee by December 9.", "payment")])
+        self.assertEqual(alone["link"], "https://ssol.columbia.edu/pay")
+
+    def test_instructions_keep_a_named_task_without_a_usable_date(self):
+        from secretary.processing.llm_extractor import INSTRUCTIONS
+
+        self.assertIn("TBD", INSTRUCTIONS)
+        self.assertIn("due null", INSTRUCTIONS)
+
+
 class WorkflowTest(unittest.TestCase):
     """extract_action_items inside a Gmail sync: the model extractor, its fallback, and what the
     planning model gets to see."""
