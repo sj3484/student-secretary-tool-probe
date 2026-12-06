@@ -43,6 +43,20 @@ class PlanningTest(unittest.TestCase):
         turn = self.plan("Help me plan this weekend.", availability="3 hours")
         self.assertEqual(turn.plan["status"], "needs_availability")
 
+    def test_plan_request_the_model_stops_short_of_still_asks_for_time(self):
+        # Gemini sometimes reads the tasks and stops; the app finishes with build_plan.
+        stops = scripted([("retrieve_context", {})], text="Here are your tasks.")
+        turn = run_turn("make me a study plan", self.database, model=stops)
+        self.assertEqual(turn.trace, [("retrieve_context", "agent"), ("build_plan", "app")])
+        self.assertEqual(turn.clarify, {"kind": "availability"})
+        self.assertIn("all day Sunday", turn.text)
+
+        drafted = run_turn("Make a study plan, I have 2 hours on Saturday", self.database, model=stops)
+        self.assertEqual(drafted.plan["status"], "draft")
+
+        asked = run_turn("What is my study plan?", self.database, model=stops)
+        self.assertIsNone(asked.plan)
+
     def test_build_plan_waits_for_retrieve_context(self):
         skip_context = scripted([("build_plan", {"horizon": "saturday", "availability": "2 hours"})])
         turn = run_turn("Plan 2 hours on Saturday", self.database, model=skip_context)

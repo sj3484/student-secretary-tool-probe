@@ -16,6 +16,18 @@ class SecretaryTest(unittest.TestCase):
     def setUp(self):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
 
+    def test_chat_accepts_up_to_1000_characters(self):
+        too_long = "Plan my week. " + "x" * 987  # 1001 characters
+        self.assertEqual(len(too_long), 1001)
+        refused = run_turn(too_long, self.database, model=scripted(text="unused"))
+        self.assertEqual(refused.text, "Enter a message of 1–1000 characters.")
+        longest = "What is due this week? " + "x" * 977  # 1000 characters
+        self.assertEqual(len(longest), 1000)
+        model = scripted([("retrieve_context", {"period": "this_week"})], text="Nothing is due this week.")
+        answered = run_turn(longest, self.database, model=model)
+        self.assertNotIn("1–1000 characters", answered.text)
+        self.assertTrue(answered.events)  # The agent ran and called a tool.
+
     def test_a_question_does_not_start_an_email_sync(self):
         # The model lists mail while answering a question; the app must not import anything.
         model = scripted(

@@ -17,7 +17,7 @@ from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 
 from secretary.agent.planner import make_plan
-from secretary.pipeline import import_course_schedule, import_sample_inbox, save_merged
+from secretary.pipeline import import_sample_inbox, save_merged
 from secretary.processing.dates import parse_deadline
 from secretary.processing.email_parser import extract_tasks, link_problem, message_records
 from secretary.storage.task_store import confirmed_plans, latest_plan, list_tasks, resolve_plan
@@ -49,10 +49,9 @@ class DuplicateAnnouncementTest(Database):
         self.receive("m2", "Homework 4 is due December 10.")
         self.assertEqual(len(list_tasks(self.database)), 1)
 
-    def test_course_schedule_and_email_agree_on_one_task(self):
+    def test_a_later_email_gives_a_waiting_task_its_date(self):
         import_sample_inbox(self.database)  # "Homework 3 is due next week."
-        with patch("secretary.pipeline.fetch_schedule_html", side_effect=OSError):
-            import_course_schedule(self.database)  # snapshot has "HW 3" due 2026-11-02
+        self.receive("m1", "HW 3 is due November 2.")
         homework = [t for t in list_tasks(self.database) if t["title"] in ("HW 3", "Homework 3")]
         self.assertEqual([(t["title"], t["due"]) for t in homework], [("Homework 3", "2026-11-02")])
 

@@ -3,11 +3,13 @@ toolbarMode = "minimal"
 
 [theme]
 base = "light"
-primaryColor = "#3B5BDB"
-backgroundColor = "#E4E8EE"
-secondaryBackgroundColor = "#EAEDF2"
-textColor = "#101828"
-borderColor = "#C9D0DA"
+primaryColor = "#4F46E5"
+backgroundColor = "#F6F7F9"
+secondaryBackgroundColor = "#F1F3F6"
+textColor = "#0F172A"
+borderColor = "#E3E6EB"
 baseRadius = "10px"
 baseFontSize = 15
-headingFontWeights = [600, 600, 600, 600, 600, 600]
+font = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+headingFont = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+headingFontWeights = [650, 650, 600, 600, 600, 600]
