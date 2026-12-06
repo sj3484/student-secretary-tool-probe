@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic_ai import Agent, RunContext
-from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, ModelUnavailableError, UsageLimitExceeded
+from pydantic_ai.exceptions import AgentRunError, FallbackExceptionGroup, ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.providers.google import GoogleProvider
@@ -43,7 +43,7 @@ from secretary.agent.guardrails import (
 from secretary.agent.planner import describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, sync_report
 from secretary.config import DEMO_DATE, GEMINI_BACKUP_MODEL, GEMINI_MODEL
-from secretary.processing.llm_extractor import default_model, extract_mode
+from secretary.processing.llm_extractor import default_model, extract_mode, fallback_errors
 from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
 
 MODEL = GEMINI_MODEL
@@ -96,7 +96,7 @@ def chat_model():
     return FallbackModel(
         GoogleModel(MODEL, provider=provider),
         GoogleModel(BACKUP_MODEL, provider=provider),
-        fallback_on=(ModelUnavailableError,),
+        fallback_on=fallback_errors(),
     )
 
 
@@ -174,8 +174,13 @@ def run_agent(workflow: Workflow, prompt: str, model, limits: UsageLimits, timeo
     return result.output, result.usage.requests
 
 
+MODEL_ERRORS = (AgentRunError, FallbackExceptionGroup, OSError, ValueError)
+
+
 def error_kind(error: Exception) -> str:
-    if isinstance(error, ModelHTTPError) and error.status_code == 429:
+    # Both Gemini models failed: the group holds one error per model; rate limits on both mean "busy".
+    errors = list(error.exceptions) if isinstance(error, FallbackExceptionGroup) else [error]
+    if all(isinstance(e, ModelHTTPError) and e.status_code == 429 for e in errors):
         return "rate_limit"
     if isinstance(error, UsageLimitExceeded):
         return "usage_limit"
@@ -200,6 +205,7 @@ def run_turn(
     pending_plan: bool = False,
     model="auto",
     extract_model="auto",
+    screen_model="auto",
 ) -> Turn:
     """One chat turn. `mailbox` is the connected inbox, if any, so "check my email" can sync."""
     message = message.strip()
@@ -208,7 +214,7 @@ def run_turn(
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
 
-    workflow = Workflow(database, message, mailbox, extractor(extract_model))
+    workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
     # Rule: a bare date answers the pending "which date?" question, through the same two tools.
     if pending_title and re.fullmatch(DATE_REPLY, message, re.I):
         if explicit_due_date(message) is None:
@@ -237,7 +243,7 @@ def run_turn(
     turn = Turn("", workflow)
     try:
         turn.text, turn.model_requests = run_agent(workflow, message + context, model, CHAT_LIMITS, 60)
-    except (AgentRunError, OSError, ValueError) as error:
+    except MODEL_ERRORS as error:
         turn.error = error_kind(error)
         if not workflow.events:
             turn.text = ERRORS[turn.error]
@@ -247,7 +253,7 @@ def run_turn(
         for candidate_id, candidate in list(workflow.candidates.items()):
             if candidate["kind"] == "chat" and candidate_id not in workflow.outcomes:
                 workflow.upsert_task(candidate_id)
-    if workflow.listed:  # The student asked to check mail in chat: finish whatever the model skipped.
+    if workflow.listed or workflow.personal:  # The student asked to check mail in chat: finish whatever the model skipped.
         finish_sync(workflow)
         turn.report = sync_report(workflow)
     return finish(turn, message)
@@ -327,9 +333,20 @@ def sync_summary(report: dict) -> str:
         parts.append(f"{report['updated']} date{'s' if report['updated'] != 1 else ''} updated")
     if report["no_deadline"]:
         parts.append(f"{report['no_deadline']} with no deadline found")
+    if report.get("personal"):
+        parts.append(f"{report['personal']} not school mail")
     if len(parts) == 1:
         parts.append("nothing new to save")
-    return " · ".join(parts) + "."
+    return " · ".join(parts) + "." + screen_warning(report)
+
+
+def screen_warning(report: dict) -> str:
+    """When Gemini could not sort the mail, rules did: say so, since they can set a school email aside."""
+    who = report.get("screener") or ""
+    if not who.startswith("rules (model failed"):
+        return ""
+    return (" Warning: Gemini was unavailable, so rules sorted school mail from personal mail this time and "
+            "may have missed some. Check the emails marked Not school mail.")
 
 
 def extractor(choice="auto"):
@@ -342,18 +359,29 @@ def extractor(choice="auto"):
 SYNC_PROMPT = "Sync my mailbox now: read the new emails, save their tasks, and tell me if any plan conflicts."
 
 
-def sync_mailbox(database: Path, mailbox: Mailbox, *, model="auto", extract_model="auto") -> Turn:
+def screener(screen_model="auto", extract_model="auto"):
+    """The model that sorts school mail from personal mail. By default it follows extraction: Gemini when
+    extraction uses Gemini, rules when extraction is set to rules (no email text leaves the computer) or a
+    caller chose its own extractor."""
+    if screen_model != "auto":
+        return screen_model
+    return extractor() if extract_model == "auto" else None
+
+
+def sync_mailbox(
+    database: Path, mailbox: Mailbox, *, model="auto", extract_model="auto", screen_model="auto"
+) -> Turn:
     """A sync started with a button: the agent runs the workflow; the app finishes anything it skipped.
 
     Without a model (no key, rate limit, outage) the app runs the same tools in the same order.
     """
-    workflow = Workflow(database, "", mailbox, extractor(extract_model))
+    workflow = Workflow(database, "", mailbox, extractor(extract_model), screener(screen_model, extract_model))
     turn = Turn("", workflow)
     model = chat_model() if model == "auto" else model
     if model is not None:
         try:
             _, turn.model_requests = run_agent(workflow, SYNC_PROMPT, model, SYNC_LIMITS, 120)
-        except (AgentRunError, OSError, ValueError) as error:
+        except MODEL_ERRORS as error:
             turn.error = error_kind(error)
     else:
         turn.error = "no_key"

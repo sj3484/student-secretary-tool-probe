@@ -275,17 +275,25 @@ updated, already saved, or **No deadline found** with a link to open the email,
 so a missed deadline is visible instead of silent. One `list_gmail_messages` call returns at most 20
 new emails; if more match, the result says so and the next sync continues with the rest.
 
-**Which emails are read.** The search defaults to the synthetic test emails,
-`in:inbox subject:"Student Secretary Test"`. For real course mail set
-`STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
+**Which emails are read.** Teachers' and the school's emails arrive mixed with
+personal mail, with no fixed subject or sender, so the search reads the whole
+inbox except Gmail's Promotions and Social tabs:
+`in:inbox -category:promotions -category:social`. A screen then sorts each new
+email from its sender, subject, and first 300 characters
+(`processing/email_screen.py`): Gemini decides, or rules (a `.edu` or course
+platform sender, course words) when there is no key, extraction is set to
+`rules`, or the model fails. Personal mail stops there: it is listed as
+**Not school mail**, recorded as read, and its body never reaches the extractor
+nor its subject the planning agent. When unsure the screen keeps the email, so
+a misjudged email shows up as **No deadline found** rather than vanishing.
+To narrow the search set `STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
 
 | Search | Reads |
 | --- | --- |
 | `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms |
 | `label:Courses` | Mail the student has labeled Courses in Gmail |
 
-A wider search misses fewer course emails but reads more unrelated mail; the
-current search is shown under the Gmail buttons. An email that arrives right at
+The current search is shown under the Gmail buttons. An email that arrives right at
 the boundary of a check may not be searchable yet and can be missed (no overlap
 is read).
 

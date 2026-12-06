@@ -384,6 +384,8 @@ def gmail_summary(report: dict) -> str:
         parts.append(f"{report['updated']} date{'s' if report['updated'] != 1 else ''} updated")
     if report["no_deadline"]:
         parts.append(f"{report['no_deadline']} with no deadline found")
+    if report.get("personal"):
+        parts.append(f"{report['personal']} not school mail")
     return " · ".join(parts)
 
 
@@ -399,11 +401,18 @@ def show_report(report: dict | None, account: str | None) -> None:
     """One line per email the last sync read: what extract_action_items and upsert_task did with it."""
     if not report:
         return
-    with st.expander(f"Last sync · {gmail_summary(report)}", expanded=bool(report["no_deadline"])):
+    screen_failed = (report.get("screener") or "").startswith("rules (model failed")
+    with st.expander(f"Last sync · {gmail_summary(report)}", expanded=bool(report["no_deadline"]) or screen_failed):
+        if screen_failed:
+            st.warning("Gemini was unavailable, so rules sorted school mail from personal mail this time. "
+                       "They may have missed a school email: check the ones marked Not school mail.")
         if not report["messages"]:
             st.caption("No emails arrived since the previous sync.")
         else:
             st.caption(extractor_label(report.get("extractor", "rules")))
+            if report.get("screener"):
+                who = "Gemini" if report["screener"] == "model" else report["screener"].replace("rules", "the rules", 1)
+                st.caption(f"School mail picked out by {who} from the sender, subject, and opening lines")
         for item in report["messages"]:
             titles = f" · {safe(', '.join(item['tasks']))}" if item["tasks"] else ""
             link = f" · [open]({gmail_link(item['id'], account)})" if account else ""
@@ -419,6 +428,7 @@ RESULT_TEXT = {
     "updated": ":blue[Date updated]",
     "known": ":gray[Already saved]",
     "no_deadline": ":orange[No deadline found · check it yourself]",
+    "personal": ":gray[Not school mail · not read further]",
 }
 
 
