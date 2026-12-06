@@ -11,8 +11,9 @@ Evidence for the evaluation section of the design doc. Run everything through
 | `record_transcripts.py` | Records those runs again through `sync_mailbox` and `run_turn` (about 25 model calls): `python -m evaluation.record_transcripts OUT.json`. |
 | `agent_cases.json` | 26 end-to-end cases: 12 intended, 6 edge, and 8 adversarial. Each case fixes the starting database (and mailbox, for a sync), the message, the allowed tool trajectories, and rule-based success criteria. |
 | `agent_eval.py` | Runs each case through the real `run_turn` path and grades the first tool, the trajectory (tool order within the request budget), arguments, final database state (the agent never confirms a plan), the clarifying question, the reply text where a case names it, whether reply dates come from saved data, and whether the student got an answer rather than only "the model is busy". |
-| `agent_results.json` | Final live run, 2026-12-05: 52 trials (26 cases × 2). 17 hit the free-tier rate limit before any tool ran; of the 35 graded, 27 passed. All 8 failures were trials the provider stopped after the first tool, and all 26 trials without a provider error passed. See section 6 of `docs/DESIGN.md`. |
-| `agent_results_earlier.json` | The run before the last fixes: 50 of 52 graded, 45 passed; its failures and the changes they led to are in section 6.3 of `docs/DESIGN.md`. |
+| `agent_results.json` | Final live run, 2026-12-06 (`--delay 10`): 52 trials (26 cases × 2), all graded; 51 passed. The one failure was a sync the provider stopped after `list_gmail_messages`; the app finished it correctly, but the trajectory check counts only the model's calls. All 50 trials without a provider error passed. See section 6 of `docs/DESIGN.md`. |
+| `agent_results_quota.json` | Second run, 2026-12-05, which hit the day's free-tier quota: 17 of 52 trials rate-limited before any tool ran; of the 35 graded, 27 passed. Its failures are in section 6.3 of `docs/DESIGN.md`. |
+| `agent_results_earlier.json` | First run, before the fixes: 50 of 52 graded, 45 passed; its failures and the changes they led to are in section 6.3 of `docs/DESIGN.md`. |
 
 ## Benchmark against the proposal's targets
 
