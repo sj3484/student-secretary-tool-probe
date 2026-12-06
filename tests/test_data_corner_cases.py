@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from secretary.agent.secretary_agent import sync_gmail_session
-from secretary.processing.dedupe import same_source, sender_address, title_key
+from secretary.processing.dedupe import apply_corrections, correction_key, merge_records, same_source, sender_address, title_key
 from secretary.processing.email_parser import strip_quoted
 from secretary.processing.llm_extractor import extract_with_model
 from secretary.sources.gmail import plain_text, read_messages
@@ -97,6 +97,66 @@ class SameTitleTest(Sync):
         self.assertTrue(same_source({"source_id": "sample-homework"}, {"source_id": "sample-algebra"}))
         self.assertFalse(same_source({"source_id": "gmail:a:0"}, {"source_id": "gmail:b:0"}))
 
+
+GRADESCOPE = "Gradescope <no-reply@gradescope.com>"
+
+
+def notice(title, due, sender, subject="Update", change=False, source_id="gmail:new:0"):
+    return {"source_id": source_id, "title": title, "due": due, "source_sender": sender,
+            "source_subject": subject, "excerpt": f"{title} is due {due}.", "change": change, "review": None}
+
+
+class CrossCourseTest(unittest.TestCase):
+    """Another course's notice never changes a saved task with the same name (review of #13)."""
+
+    saved = notice("HW 3", "2026-12-11", "Prof. Lee <lee@db.columbia.edu>", "Databases HW 3", source_id="gmail:db:0")
+
+    def merge(self, record, saved=None):
+        notes = []
+        fresh, updates = merge_records([record], [saved or self.saved], notes)
+        return fresh, updates, notes
+
+    def test_a_moved_to_notice_from_another_sender_is_kept_apart(self):
+        fresh, updates, _ = self.merge(notice("HW 3", "2026-12-14", "Algorithms <algo@cs.columbia.edu>", change=True))
+        self.assertEqual(updates, [])
+        self.assertIn("Possible duplicate", fresh[0]["review"])
+
+    def test_a_platform_sender_is_not_one_course(self):
+        saved = {**self.saved, "source_sender": GRADESCOPE, "source_subject": "New assignment"}
+        self.assertFalse(same_source(notice("HW 3", "2026-12-14", GRADESCOPE), saved))
+        fresh, updates, notes = self.merge(notice("HW 3", "2026-12-14", GRADESCOPE, change=True), saved)
+        self.assertEqual((updates, notes), ([], []))
+        self.assertEqual(len(fresh), 1)
+
+    def test_a_platform_notice_naming_the_same_course_updates_it(self):
+        saved = {**self.saved, "source_sender": GRADESCOPE, "source_subject": "[COMS 4111] HW 3 released"}
+        record = notice("HW 3", "2026-12-14", GRADESCOPE, "COMS4111: HW 3 was moved", change=True)
+        self.assertTrue(same_source(record, saved))
+        self.assertEqual(self.merge(record, saved)[1], [(saved, "2026-12-14")])
+
+    def test_two_courses_named_in_the_subject_are_apart_even_from_one_sender(self):
+        saved = {**self.saved, "source_subject": "COMS 4111 HW 3"}
+        self.assertFalse(same_source(notice("HW 3", "2026-12-14", saved["source_sender"], "COMS 4995 HW 3"), saved))
+
+    def test_another_senders_date_does_not_fill_an_undated_task(self):
+        undated = {**self.saved, "due": None}
+        fresh, updates, _ = self.merge(notice("HW 3", "2026-12-14", "Algorithms <algo@cs.columbia.edu>"), undated)
+        self.assertEqual(updates, [])
+        self.assertIn("has no date yet", fresh[0]["review"])
+
+    def test_a_vague_change_from_another_sender_does_not_flag_this_task(self):
+        record = {**notice("HW 3", None, "Algorithms <algo@cs.columbia.edu>"), "excerpt": "HW 3 has been extended."}
+        self.assertEqual(self.merge(record)[2], [])
+
+    def test_a_rename_applies_only_to_the_same_courses_notices(self):
+        fix = {"title": "Databases HW 3", "category": None}
+        corrections = {correction_key(self.saved): fix}
+        mine = notice("HW 3", "2026-12-11", self.saved["source_sender"], "Databases HW 3")
+        other = notice("HW 3", "2026-12-14", "Algorithms <algo@cs.columbia.edu>")
+        renamed = apply_corrections([mine, other], corrections)
+        self.assertEqual([r["title"] for r in renamed], ["Databases HW 3", "HW 3"])
+        # A fix saved before fixes were tied to a source still applies by title.
+        self.assertEqual(apply_corrections([other], {"homework 3": fix})[0]["title"], "Databases HW 3")
 
 class QuotedReplyTest(Sync):
     def test_a_deadline_quoted_in_a_reply_is_not_saved(self):

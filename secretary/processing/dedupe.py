@@ -9,6 +9,12 @@ the sample inbox), the more recent notice wins and the task says its date change
 source it may be a different course's task with the same name ("HW 3"), so both are kept and the new one
 is flagged as a possible duplicate. A notice about a saved task that hints at a change without a date
 ("extended by two days") flags the saved task.
+
+A source is a course when both subjects name one ("COMS 4995", "[Databases]"); otherwise it is the sender.
+A platform address (Gradescope, CourseWorks, no-reply) sends for many courses, so it is not one source.
+A "moved to" notice, or a first date for an undated task, changes a task from the same source, or the one
+task that nothing says is from elsewhere. From another course, another sender or a platform it is kept apart
+and flagged, so one course's notice never moves another course's deadline.
 """
 
 import re
@@ -35,6 +41,43 @@ def title_key(title: str) -> str:
     return " ".join(key.split())
 
 
+# Platforms that send mail for many courses: one address there does not mean one course.
+PLATFORM_SENDERS = (r"gradescope|edstem|piazza|instructure|canvas|courseworks|blackboard|moodle|"
+                    r"no-?reply|do-?not-?reply")
+COURSE_CODE = r"\b([A-Z]{2,5})\s?-?\s?(\d{4}[A-Z]?)\b"
+# Capital words before a 4-digit number that are not courses ("DEC 2026", "PT 2359").
+NOT_COURSES = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUNE", "JUL", "JULY", "AUG", "SEP", "SEPT", "OCT",
+               "NOV", "DEC", "AM", "PM", "ET", "EST", "EDT", "PT", "PST", "PDT", "CT", "UTC", "GMT", "ID",
+               "NO", "HW", "PS", "LAB", "ROOM", "RM", "FALL", "SPRING"}
+
+
+def course_of(subject: str | None) -> str:
+    """The course a subject line names, normalized ("COMS4995", "databases"), or "" if none."""
+    subject = re.sub(r"^\s*(?:(?:re|fwd?|fw)\s*:\s*)+", "", subject or "", flags=re.I)
+    for match in re.finditer(COURSE_CODE, subject):
+        if match[1] not in NOT_COURSES:
+            return f"{match[1]}{match[2]}".casefold()
+    if tag := re.match(r"\s*\[([^\]]{2,40})\]", subject):
+        return re.sub(r"[\s\-_]+", "", tag[1]).casefold()
+    return ""
+
+
+def is_platform(address: str) -> bool:
+    return bool(re.search(PLATFORM_SENDERS, address, re.I))
+
+
+def source_scope(task: dict) -> str:
+    """What a student's fix to this task is tied to: its course, else its sender, else nothing."""
+    return course_of(task.get("source_subject")) or sender_address(task.get("source_sender"))
+
+
+def correction_key(task: dict) -> str:
+    """Key for a student's fix: the extracted title, tied to the task's source when it has one."""
+    key = title_key(task.get("source_title") or task["title"])
+    scope = source_scope(task)
+    return f"{key} @ {scope}" if scope else key
+
+
 def sender_address(sender: str | None) -> str:
     """The address in a From header ("Prof. Lee <lee@cs.columbia.edu>" gives "lee@cs.columbia.edu")."""
     match = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", sender or "")
@@ -42,13 +85,27 @@ def sender_address(sender: str | None) -> str:
 
 
 def same_source(record: dict, existing: dict) -> bool:
-    """Both notices come from one source: the same email sender, or the sample inbox. Two Gmail notices
+    """Both notices come from one source: the same course when both subjects name one, else the same
+    personal sender (not a platform that serves many courses), or the sample inbox. Two Gmail notices
     without a known sender are not assumed to share one."""
+    courses = course_of(record.get("source_subject")), course_of(existing.get("source_subject"))
+    if all(courses):
+        return courses[0] == courses[1]
     mine, theirs = sender_address(record.get("source_sender")), sender_address(existing.get("source_sender"))
     if mine or theirs:
-        return mine == theirs
+        return mine == theirs and not is_platform(mine)
     family = record["source_id"].split(":")[0].split("-")[0]
     return family not in ("gmail", "manual") and family == existing["source_id"].split(":")[0].split("-")[0]
+
+
+def known_apart(record: dict, existing: dict) -> bool:
+    """Something says the two notices come from different sources: two different courses, two different
+    senders, or a platform sender, which serves many courses."""
+    courses = course_of(record.get("source_subject")), course_of(existing.get("source_subject"))
+    if all(courses):
+        return courses[0] != courses[1]
+    senders = sender_address(record.get("source_sender")), sender_address(existing.get("source_sender"))
+    return any(map(is_platform, filter(None, senders))) or all(senders) and senders[0] != senders[1]
 
 
 def is_newer(record: dict, existing: dict) -> bool:
@@ -98,18 +155,22 @@ def merge_records(
             fresh.append(record)
             continue
         ours = [task for task in matches if same_source(record, task)]
+        # Tasks this notice may change: its own source's, else the one task nothing says is from elsewhere.
+        near = ours or [task for task in matches if not known_apart(record, task)]
+        pool = near if ours or len(near) == 1 else []
         if record["due"] is None:
             # A vaguer repeat, unless it hints that the date changed ("extended by two days").
-            dated = [task for task in ours or matches if task["due"] is not None]
+            dated = [task for task in pool if task["due"] is not None]
             if dated and re.search(CHANGE_WORDS, record.get("excerpt") or "", re.I):
                 flag(dated[0], f"Date may have changed: “{(record.get('excerpt') or '')[:120]}”; check")
             continue
         if any(task["due"] == record["due"] for task in matches):
             continue  # A repeat.
-        undated = [task for task in matches if task["due"] is None]
-        if record.get("change") or undated:
-            # "Moved to", or a first clear date: update the task this notice is about.
-            target, changed = (ours or undated or matches)[0], None
+        undated = [task for task in pool if task["due"] is None]
+        if record.get("change") and pool or undated:
+            # "Moved to", or a first clear date: update the task this notice is about. A notice from
+            # another course or sender falls through and is kept apart instead.
+            target, changed = (pool if record.get("change") else undated)[0], None
         elif ours:
             target = ours[0]
             if not is_newer(record, target):
@@ -117,9 +178,10 @@ def merge_records(
             changed = f"Date changed by a later notice (was {target['due']}); check"
         else:
             # Another source, another date: maybe another course's task with the same name. Keep both.
-            other = matches[0]
+            other = next((task for task in matches if task["due"]), matches[0])
             origin = (other.get("source_subject") or "another source")[:60]
-            record = add_note(record, f"Possible duplicate: “{other['title']}” is due {other['due']} from {origin}; check")
+            due = f"is due {other['due']}" if other["due"] else "has no date yet"
+            record = add_note(record, f"Possible duplicate: “{other['title']}” {due} from {origin}; check")
             matches.append(record)
             fresh.append(record)
             continue
@@ -137,11 +199,12 @@ def merge_records(
 def apply_corrections(records: list[dict], corrections: dict[str, dict]) -> list[dict]:
     """Reuse the student's earlier fixes: a notice whose extracted title was renamed or recategorized
     gets the corrected title and category, so it merges with the saved task instead of reappearing.
-    The extracted title is kept as source_title so a later fix still finds it.
+    A fix made to one course's (or sender's) task applies only to that source's notices; fixes saved
+    without a source apply by title. The extracted title is kept as source_title so a later fix still finds it.
     """
     corrected = []
     for record in records:
-        fix = corrections.get(title_key(record["title"]))
+        fix = corrections.get(correction_key(record)) or corrections.get(title_key(record["title"]))
         if fix is None:
             corrected.append(record)
             continue

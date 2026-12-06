@@ -15,7 +15,7 @@ from secretary.config import (
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
-from secretary.processing.dedupe import title_key
+from secretary.processing.dedupe import correction_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -66,7 +66,8 @@ def open_tasks(path: Path) -> sqlite3.Connection:
     connection.execute(
         "CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"
     )
-    # A student's fix to an imported task, keyed by the normalized title the extractor produced.
+    # A student's fix to an imported task, keyed by the normalized title the extractor produced and, when
+    # known, the task's course or sender ("homework 3 @ coms4995"), so it is not reused for another course.
     # Later imports of the same notice reuse the fix (see processing.dedupe.apply_corrections).
     connection.execute(
         """
@@ -558,7 +559,7 @@ def correct_task(path: Path, task: dict, *, title: str | None = None, category: 
         if result.rowcount != 1:
             return False
         if imported:
-            key = title_key(task.get("source_title") or task["title"])
+            key = correction_key(task)
             connection.execute(
                 """
                 INSERT INTO corrections (key, title, category) VALUES (?, ?, ?)

@@ -79,8 +79,8 @@ Reject buttons, and panel actions (check off, edit date or steps, delete).
    and an excerpt.
 3. **Saving.** `upsert_task(candidate_id)` merges the candidate with saved
    tasks (`processing/dedupe.py`): a repeat is dropped, a "moved to" notice
-   or a first clear date updates the saved task, a later notice from the
-   same sender changes the date and flags it, the same title from another
+   or a first clear date updates the saved task from the same course or
+   sender, a later notice from the same source changes the date and flags it, the same title from another
    source is kept as a flagged possible duplicate, and anything new is
    inserted. After a change it checks confirmed plans
    (`planner.plan_conflicts`); a conflict is reported back to the agent.
@@ -258,15 +258,22 @@ a date written in the student's own message.
 
 **Merging** (`processing/dedupe.py`, inside `upsert_task`). Titles are
 normalized ("HW 3" = "HW3" = "Homework 3"). A repeat or vaguer notice is
-dropped; a "moved to" notice, or a clear date for a task still waiting for
-one, updates the saved task. A different date is never dropped silently. From
-the same source (the same email sender, by its address, or the sample
+dropped. A source is a course when both subject lines name one ("COMS 4995",
+"[Databases]"), otherwise the email sender; a platform address (Gradescope,
+CourseWorks, no-reply) sends for many courses, so it is never one source by
+itself. A "moved to" notice, or a clear date for a task still waiting for one,
+updates the saved task from the same source, or the only one that nothing says
+comes from elsewhere; from another course, sender or platform it is kept apart
+and flagged. A different date is never dropped silently. From
+the same source (the same course, the same personal sender, or the sample
 inbox), the more recent email wins, by Gmail's arrival time, and the task is
 flagged "Date changed by a later notice (was …)". From another source it may be
 another course's task with the same name (a Databases "HW 3" next to a COMS
 4995 "HW 3"), so both are kept and the new one is flagged "Possible duplicate". A
 notice that says a date changed without giving one ("extended by two days")
-flags the saved task. Before extraction, a reply's quoted history ("On …
+flags the saved task. A student's rename or recategorization is reused only
+for later notices from the same course or sender ("homework 3 @ coms4111").
+Before extraction, a reply's quoted history ("On …
 wrote:", "> …") is removed, so an old deadline quoted back is not saved again.
 These rules came from a live Gmail test on 2026-12-06: before them, a
 Databases "HW 3" email was merged into a COMS 4995 "HW 3" and its date lost.
@@ -693,7 +700,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-188 unittest tests (`python evaluate.py --tests`) run with scripted models
+195 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
