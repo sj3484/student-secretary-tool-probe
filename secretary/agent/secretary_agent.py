@@ -9,14 +9,14 @@ confirmed plan, it explains the conflict and proposes a revision instead of movi
 A turn ends when a draft waits for the student to approve or reject it, or when the agent asks a
 clarifying question (a due date, or how much time is available).
 
-Pydantic AI runs Gemini with a few model requests per turn. Rules answer some replies before the model
+Pydantic AI runs Gemini (or Claude Haiku with the testing switch in `secretary/models.py`) with a few
+model requests per turn. Rules answer some replies before the model
 (a bare date for a pending task, a time budget for a pending plan, "confirm the plan" in chat). A sync
 also runs without the model: the app calls the same tools in the same order, so Gmail or sample mail
 still becomes tasks when Gemini is unavailable.
 """
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +24,6 @@ from pathlib import Path
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import AgentRunError, FallbackExceptionGroup, ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.models.fallback import FallbackModel
-from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.usage import UsageLimits
 
 from secretary.agent.guardrails import (
@@ -40,12 +38,11 @@ from secretary.agent.guardrails import (
 )
 from secretary.agent.planner import describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, sync_report
-from secretary.config import DEMO_DATE, GEMINI_BACKUP_MODEL, GEMINI_MODEL
-from secretary.processing.llm_extractor import default_model, extract_mode, fallback_errors
+from secretary.config import DEMO_DATE
+from secretary.models import configured_model, model_label
+from secretary.processing.llm_extractor import default_model, extract_mode
 from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
 
-MODEL = GEMINI_MODEL
-BACKUP_MODEL = GEMINI_BACKUP_MODEL
 CHAT_LIMITS = UsageLimits(request_limit=8, tool_calls_limit=30)
 SYNC_LIMITS = UsageLimits(request_limit=10, tool_calls_limit=80)
 
@@ -59,6 +56,7 @@ class Turn:
     check: str | None = None  # output check: replaced, blocked
     error: str | None = None  # rate_limit, usage_limit, unavailable, no_key
     model_requests: int = 0
+    model: str | None = None  # the model that answered (or was asked, if it failed); None if no model ran
     report: dict | None = None  # sync: one line per message read
 
     @property
@@ -87,15 +85,8 @@ class Turn:
 
 
 def chat_model():
-    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not key:
-        return None
-    provider = GoogleProvider(api_key=key)
-    return FallbackModel(
-        GoogleModel(MODEL, provider=provider),
-        GoogleModel(BACKUP_MODEL, provider=provider),
-        fallback_on=fallback_errors(),
-    )
+    """Gemini by default; Claude Haiku when STUDENT_SECRETARY_MODEL=claude. None without an API key."""
+    return configured_model()
 
 
 INSTRUCTIONS = (
@@ -167,10 +158,16 @@ def build_agent(model) -> Agent:
     return agent
 
 
-def run_agent(workflow: Workflow, prompt: str, model, limits: UsageLimits, timeout: int) -> tuple[str, int]:
+def run_agent(workflow: Workflow, prompt: str, model, limits: UsageLimits, timeout: int) -> tuple[str, int, str]:
     result = build_agent(model).run_sync(prompt, deps=workflow, usage_limits=limits, timeout=timeout)
     # workflow.calls is filled by the tools as they run, so calls made before a later error are kept.
-    return result.output, result.usage.requests
+    return result.output, result.usage.requests, result.response.model_name or model_name(model)
+
+
+def model_name(model) -> str:
+    """The name to log for a model before it answers: the configured one, or a scripted model's own."""
+    name = getattr(model, "model_name", "")
+    return model_label() if name.startswith("fallback:") or not name else name
 
 
 MODEL_ERRORS = (AgentRunError, FallbackExceptionGroup, OSError, ValueError)
@@ -187,10 +184,10 @@ def error_kind(error: Exception) -> str:
 
 
 ERRORS = {
-    "rate_limit": "The model's free-tier limit is busy. Try again in a minute.",
+    "rate_limit": "The model's rate limit is reached. Try again in a minute.",
     "usage_limit": "That request needed more steps than one turn allows, so I stopped. Try a smaller request.",
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
-    "no_key": "A Gemini free-tier API key is required to use chat.",
+    "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
 DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE})[.!]?"
 
@@ -239,9 +236,9 @@ def run_turn(
         f"\nWaiting for the student's available time: {pending_plan}."
         f"\nConnected mailbox: {mailbox.label if mailbox else 'none'}."
     )
-    turn = Turn("", workflow)
+    turn = Turn("", workflow, model=model_name(model))
     try:
-        turn.text, turn.model_requests = run_agent(workflow, message + context, model, CHAT_LIMITS, 60)
+        turn.text, turn.model_requests, turn.model = run_agent(workflow, message + context, model, CHAT_LIMITS, 60)
     except MODEL_ERRORS as error:
         turn.error = error_kind(error)
         if not workflow.events:
@@ -339,12 +336,12 @@ def screen_warning(report: dict) -> str:
     who = report.get("screener") or ""
     if not who.startswith("rules (model failed"):
         return ""
-    return (" Warning: Gemini was unavailable, so rules sorted school mail from personal mail this time and "
+    return (" Warning: The model was unavailable, so rules sorted school mail from personal mail this time and "
             "may have missed some. Check the emails marked Not school mail.")
 
 
 def extractor(choice="auto"):
-    """The model extract_action_items uses: Gemini unless extraction is set to rules or no key is set."""
+    """The model extract_action_items uses: the chat model unless extraction is set to rules or no key is set."""
     if choice != "auto":
         return choice
     return None if extract_mode() == "rules" else default_model()
@@ -373,8 +370,9 @@ def sync_mailbox(
     turn = Turn("", workflow)
     model = chat_model() if model == "auto" else model
     if model is not None:
+        turn.model = model_name(model)
         try:
-            _, turn.model_requests = run_agent(workflow, SYNC_PROMPT, model, SYNC_LIMITS, 120)
+            _, turn.model_requests, turn.model = run_agent(workflow, SYNC_PROMPT, model, SYNC_LIMITS, 120)
         except MODEL_ERRORS as error:
             turn.error = error_kind(error)
     else:
@@ -411,6 +409,8 @@ def record(database: Path, turn: Turn, heading: str) -> None:
                 for e in turn.events]
     if turn.check:
         entries.append(("check", f"Output check {turn.check}"))
+    if turn.model:
+        entries.append(("model", f"Model {turn.model} · {turn.model_requests} request{'s' if turn.model_requests != 1 else ''}"))
     if turn.error:
         entries.append(("error", f"Model {turn.error.replace('_', ' ')}"))
     if turn.plan and turn.plan.get("status") == "draft":

@@ -21,6 +21,7 @@ from secretary.agent.planner import describe_plan, estimate, parse_steps, replan
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE
+from secretary.models import model_label
 from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window, import_course_schedule
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
@@ -391,7 +392,7 @@ def gmail_summary(report: dict) -> str:
 
 def extractor_label(extractor: str) -> str:
     if extractor == "model":
-        return "extract_action_items used Gemini · every task checked against the email text"
+        return f"extract_action_items used {model_label()} · every task checked against the email text"
     if extractor == "rules":
         return "extract_action_items used the rule-based parser"
     return f"extract_action_items · {extractor}"
@@ -404,14 +405,14 @@ def show_report(report: dict | None, account: str | None) -> None:
     screen_failed = (report.get("screener") or "").startswith("rules (model failed")
     with st.expander(f"Last sync · {gmail_summary(report)}", expanded=bool(report["no_deadline"]) or screen_failed):
         if screen_failed:
-            st.warning("Gemini was unavailable, so rules sorted school mail from personal mail this time. "
+            st.warning("The model was unavailable, so rules sorted school mail from personal mail this time. "
                        "They may have missed a school email: check the ones marked Not school mail.")
         if not report["messages"]:
             st.caption("No emails arrived since the previous sync.")
         else:
             st.caption(extractor_label(report.get("extractor", "rules")))
             if report.get("screener"):
-                who = "Gemini" if report["screener"] == "model" else report["screener"].replace("rules", "the rules", 1)
+                who = model_label() if report["screener"] == "model" else report["screener"].replace("rules", "the rules", 1)
                 st.caption(f"School mail picked out by {who} from the sender, subject, and opening lines")
         for item in report["messages"]:
             titles = f" · {safe(', '.join(item['tasks']))}" if item["tasks"] else ""
@@ -522,6 +523,8 @@ def run_chat(question: str) -> tuple[str, str]:
               "blocked": "output check blocked unverified dates"}
     if turn.check in checks:
         meta += f" · {checks[turn.check]}"
+    if turn.model:
+        meta += f" · {turn.model}"
     if turn.error:
         meta += f" · model {turn.error.replace('_', ' ')}"
     return turn.text, meta
@@ -840,7 +843,7 @@ with tasks_tab:
                 tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
                 with tabs[0]:
                     if task.get("extracted_by") == "model":
-                        st.caption("Found by Gemini in this sentence of the email (checked by the app):")
+                        st.caption("Found by the model in this sentence of the email (checked by the app):")
                     st.caption(task["excerpt"])
                     if task["review"]:
                         st.warning(task["review"], icon=":material/flag:")
