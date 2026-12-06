@@ -30,7 +30,7 @@ flowchart LR
 
 | Tool | What it does |
 | --- | --- |
-| `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. |
+| `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it reads mail only when the student asks to check or sync email; otherwise it returns `not_requested`. |
 | `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
 | `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
 | `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones, estimate, and steps), finished-task history, preferences, plan state, and conflicts. |

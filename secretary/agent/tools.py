@@ -55,6 +55,11 @@ from secretary.storage.task_store import (
 MAX_LIST = 20  # Messages one list_gmail_messages call may return.
 ADD_REQUEST = r"\b(?:add|create|remind me|put)\b"
 NOT_ADD = r"\b(?:don.t|do not|never)\s+(?:add|create)\b"
+# A chat message that asks to read mail: "check my email", "sync my inbox", "any new emails?".
+EMAIL_REQUEST = (
+    r"\b(?:check|sync|scan|read|import|fetch|pull|look\s+(?:at|through)|go\s+through)\b[^.?!]{0,40}?"
+    r"\b(?:e-?mails?|mail(?:box)?|inbox|gmail)\b|\b(?:new|any|unread)\s+(?:e-?mails?|mail)\b"
+)
 
 
 @dataclass
@@ -104,6 +109,13 @@ class Workflow:
         with self.lock:
             limit = max(1, min(int(limit or 10), MAX_LIST))
             query = " ".join(str(query or "").split())[:100]
+            # In chat, mail is read only when the student asked for it. Without this a question such as
+            # "what is due this week?" could start a full sync and save tasks nobody asked for, since the
+            # app finishes any sync the model starts. A sync from the buttons has no chat message.
+            if self.driver == "agent" and self.message and not re.search(EMAIL_REQUEST, self.message, re.I):
+                self.log("list_gmail_messages", f"{query!r}, {limit}", "refused · the student did not ask to check email")
+                return {"status": "not_requested",
+                        "detail": "The student did not ask to check email. Answer from retrieve_context."}
             if self.mailbox is None:
                 result = {"status": "not_connected", "detail": "No mailbox is connected. The student can sign in to Gmail or load the sample inbox."}
                 self.log("list_gmail_messages", f"{query!r}, {limit}", "no mailbox connected")
