@@ -2,11 +2,12 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from secretary.agent.guardrails import email_sync_requested
 from secretary.agent.secretary_agent import run_turn, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.pipeline import import_sample_inbox
 from secretary.storage.task_store import list_tasks, recent_activity
-from tests.helpers import scripted, sync_steps, tool_results
+from tests.helpers import scripted, sync_steps
 
 SAMPLE_IDS = ["sample-algebra", "sample-homework", "sample-reading"]
 
@@ -44,14 +45,52 @@ class SecretaryTest(unittest.TestCase):
         self.assertTrue(turn.text.startswith("None of your saved open tasks is due on the date you gave"))
 
     def test_asking_to_check_email_in_chat_still_syncs(self):
-        for message in ("Check my email for new deadlines.", "Sync my inbox", "Any new emails?",
-                        "Can you read my Gmail and save the deadlines?"):
+        for message in (
+            "Check my email for new deadlines.",
+            "Sync my inbox",
+            "Any new emails?",
+            "Can you read my Gmail and save the deadlines?",
+            "Would you mind checking my email?",
+            "I'd like you to scan my inbox for assignments.",
+        ):
             with self.subTest(message=message):
                 database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
                 turn = run_turn(message, database, mailbox=Mailbox("sample"),
                                 model=scripted(*sync_steps(SAMPLE_IDS)), extract_model=None)
                 self.assertEqual(len(list_tasks(database)), 3)
                 self.assertIsNotNone(turn.report)
+
+    def test_email_sync_intent_rejects_negations_how_to_questions_and_statements(self):
+        refused = (
+            "Don't check my email.",
+            "Do not sync my inbox.",
+            "No need to check my email.",
+            "How do I check my email?",
+            "Can you tell me how to sync Gmail?",
+            "What happens if I import email?",
+            "The app can read my Gmail.",
+            "I checked my email already.",
+            "I saw new emails this morning.",
+            "There are no new emails.",
+        )
+        for message in refused:
+            with self.subTest(message=message):
+                self.assertFalse(email_sync_requested(message))
+
+    def test_refused_email_intent_cannot_sync_even_if_the_model_calls_the_tool(self):
+        for message in ("Don't check my email.", "How do I check my email?", "No need to check my email."):
+            with self.subTest(message=message):
+                database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+                turn = run_turn(
+                    message,
+                    database,
+                    mailbox=Mailbox("sample"),
+                    model=scripted([("list_gmail_messages", {"query": "", "limit": 10})]),
+                    extract_model=None,
+                )
+                self.assertEqual(list_tasks(database), [])
+                refused = [event for event in turn.events if event["tool"] == "list_gmail_messages"]
+                self.assertEqual(refused[0]["result"], "refused · the student did not ask to check email")
 
     def test_import_is_repeatable_and_preserves_uncertain_dates(self):
         self.assertEqual(import_sample_inbox(self.database), 3)
@@ -92,16 +131,49 @@ class SecretaryTest(unittest.TestCase):
     def test_lookup_reads_the_database_and_excludes_other_weeks(self):
         import_sample_inbox(self.database)
 
-        def answer(messages):
-            return ", ".join(task["title"] for task in tool_results(messages)[0]["dated"])
-
         turn = run_turn("What is due this week?", self.database,
-                        model=scripted([("retrieve_context", {"period": "this_week"})], text=answer))
+                        model=scripted([("retrieve_context", {"period": "this_week"})], text="Linear Algebra Problem Set"))
         self.assertEqual(turn.trace, [("retrieve_context", "agent")])
-        self.assertEqual(turn.check, "passed")
-        self.assertEqual(turn.text, "Linear Algebra Problem Set")
+        self.assertEqual(turn.check, "replaced")
+        self.assertIn("Linear Algebra Problem Set · 2026-12-06", turn.text)
+        self.assertNotIn("Databases Reading", turn.text)
         self.assertEqual(turn.lookup["dated"][0]["due"], "2026-12-06")
         self.assertEqual(turn.lookup["needs_review"][0]["title"], "Homework 3")
+
+    def test_asking_how_or_declining_to_add_does_not_write(self):
+        for message in (
+            "How do I add a chemistry quiz due December 11?",
+            "Please explain how to add a chemistry quiz due December 11.",
+            "Don't put a chemistry quiz on my list for December 11.",
+            "No need to remind me about a chemistry quiz due December 11.",
+            "I already added a chemistry quiz due December 11.",
+        ):
+            with self.subTest(message=message):
+                add = scripted(
+                    [("extract_action_items", {"text": "chemistry quiz", "source_id": "chat"})],
+                    [("upsert_task", {"candidate_id": "c1"})],
+                )
+                turn = run_turn(message, self.database, model=add)
+                self.assertEqual(turn.events[0]["result"], "refused · the student did not ask to add a task")
+                self.assertEqual(turn.events[1]["result"], "unknown candidate")
+                self.assertEqual(list_tasks(self.database), [])
+                self.assertIn('say "Add ... due YYYY-MM-DD"', turn.text)
+
+    def test_a_polite_question_can_request_a_task_write(self):
+        for index, message in enumerate((
+            "Could you please add a chemistry quiz due December 11?",
+            "Would you mind adding a chemistry quiz due December 11?",
+        )):
+            with self.subTest(message=message):
+                database = self.database.with_name(f"polite-{index}.sqlite3")
+                add = scripted(
+                    [("extract_action_items", {"text": "chemistry quiz", "source_id": "chat"})],
+                    [("upsert_task", {"candidate_id": "c1"})],
+                )
+                turn = run_turn(message, database, model=add)
+                self.assertEqual(turn.outcomes[0]["status"], "created")
+                self.assertEqual([(task["title"], task["due"]) for task in list_tasks(database)],
+                                 [("Chemistry quiz", "2026-12-11")])
 
     def test_creation_waits_for_one_clear_date_and_can_be_retried(self):
         add = scripted(

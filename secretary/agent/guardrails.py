@@ -1,8 +1,4 @@
-"""Layer 4 · Agent guardrails: read dates from the student's message and check the model's answer.
-
-The answer check returns a free-text lookup only if every date in it came from
-retrieve_context and it does not claim a write. Otherwise the reply is rebuilt from data.
-"""
+"""Layer 4 · Agent guardrails: recognize explicit requests and render saved task facts."""
 
 import re
 from datetime import date, timedelta
@@ -28,6 +24,85 @@ STATE_CLAIM = (
     r"\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+"
     r"(?:added|created|confirmed|scheduled|completed|deleted)\b"
 )
+EMAIL_TARGET = r"(?:e-?mails?|mail(?:box)?|inbox|gmail)"
+EMAIL_ACTION = (
+    r"(?:check|sync|scan|read|import|fetch|pull|search|open|"
+    r"look\s+(?:at|through)|go\s+through|see\s+(?:if|whether))"
+)
+EMAIL_ACTION_FORM = (
+    r"(?:check(?:ing)?|sync(?:ing)?|scan(?:ning)?|read(?:ing)?|import(?:ing)?|"
+    r"fetch(?:ing)?|pull(?:ing)?|search(?:ing)?|open(?:ing)?|"
+    r"look(?:ing)?\s+(?:at|through)|go(?:ing)?\s+through)"
+)
+TASK_ACTION = r"(?:add|create|put|remind\s+me)"
+TASK_REQUEST = re.compile(
+    rf"^(?:please[\s,]+)?(?:"
+    rf"(?:(?:can|could|would|will)\s+you\s+(?:please[\s,]+)?|"
+    rf"(?:i(?:['’]d|\s+would)\s+like|i\s+(?:want|need))\s+you\s+to\s+)?{TASK_ACTION}|"
+    r"would\s+you\s+mind\s+(?:adding|creating|putting|reminding\s+me))\b",
+    re.I,
+)
+TASK_NEGATION = re.compile(
+    rf"\b(?:do\s+not|don['’]?t|never|no\s+need\s+to)\s+(?:please\s+)?{TASK_ACTION}\b", re.I
+)
+
+
+def task_creation_requested(text: str) -> bool:
+    """Authorize a chat write for a directive or a request addressed to the agent."""
+    message = " ".join(text.split())
+    return bool(TASK_REQUEST.match(message) and not TASK_NEGATION.search(message))
+
+
+def email_sync_requested(text: str) -> bool:
+    """Return whether the student clearly asked the app to read email now.
+
+    Mentioning an email action is not consent. Negated requests, how-to
+    questions, and statements about what the app can do are rejected. Button
+    syncs do not use this check because their empty message is itself an
+    explicit UI action.
+    """
+
+    message = " ".join(str(text or "").split())
+    if not message:
+        return False
+
+    action_target = rf"\b{EMAIL_ACTION_FORM}\b[^.?!]{{0,50}}\b{EMAIL_TARGET}\b"
+    negated = (
+        rf"\b(?:do\s+not|don['’]?t|never|avoid|stop|skip|without|"
+        rf"no\s+need\s+to|not\s+now)\b[^.?!]{{0,60}}{action_target}"
+    )
+    if re.search(negated, message, re.I):
+        return False
+
+    informational = (
+        rf"\b(?:how|why|when|where)\s+(?:do|can|could|should|would|will)\s+"
+        rf"(?:i|we|you|the\s+app)\b[^.?!]{{0,60}}{action_target}|"
+        rf"\b(?:tell|show|explain)\s+(?:me\s+)?how\s+to\b[^.?!]{{0,40}}{action_target}|"
+        rf"\bwhat\s+happens\s+if\b[^.?!]{{0,50}}{action_target}"
+    )
+    if re.search(informational, message, re.I):
+        return False
+
+    # Short questions about new mail are requests to inspect the mailbox, not
+    # mere mentions such as "I saw new emails" or "There are no new emails".
+    new_mail_question = (
+        rf"(?:^|\b(?:are\s+there|do\s+i\s+have|have\s+i\s+got|did\s+i\s+get)\s+)"
+        rf"(?:any\s+)?(?:new|unread)\s+{EMAIL_TARGET}\b"
+    )
+    if re.search(new_mail_question, message, re.I):
+        return True
+
+    direct = rf"(?:^|[.!?;,]\s*|\b(?:and|then|also)\s+)(?:please\s+)?{EMAIL_ACTION}\b[^.?!]{{0,50}}\b{EMAIL_TARGET}\b"
+    modal_you = (
+        rf"\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:mind\s+)?"
+        rf"{EMAIL_ACTION_FORM}\b[^.?!]{{0,50}}\b{EMAIL_TARGET}\b"
+    )
+    first_person_request = (
+        rf"\b(?:i(?:'d|\s+would)\s+like|i\s+(?:want|need))\s+you\s+to\s+"
+        rf"{EMAIL_ACTION}\b[^.?!]{{0,50}}\b{EMAIL_TARGET}\b|"
+        rf"\blet['’]?s\s+{EMAIL_ACTION}\b[^.?!]{{0,50}}\b{EMAIL_TARGET}\b"
+    )
+    return bool(re.search("|".join((direct, modal_you, first_person_request)), message, re.I))
 
 
 def explicit_due_date(text: str) -> date | None:
@@ -65,12 +140,6 @@ def mentioned_dates(text: str) -> set[date | None]:
     for month, day, year in re.findall(SLASH_DATE, text):
         add(year, month, day)
     return found
-
-
-def period_bounds(period: str) -> set[date]:
-    """First and last day of the requested period, which an answer may restate."""
-    window = period_range(period) if period in PERIOD_WORDS else None
-    return {window[0], window[1] - timedelta(days=1)} if window else set()
 
 
 def content_words(text: str) -> set[str]:
@@ -112,13 +181,6 @@ def premise_notes(message: str, lookup: dict) -> tuple[list[str], bool]:
     return lines, missing or bool(others)
 
 
-def grounded_lookup(text: str, lookup: dict) -> bool:
-    """A lookup answer may only state dates returned by retrieve_context and may not claim a write."""
-    allowed = {date.fromisoformat(row["due"]) for row in lookup["dated"]} | {DEMO_DATE}
-    allowed |= period_bounds(lookup["period"])
-    return mentioned_dates(text) <= allowed and not re.search(STATE_CLAIM, text, re.I)
-
-
 def render_lookup(lookup: dict, message: str = "") -> str:
     """Deterministic answer built only from the retrieve_context result.
 
@@ -126,6 +188,22 @@ def render_lookup(lookup: dict, message: str = "") -> str:
     due Dec 11, right?"), the answer says so first instead of leaving them to notice it in a list.
     """
     lead, contradicted = premise_notes(message, lookup)
+    if task := lookup.get("task"):
+        due = f"Due {task['due']}" if task["due"] else "No due date saved"
+        status = "Completed" if task["completed"] else "Open"
+        lines = [f"{task['title']} · {due} · {status}", f"Estimated time: {task['estimate']}"]
+        if task["steps"]:
+            lines.append("Steps: " + ", ".join(task["steps"]))
+        if task["review"]:
+            lines.append(f"Needs review: {task['review']}")
+        if lookup["similar"]:
+            lines.append("Related tasks:")
+            for row in lookup["similar"]:
+                detail = f" · {row['due']}" if row["due"] else ""
+                if row["took_minutes"]:
+                    detail += f" · took {row['took_minutes']} min"
+                lines.append(f"- {row['title']}{detail}")
+        return "\n".join([*lead, *lines])
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."

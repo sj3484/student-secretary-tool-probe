@@ -35,9 +35,7 @@ from secretary.agent.guardrails import (
     WEEKDAY_DATE,
     STATE_CLAIM,
     explicit_due_date,
-    grounded_lookup,
     mentioned_dates,
-    premise_notes,
     render_lookup,
 )
 from secretary.agent.planner import describe_plan, parse_availability
@@ -58,7 +56,7 @@ class Turn:
 
     text: str
     workflow: Workflow | None = None
-    check: str | None = None  # output check: passed, replaced, blocked
+    check: str | None = None  # output check: replaced, blocked
     error: str | None = None  # rate_limit, usage_limit, unavailable, no_key
     model_requests: int = 0
     report: dict | None = None  # sync: one line per message read
@@ -110,7 +108,8 @@ INSTRUCTIONS = (
     "source_id='chat' and text = the task's name as the student wrote it, without the date.\n"
     "3. upsert_task(candidate_id) saves one candidate after checking dates and duplicates.\n"
     "4. retrieve_context(task_id, period) reads saved tasks, completion history, preferences, and plan "
-    "conflicts. Call it before answering about tasks and always before build_plan.\n"
+    "conflicts. Call it before answering about tasks. For build_plan, first retrieve the task list "
+    "and preferences by calling it without a task_id.\n"
     "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, saturday, "
     "sunday, weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
     "words for their time, copied from the message (for example 'two hours', 'all day from 10:00').\n"
@@ -153,7 +152,7 @@ def build_agent(model) -> Agent:
 
     @agent.tool
     def retrieve_context(ctx: RunContext[Workflow], task_id: str | None = None, period: str = "all") -> dict:
-        """Find saved tasks (one task and related ones when task_id is given), history, and preferences."""
+        """Find saved tasks, history, and preferences. Omit task_id to retrieve planning context."""
         ctx.deps.calls.append(("retrieve_context", {"task_id": task_id, "period": period}))
         if period not in ("today", "this_week", "next_week", "this_month", "all"):
             period = "all"
@@ -260,26 +259,19 @@ def run_turn(
 
 
 def finish(turn: Turn, message: str) -> Turn:
-    """Write the reply from what the tools did, and check any free-text answer against saved data."""
+    """Render tool results directly and check replies that lack saved task context."""
     workflow = turn.workflow
     written = describe(workflow, message, turn.report)
     if written:
         turn.text = written
-    elif turn.error and workflow.lookup is not None:
-        # The model stopped after reading the tasks: answer from that data rather than only "busy".
+    elif workflow.lookup is not None:
         turn.check = "replaced"
-        turn.text = ("The model stopped before finishing, so nothing was planned or changed. "
-                     "From your saved tasks:\n" + render_lookup(workflow.lookup, message))
+        turn.text = render_lookup(workflow.lookup, message)
+        if turn.error:
+            turn.text = ("The model stopped before finishing, so nothing was planned or changed. "
+                         "From your saved tasks:\n" + turn.text)
     elif turn.error:
         turn.text = ERRORS[turn.error]
-    elif workflow.lookup is not None:
-        # A false premise ("my quiz is due Dec 11, right?") is always answered from data: a model reply can
-        # agree with the student without stating any date, which the date check alone would pass.
-        _, contradicted = premise_notes(message, workflow.lookup)
-        grounded = grounded_lookup(turn.text, workflow.lookup) and not contradicted
-        turn.check = "passed" if grounded else "replaced"
-        if turn.check == "replaced":
-            turn.text = render_lookup(workflow.lookup, message)
     elif mentioned_dates(turn.text) - {DEMO_DATE} or re.search(STATE_CLAIM, turn.text, re.I):
         turn.check = "blocked"
         turn.text = "I can only state dates from your saved tasks. Ask about your tasks, add one, or plan study time."
@@ -299,6 +291,8 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
     chat = [o for c, o in workflow.outcomes.items() if workflow.candidates[c]["kind"] == "chat"]
     for outcome in chat:
         parts.append(describe_creation(outcome))
+    if workflow.chat_creation_refused and workflow.lookup is None and not chat:
+        parts.append('To save a task, say "Add ... due YYYY-MM-DD".')
     if workflow.plan is not None:
         parts.append(describe_plan(workflow.plan))
     elif workflow.conflicts and report is not None:
