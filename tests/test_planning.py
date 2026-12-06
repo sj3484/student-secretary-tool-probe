@@ -46,8 +46,23 @@ class PlanningTest(unittest.TestCase):
     def test_build_plan_waits_for_retrieve_context(self):
         skip_context = scripted([("build_plan", {"horizon": "saturday", "availability": "2 hours"})])
         turn = run_turn("Plan 2 hours on Saturday", self.database, model=skip_context)
-        self.assertEqual(turn.events[0]["result"], "refused · retrieve_context not called yet")
+        self.assertEqual(turn.events[0]["result"], "refused · planning context not retrieved")
         self.assertIsNone(latest_plan(self.database))
+
+    def test_a_failed_lookup_or_one_task_lookup_cannot_unlock_planning(self):
+        draft = [("build_plan", {"horizon": "saturday", "availability": "2 hours"})]
+        request = "Plan 2 hours on Saturday"
+        for task_id in ("missing-task", "sample-algebra"):
+            with self.subTest(task_id=task_id):
+                model = scripted([("retrieve_context", {"task_id": task_id})], draft)
+                turn = run_turn(request, self.database, model=model)
+                self.assertEqual(turn.events[-1]["result"], "refused · planning context not retrieved")
+                self.assertIsNone(latest_plan(self.database))
+
+        recovered = scripted([("retrieve_context", {"task_id": "missing-task"})], [("retrieve_context", {})], draft)
+        turn = run_turn(request, self.database, model=recovered)
+        self.assertEqual(turn.plan["status"], "draft")
+        self.assertEqual(latest_plan(self.database)["status"], "draft")
 
     def test_undated_task_is_planned_around_then_picked_up_by_replan(self):
         turn = self.plan("I have 2 hours on Saturday", "saturday", "2 hours")

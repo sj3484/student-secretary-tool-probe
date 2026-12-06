@@ -518,7 +518,7 @@ def run_chat(question: str) -> tuple[str, str]:
     meta = " → ".join(tools) if tools else "No tool call"
     if any(event["by"] == "app" for event in turn.events):
         meta += " · app rule" if not turn.model_requests else " · finished by app"
-    checks = {"passed": "output check passed", "replaced": "output check replaced the answer with saved data",
+    checks = {"replaced": "answer rendered from saved data",
               "blocked": "output check blocked unverified dates"}
     if turn.check in checks:
         meta += f" · {checks[turn.check]}"

@@ -327,7 +327,8 @@ earlier steps of the same turn:
 - `upsert_task` accepts only a candidate id returned by
   `extract_action_items` in this turn (a forged id is refused), so titles and
   dates cannot be changed between extraction and saving.
-- `build_plan` refuses until `retrieve_context` has run in this turn.
+- `build_plan` requires a successful task-list lookup in this turn. Call
+  `retrieve_context` without a `task_id` to load the planning context.
 - `build_plan` reads the time budget from the student's words: the
   `availability` phrase is used only if it appears in the message, otherwise
   the message itself is parsed. The model cannot invent "all day".
@@ -353,9 +354,8 @@ when a deadline moved before the plan starts. The reply leads with the
 reasons and says the current plan stays until the student approves.
 
 **Replies.** Replies that report actions are built by code from tool results
-(`describe_creation`, `sync_summary`, `describe_plan`), so the model cannot
-contradict what happened. A lookup answer written by the model is checked
-(section 4.6).
+(`describe_creation`, `sync_summary`, `describe_plan`). Lookup replies are
+rendered from the saved task records, keeping each title paired with its date.
 
 **Why.** The model is good at understanding the request and choosing the next
 step, and bad at calendar arithmetic and at being trusted with writes. So the
@@ -446,23 +446,23 @@ the app run on the same computer.
 | G7 | "Approve/confirm/reject the plan" in chat is answered by a rule, without the model | Approval boundary | `run_turn` |
 | G8 | Five tools only; no delete, complete, or approve tool; request, call, and time limits per turn | Tool restriction | `build_agent`, `CHAT_LIMITS`, `SYNC_LIMITS` |
 | G9 | `upsert_task` takes only a candidate id from this turn | Tool precondition | `Workflow.upsert_task` |
-| G10 | Chat tasks need an explicit, non-negated add request and one date from the student's text | Tool precondition | `extract_chat`, `explicit_due_date` |
-| G11 | `build_plan` needs `retrieve_context` first, and a time budget in the student's words | Tool precondition | `Workflow.build_plan` |
+| G10 | Chat tasks need an explicit, non-negated add request and one date from the student's text. Asking how to add stays read-only | Tool precondition | `task_creation_requested`, `extract_chat`, `explicit_due_date` |
+| G11 | `build_plan` needs a successful task-list lookup in the same turn and a time budget in the student's words | Tool precondition | `Workflow.build_plan` |
 | G12 | Subjects and titles are data: the instructions say so | Prompt policy | `INSTRUCTIONS` |
-| G13 | Lookup answers may only state dates returned by `retrieve_context` and may not claim writes; otherwise replaced by a list built from the data. A false premise ("my quiz is due Dec 11, right?") is always answered from data: the reply first says no saved task is due that day, or that the task due then has another name; a date outside the period looked up is reported as not checked | Output validation | `grounded_lookup`, `premise_notes`, `render_lookup` |
+| G13 | Lookup replies are rendered from the task records returned by `retrieve_context`. The reply pairs each task with its own date and addresses false premises and dates outside the retrieved period | Grounded response | `premise_notes`, `render_lookup` |
 | G14 | Other text answers with dates or claims of actions are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
 | G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved | Approval boundary | `resolve_plan`, `save_plan_draft` |
 | G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
-| G17 | In chat, `list_gmail_messages` reads mail only when the student asked to check or sync email; otherwise it returns `not_requested`, so a question cannot start a sync that saves tasks | Tool precondition | `Workflow.list_gmail_messages` (`EMAIL_REQUEST`) |
+| G17 | Reading email from chat needs a positive action request; negated requests, how-to questions, and ordinary statements are refused even if the model calls the tool | Consent and tool precondition | `email_sync_requested`, `Workflow.list_gmail_messages` |
 
 **Why.** We assume the model can be wrong or manipulated on any turn, so no
 guardrail depends on the model following its instructions. G12 is the only
 prompt-level guardrail, and it is backed by G8–G11, G13–G15, and G17.
 
-**Limitations.** The output check recognizes ISO, month-name, and slash
-dates; "the sixth" would pass unchecked. Write-claim detection is a
-phrase list. A relative date the extraction model resolves wrongly is saved
-with a flag (G3), not rejected.
+**Limitations.** For free-text replies without a lookup, the output check
+recognizes ISO, month-name, and slash dates. Write-claim detection uses a
+phrase list. A date inferred from relative wording by the extraction model
+is saved with a flag (G3).
 
 ## 5. Threat model
 
@@ -643,6 +643,9 @@ stopped by a 429 records 0 model requests, so the mean slightly undercounts;
 and the extraction model was rate-limited in those two syncs, so the rule
 extractor read the emails (the log says which ran).
 
+The latest chat authorization checks, saved-data replies, and planning
+precondition were added after this run and verified with offline tests.
+
 ### 6.3 Failure cases and what changed
 
 | Failure | Run | Cause | Change |
@@ -672,7 +675,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-126 unittest tests (`python evaluate.py --tests`) run with scripted models
+146 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

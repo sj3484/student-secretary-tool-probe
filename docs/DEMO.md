@@ -10,7 +10,7 @@ week and deadlines.
 
 Checklist for the night before:
 
-- [ ] `python evaluate.py --tests` passes (126 tests) and the benchmark meets the targets.
+- [ ] `python evaluate.py --tests` passes and the benchmark meets the targets.
 - [ ] `evaluation/agent_results.json` comes from the five-tool workflow and the
       numbers in `docs/DESIGN.md` section 6 match it.
 - [ ] Run cases 1–5 below once on a fresh database with the real model, and
@@ -42,7 +42,9 @@ Checklist for the night before:
    excerpt it came from.
 2. **Question.** Ask **What is due this week?** The reply lists only what
    `retrieve_context` returned; the meta line under it shows the tool and
-   "output check passed".
+   "answer rendered from saved data". Ask **How do I add a chemistry quiz due
+   December 11?**, then check Tasks to show that asking for instructions leaves
+   the task list unchanged.
 3. **Plan and approve.** Ask **I have two hours on Saturday from 10:00. Make a
    study plan.** The agent calls `retrieve_context` then `build_plan`. The
    approval bar appears under the chat; **Activity** lists the plan under

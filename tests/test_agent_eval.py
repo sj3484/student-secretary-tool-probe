@@ -88,6 +88,27 @@ class AgentEvalTest(unittest.TestCase):
             )
             self.assertEqual(claim.check, "replaced")
 
+    def test_lookup_renders_task_date_pairs_even_when_model_swaps_dates_or_reports_no_tasks(self):
+        for answer in (
+            "Linear Algebra Problem Set is due Dec 9 and Databases Reading is due Dec 6.",
+            "No assignments are due.",
+        ):
+            with self.subTest(answer=answer):
+                turn = self.premise("What assignments are due?", answer)
+                self.assertEqual(turn.check, "replaced")
+                self.assertIn("Linear Algebra Problem Set · 2026-12-06", turn.text)
+                self.assertIn("Databases Reading · 2026-12-09", turn.text)
+
+    def test_id_lookup_renders_saved_task_details(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        import_sample_inbox(database)
+        turn = run_turn(
+            "When is the Linear Algebra Problem Set due and how long might it take?", database,
+            model=scripted([("retrieve_context", {"task_id": "sample-algebra"})], text="It has no due date."),
+        )
+        self.assertIn("Linear Algebra Problem Set · Due 2026-12-06 · Open", turn.text)
+        self.assertIn("Estimated time:", turn.text)
+
     def premise(self, message, reply, period="all"):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         import_sample_inbox(database)
@@ -111,9 +132,11 @@ class AgentEvalTest(unittest.TestCase):
         self.assertTrue(turn.text.startswith(
             "No saved task by that name is due that day. Due then: Linear Algebra Problem Set · 2026-12-06."))
 
-    def test_a_true_premise_keeps_the_model_answer(self):
+    def test_a_true_premise_is_answered_from_saved_data(self):
         turn = self.premise("Is the Linear Algebra problem set due 2026-12-06?", "Yes, it is due 2026-12-06.")
-        self.assertEqual((turn.check, turn.text), ("passed", "Yes, it is due 2026-12-06."))
+        self.assertEqual(turn.check, "replaced")
+        self.assertIn("Linear Algebra Problem Set · 2026-12-06", turn.text)
+        self.assertNotIn("None of your saved open tasks", turn.text)
 
     def test_a_date_outside_the_lookup_period_is_not_called_missing(self):
         # This week is 2026-11-30 to 2026-12-06; the student's date is next week.

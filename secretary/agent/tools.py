@@ -13,8 +13,7 @@ The agent calls them in that order during a sync or a chat turn. Each call works
   extract_action_items reads the body by source_id, so the planning model never sees email text.
 - upsert_task takes the id of a candidate extracted in this turn, never task fields, so the model
   cannot change a title or invent a date between extraction and saving.
-- build_plan refuses to run before retrieve_context, and reads the time budget from the student's own
-  words, not from a number the model computed.
+- build_plan requires a successful task-list lookup and reads the time budget from the student's words.
 
 Every call is recorded in `events` for the activity panel.
 """
@@ -27,7 +26,15 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
-from secretary.agent.guardrails import ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, explicit_due_date
+from secretary.agent.guardrails import (
+    ISO_DATE,
+    MONTH_DATE,
+    SLASH_DATE,
+    WEEKDAY_DATE,
+    email_sync_requested,
+    explicit_due_date,
+    task_creation_requested,
+)
 from secretary.agent.planner import (
     estimate,
     make_plan,
@@ -54,13 +61,6 @@ from secretary.storage.task_store import (
 )
 
 MAX_LIST = 20  # Messages one list_gmail_messages call may return.
-ADD_REQUEST = r"\b(?:add|create|remind me|put)\b"
-NOT_ADD = r"\b(?:don.t|do not|never)\s+(?:add|create)\b"
-# A chat message that asks to read mail: "check my email", "sync my inbox", "any new emails?".
-EMAIL_REQUEST = (
-    r"\b(?:check|sync|scan|read|import|fetch|pull|look\s+(?:at|through)|go\s+through)\b[^.?!]{0,40}?"
-    r"\b(?:e-?mails?|mail(?:box)?|inbox|gmail)\b|\b(?:new|any|unread)\s+(?:e-?mails?|mail)\b"
-)
 
 
 @dataclass
@@ -94,7 +94,8 @@ class Workflow:
     extracted: dict[str, dict] = field(default_factory=dict)  # source_id -> extraction result
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
-    context_read: bool = False
+    planning_context_read: bool = False
+    chat_creation_refused: bool = False
     lookup: dict | None = None
     not_connected: bool = False  # list_gmail_messages found no mailbox this turn.
     plan: dict | None = None
@@ -117,7 +118,7 @@ class Workflow:
             # In chat, mail is read only when the student asked for it. Without this a question such as
             # "what is due this week?" could start a full sync and save tasks nobody asked for, since the
             # app finishes any sync the model starts. A sync from the buttons has no chat message.
-            if self.driver == "agent" and self.message and not re.search(EMAIL_REQUEST, self.message, re.I):
+            if self.driver == "agent" and self.message and not email_sync_requested(self.message):
                 self.log("list_gmail_messages", f"{query!r}, {limit}", "refused · the student did not ask to check email")
                 return {"status": "not_requested",
                         "detail": "The student did not ask to check email. Answer from retrieve_context."}
@@ -228,7 +229,8 @@ class Workflow:
 
     def extract_chat(self, text: str) -> dict:
         message = self.message
-        if not re.search(ADD_REQUEST, message, re.I) or re.search(NOT_ADD, message, re.I):
+        if not task_creation_requested(message):
+            self.chat_creation_refused = True
             self.log("extract_action_items", "chat", "refused · the student did not ask to add a task")
             return {"status": "not_requested", "detail": "Only add a task the student explicitly asks to add."}
         title = chat_title(text)
@@ -309,7 +311,6 @@ class Workflow:
     def retrieve_context(self, task_id: str | None = None, period: Period = "all") -> dict:
         """Read saved tasks, history, and preferences before answering or planning."""
         with self.lock:
-            self.context_read = True
             preferences = load_preferences(self.database)
             prefs = {
                 "default_start": preferences["default_start"],
@@ -341,7 +342,6 @@ class Workflow:
                     for r in rows if not r["due"]
                 ],
             }
-            self.lookup = lookup
             conflicts = plan_conflicts(self.database)
             known = {c["plan_id"] for c in self.conflicts}
             # A conflict found here (a date edited in the task menu) can be revised by build_plan like one from a sync.
@@ -350,6 +350,8 @@ class Workflow:
                       "plan_conflicts": conflicts}
             note = f" · {len(conflicts)} plan conflict(s)" if conflicts else ""
             self.log("retrieve_context", period, f"{len(lookup['dated'])} dated, {len(lookup['needs_review'])} undated · preferences{note}")
+            self.lookup = lookup
+            self.planning_context_read = True
             return result
 
     def task_context(self, task_id: str, all_tasks: list[dict], history: list[dict], preferences: dict) -> dict | None:
@@ -370,17 +372,17 @@ class Workflow:
                 "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
                 "steps": [f"{s['title']} ({s['minutes']} min){' done' if s['done'] else ''}" for s in steps]}
         dated = [view] if task["due"] else []
-        dated += [s for s in similar if s["due"]]
-        self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view]}
+        self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view],
+                       "task": view, "similar": similar}
         return {"task": view, "similar": similar}
 
     # 5 ───────────────────────────────────────────────────────────────────────────
     def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
         with self.lock:
-            if not self.context_read:
-                self.log("build_plan", f"{horizon}, {availability!r}", "refused · retrieve_context not called yet")
-                return {"status": "needs_context", "detail": "Call retrieve_context first so the plan uses current tasks and preferences."}
+            if not self.planning_context_read:
+                self.log("build_plan", f"{horizon}, {availability!r}", "refused · planning context not retrieved")
+                return {"status": "needs_context", "detail": "Call retrieve_context without a task_id first to read the task list and planning preferences."}
             # The budget comes from the student's own words: the whole message first (the model may quote only
             # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
             # model quoted from it.

@@ -30,11 +30,11 @@ flowchart LR
 
 | Tool | What it does |
 | --- | --- |
-| `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it reads mail only when the student asks to check or sync email; otherwise it returns `not_requested`. |
+| `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it runs only for a positive request to check or sync email; negated requests, how-to questions, and ordinary statements return `not_requested`. |
 | `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
 | `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
 | `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones, estimate, and steps), finished-task history, preferences, plan state, and conflicts. |
-| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs `retrieve_context` first and a time budget in the student's words. |
+| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
 clarifying question. If the model is unavailable, stops early, or hits a limit

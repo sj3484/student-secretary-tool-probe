@@ -14,13 +14,13 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
 - **On 12/5 the agent was rebuilt around the proposal's workflow** (before, buttons imported mail and the model picked one tool per turn, which did not match the proposal):
   - The agent uses the five tools from proposal section 3 in a multi-step loop: `list_gmail_messages` → `extract_action_items` → `upsert_task` for a sync, and `retrieve_context` → `build_plan` for answers and plans. The tools live in `secretary/agent/tools.py` (one `Workflow` object per turn); the agent loop is in `secretary/agent/secretary_agent.py` (`run_turn`, `sync_mailbox`, `sync_gmail`).
   - Email extraction uses Gemini (`secretary/processing/llm_extractor.py`). The extraction model has no tools and must quote an evidence sentence; code checks that the evidence is in the email, the title is in the evidence, and the date matches the evidence, and otherwise rejects the task or drops its date. If the model fails, the rule extractor takes over.
-  - Checks enforced in code between steps: `upsert_task` accepts only candidate ids extracted in the same turn; `build_plan` requires `retrieve_context` first and a time budget in the student's own words; in chat, `list_gmail_messages` reads mail only when the student asked to check or sync email (otherwise a question could start a sync that saves tasks); the planning agent never sees email bodies.
+  - `upsert_task` accepts only candidate ids extracted in the same turn. Chat task creation and email sync require explicit requests. `build_plan` requires a successful task-list lookup and a time budget in the student's own words. Lookup replies are rendered from saved task records.
   - If the model stops early, hits a limit, or is unavailable, `finish_sync` completes the sync with the same tools, and Activity marks those calls "by app".
   - When a new deadline conflicts with a confirmed plan (a deadline moved before its study block, or a new deadline inside the plan), the agent explains why and drafts a revision; the confirmed plan stays until the student clicks **Approve plan**.
   - A turn ends when a draft is waiting for approval or the agent asks one clarifying question (missing date or missing time budget).
   - UI: an approval bar under the chat (**Approve plan** / **Reject**); a new **Calendar** tab (Day / Week / Month); **Activity** is stored in the database (`activity` table) and lists "Waiting for you" first, then every tool call. The buttons are now **Sync Gmail** and **Sync sample inbox**.
   - The agent is English-only: replies, errors, date and time parsing, evaluation cases, and tests.
-  - All 126 offline tests pass (`python evaluate.py --tests`).
+  - All 146 offline tests pass (`python evaluate.py --tests`).
 - Evidence:
   - Extraction benchmark, 50 cases (rule extractor): every metric 1.0, but not held out (see `evaluation/README.md`).
   - Live agent evaluation: 26 cases × 2 trials, in `evaluation/agent_results.json` and design document section 6.
@@ -71,5 +71,5 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 - The demo date is fixed at 12/4; relative dates resolve against it.
 - Bodies of matching emails are sent to Gemini for extraction (the planning agent never sees them); a date the model infers from wording is saved but flagged Check.
 - One sample sync takes about 4 model requests, so the free tier often returns 429; the app then finishes the sync itself.
-- The output check recognizes ISO, month-name, and slash dates; "the sixth" is not checked.
+- The check for free-text replies without a lookup recognizes ISO, month-name, and slash dates.
 - The Gmail OAuth app is in testing mode: only listed test users can sign in, and sign-in happens on the computer running the app.
