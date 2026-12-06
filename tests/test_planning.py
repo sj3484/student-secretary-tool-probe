@@ -1,10 +1,10 @@
 import unittest
 import unittest.mock
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from secretary.agent.planner import parse_availability, replan_stale
+from secretary.agent.planner import parse_availability, place, replan_stale
 from secretary.agent.secretary_agent import run_turn, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.pipeline import import_sample_inbox
@@ -107,13 +107,26 @@ class PlanningTest(unittest.TestCase):
             "all day on sunday": (480, "sunday", "09:00"),
             "a couple of hours saturday afternoon": (120, "saturday", "13:00"),
             "half an hour": (30, None, None),
+            "2 hours on Saturday from 9am": (120, "saturday", "09:00"),
+            "2 hours on Saturday from 9:00 pm": (120, "saturday", "21:00"),
+            "two hours from 10 a.m.": (120, None, "10:00"),
+            "2 hours at noon": (120, None, "12:00"),
+            "two hours tonight": (120, None, "18:00"),
+            "2 hours and 30 minutes on Sunday": (150, "sunday", None),
+            "2 hrs 15 mins": (135, None, None),
+            "1h30 on Saturday": (90, "saturday", None),
+            "Saturday from 10:00 to 12:00": (120, "saturday", "10:00"),
+            "Sunday 2-4pm": (120, "sunday", "14:00"),
+            "Saturday 11 to 1pm": (120, "saturday", "11:00"),
+            "2 hours on Saturday and Sunday": (120, "weekend", None),
         }
         for text, (minutes, day, start) in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(
                     parse_availability(text), {"available_minutes": minutes, "day": day, "start_time": start}
                 )
-        for text in ("not sure", "whenever", "What is due this week?", "I have a meeting"):
+        for text in ("not sure", "whenever", "What is due this week?", "I have a meeting", "read pages 12-14",
+                     "Is Homework 3 due 2026-12-11?"):
             with self.subTest(text=text):
                 self.assertIsNone(parse_availability(text))
 
@@ -138,6 +151,44 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(draft["conflicts"][0]["title"], "Databases Reading")
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
+
+    def test_saturday_and_sunday_plans_both_days_whichever_horizon_the_model_passes(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        for horizon in ("weekend", "saturday", "sunday"):
+            with self.subTest(horizon=horizon):
+                draft = self.plan("I have 2 hours on Saturday and Sunday from 10:00", horizon).plan
+                self.assertEqual(draft["days"], ["2026-12-05", "2026-12-06"])
+
+    def test_am_pm_start_time_is_used(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        for message, start in (("Two hours on Saturday from 9am", "09:00"), ("Two hours on Saturday from 7:30 pm", "19:30")):
+            with self.subTest(message=message):
+                draft = self.plan(message, "saturday").plan
+                self.assertEqual(draft["blocks"][0]["start"], start)
+
+    def test_reply_says_when_the_default_start_time_was_used(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        assumed = self.plan("I have 2 hours on Saturday", "saturday")
+        self.assertIn("starts at 14:00", assumed.text)
+        given = self.plan("I have 2 hours on Saturday from 10:00", "saturday")
+        self.assertNotIn("didn't give a start time", given.text)
+
+    def test_a_unit_is_never_split_into_a_piece_shorter_than_thirty_minutes(self):
+        start = datetime(2026, 12, 5, 10, 0)
+        gaps = lambda *spans: [[start + timedelta(minutes=a), start + timedelta(minutes=b)] for a, b in spans]
+        as_minutes = lambda pieces: [int((high - low).total_seconds() // 60) for low, high in pieces]
+        # 40 minutes with a 35-minute gap first: the whole unit goes into the later hour, not 35 + 5.
+        pieces, left = place(gaps((0, 35), (60, 120)), 40)
+        self.assertEqual((as_minutes(pieces), left), ([40], 0))
+        # 90 minutes over 70 + 60: split 60 + 30, never 70 + 20.
+        pieces, left = place(gaps((0, 70), (90, 150)), 90)
+        self.assertEqual((as_minutes(pieces), left), ([60, 30], 0))
+        # Only 35 minutes anywhere: schedule 35 and report 5 still needed, without a 5-minute piece.
+        pieces, left = place(gaps((0, 35)), 40)
+        self.assertEqual((as_minutes(pieces), left), ([35], 5))
+        # A unit shorter than 30 minutes still fits whole.
+        pieces, left = place(gaps((0, 20)), 15)
+        self.assertEqual((as_minutes(pieces), left), ([15], 0))
 
     def test_week_plan_spreads_work_over_days_before_each_deadline(self):
         self.change_due("Homework 3", date(2026, 12, 8))
