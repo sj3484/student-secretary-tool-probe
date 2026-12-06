@@ -8,6 +8,7 @@ This module returns raw (id, subject, body) tuples; parsing happens in Layer 2.
 
 import base64
 import os
+from html.parser import HTMLParser
 from pathlib import Path
 
 from secretary.config import GMAIL_CLIENT_FILE
@@ -94,17 +95,56 @@ def revoke(credentials) -> bool:
         return False
 
 
-def plain_text(part):
-    """Return an inline text/plain body from a Gmail MIME tree."""
+def mime_text(part, mime_type: str) -> str:
+    """The first inline body of this MIME type in a Gmail MIME tree, decoded."""
     value = part.get("body", {}).get("data")
-    if part.get("mimeType") == "text/plain" and not part.get("filename") and value:
+    if part.get("mimeType") == mime_type and not part.get("filename") and value:
         payload = value + "=" * (-len(value) % 4)
-        return base64.urlsafe_b64decode(payload).decode("utf-8")
+        return base64.urlsafe_b64decode(payload).decode("utf-8", errors="replace")
     for child in part.get("parts", []):
-        body = plain_text(child)
+        body = mime_text(child, mime_type)
         if body:
             return body
     return ""
+
+
+class _HTMLText(HTMLParser):
+    """Visible text of an HTML body: tags dropped, block elements become line breaks, scripts skipped."""
+
+    BLOCKS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "table", "blockquote"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts, self.skip = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.skip:
+            self.skip -= 1
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+
+def plain_text(part) -> str:
+    """The email's text: the text/plain part, or for an HTML-only email the HTML's visible text."""
+    text = mime_text(part, "text/plain")
+    if text:
+        return text
+    html = mime_text(part, "text/html")
+    if not html:
+        return ""
+    reader = _HTMLText()
+    reader.feed(html)
+    return "\n".join(" ".join(line.split()) for line in "".join(reader.parts).splitlines() if line.strip())
 
 
 def read_messages(
@@ -116,13 +156,15 @@ def read_messages(
     skip=frozenset(),
     stats: dict | None = None,
     senders: dict | None = None,
+    received: dict | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (id, subject, plain-text body) for messages matching the query.
 
     after: only messages Gmail received after this Unix time (seconds).
     skip: message IDs already read; their bodies are not downloaded again and they do not count toward the limit.
     stats, if given, receives how many unread messages were read and whether more remain.
-    senders, if given, receives each message's From header by id (the screen uses it).
+    senders, if given, receives each message's From header by id (the screen and duplicate checks use it).
+    received, if given, receives when Gmail got each message (Unix seconds), so a newer notice wins.
     """
     search = query or gmail_query()
     if after is not None:
@@ -149,7 +191,10 @@ def read_messages(
     for message_id in ids:
         response = session.get(f"{MESSAGES_URL}/{message_id}", params={"format": "full"}, timeout=10)
         response.raise_for_status()
-        payload = response.json().get("payload", {})
+        full = response.json()
+        payload = full.get("payload", {})
+        if received is not None and str(full.get("internalDate", "")).isdigit():
+            received[message_id] = int(full["internalDate"]) // 1000
         headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
         if senders is not None:
             senders[message_id] = headers.get("from", "")

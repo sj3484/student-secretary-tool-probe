@@ -119,7 +119,7 @@ MONTH_WORD = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?
 
 
 def stated_dates(text: str) -> set[tuple[int, int]]:
-    """(month, day) pairs written out in the text: ISO, month names, 12/10."""
+    """(month, day) pairs written out in the text: ISO, month names, 12/10, 12月9日."""
     text = normalize(text)
     found = set()
     for year, month, day in re.findall(r"\b(\d{4})-(\d{2})-(\d{2})\b", text):
@@ -129,6 +129,8 @@ def stated_dates(text: str) -> set[tuple[int, int]]:
     for day, month in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + MONTH_WORD, text):
         found.add((MONTHS[month.rstrip(".")], int(day)))
     for month, day in re.findall(r"(?<![\d-])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d-])", text):
+        found.add((int(month), int(day)))
+    for month, day in re.findall(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", text):  # 12月9日
         found.add((int(month), int(day)))
     return {(m, d) for m, d in found if 1 <= m <= 12 and 1 <= d <= 31}
 

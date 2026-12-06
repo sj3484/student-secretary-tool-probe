@@ -44,11 +44,12 @@ from secretary.agent.planner import (
 )
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
-from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records
+from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records, strip_quoted
 from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
 from secretary.sources.sample_inbox import SAMPLE_INBOX
 from secretary.storage.task_store import (
     Period,
+    add_task_note,
     import_records,
     latest_plan,
     list_steps,
@@ -91,6 +92,8 @@ class Workflow:
     listed: list[str] = field(default_factory=list)
     personal: list[tuple[str, str]] = field(default_factory=list)  # (Gmail id, subject) the screen set aside
     screener: str | None = None  # who screened this turn's Gmail messages
+    senders: dict[str, str] = field(default_factory=dict)  # Gmail id -> From header
+    received: dict[str, int] = field(default_factory=dict)  # Gmail id -> arrival time (Unix seconds)
     extracted: dict[str, dict] = field(default_factory=dict)  # source_id -> extraction result
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
@@ -139,10 +142,11 @@ class Workflow:
                 seen |= {m[0] for m in self.personal}
                 stats: dict = {}
                 senders: dict = {}
+                received: dict = {}
                 search = gmail_query() + (f" {query}" if query else "")
                 messages = read_messages(
                     self.mailbox.session, search, limit, after=self.mailbox.after, skip=seen, stats=stats,
-                    senders=senders,
+                    senders=senders, received=received,
                 )
                 messages = [m for m in messages if m[0] not in seen]
                 # The inbox mixes school and personal mail: only school mail goes on to the agent and the
@@ -153,6 +157,8 @@ class Workflow:
                     self.screener = screener
                 personal = [m for m in fresh if not school[m[0]]]
                 self.personal += [(m[0], m[1]) for m in personal]
+                self.senders.update(senders)
+                self.received.update(received)
                 messages = [m for m in messages if school.get(m[0], True)]
                 ids = [f"gmail:{m[0]}" for m in messages]
                 self.more = self.more or bool(stats.get("more"))
@@ -196,6 +202,8 @@ class Workflow:
         if source_id in self.extracted:
             return self.extracted[source_id]
         message_id, subject, body = self.emails[source_id]
+        # Only the new part of the email: a reply's quoted history ("On Dec 1, ... wrote:") is an old notice.
+        body = strip_quoted(body)
         gmail = source_id.startswith("gmail:")
         corrections = load_corrections(self.database)
         records, rejected, extractor = None, [], "rules"
@@ -213,6 +221,9 @@ class Workflow:
                 extractor = f"rules (model failed: {type(error).__name__})"
         if records is None:
             records = message_records(message_id, subject, body) if gmail else extract_tasks(message_id, subject, body)
+        if gmail:  # Who sent it and when, so a later notice from the same sender can update the date.
+            records = [{**record, "source_sender": self.senders.get(message_id),
+                        "source_received": self.received.get(message_id)} for record in records]
         # Memory: the student's earlier corrections are applied before anything is saved.
         records = apply_corrections(records, corrections)
         with self.lock:
@@ -298,10 +309,16 @@ class Workflow:
         if record["source_id"] in before:
             status = "already_saved"
         else:
-            fresh, updates = merge_records([dict(record)], saved)
+            notes: list[tuple[dict, str]] = []
+            fresh, updates = merge_records([dict(record)], saved, notes)
             import_records(self.database, fresh)
             changed = [task for task, due in updates if update_task_due(self.database, task, date.fromisoformat(due))]
-            status = "created" if fresh else "updated" if changed else "already_saved"
+            for task, note in notes:  # After the date updates, which clear older date notes.
+                add_task_note(self.database, task["source_id"], note)
+            status = "created" if fresh else "updated" if changed else "flagged" if notes else "already_saved"
+            review = (fresh[0].get("review") if fresh else None) or "; ".join(note for _, note in notes) or None
+            if review:
+                record = {**record, "review": review}
         outcome = {"status": status, "title": record["title"], "due": record["due"]}
         if record.get("review"):
             outcome["needs_review"] = record["review"]
@@ -469,7 +486,8 @@ def finish_sync(workflow: Workflow) -> None:
 
 
 def sync_report(workflow: Workflow) -> dict:
-    """One line per message read: new tasks, a changed date, already saved, no deadline found, or personal."""
+    """One line per message read: new tasks, a changed date, a saved task flagged, already saved, no deadline
+    found, or personal."""
     messages = []
     for source_id in workflow.listed:
         message_id, subject, _ = workflow.emails[source_id]
@@ -483,6 +501,8 @@ def sync_report(workflow: Workflow) -> dict:
             result, titles = "added", added + updated
         elif updated:
             result, titles = "updated", updated
+        elif any(o["status"] == "flagged" for o in outcomes):
+            result, titles = "flagged", [o["title"] for o in outcomes if o["status"] == "flagged"]
         else:
             result, titles = "known", [o["title"] for o in outcomes]
         messages.append({

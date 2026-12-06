@@ -130,9 +130,12 @@ ADDED_COLUMNS = {
     "estimate_minutes": "INTEGER",  # the student's own estimate; NULL means learned or default
     "actual_minutes": "INTEGER",  # how long the task took, entered by the student
     "extracted_by": "TEXT NOT NULL DEFAULT 'rules'",  # rules (regex or schedule parser) or model (Gemini, verified)
+    "source_sender": "TEXT",  # an email task's From header; tells one course's notices from another's
+    "source_received": "INTEGER",  # when that email arrived (Unix seconds), so the newer notice wins
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
-RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules"}
+RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
+                   "source_sender": None, "source_received": None}
 
 
 def import_records(path: Path, records: list[dict]) -> int:
@@ -141,9 +144,9 @@ def import_records(path: Path, records: list[dict]) -> int:
         connection.executemany(
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
-                               category, link, review, source_title, extracted_by)
+                               category, link, review, source_title, extracted_by, source_sender, source_received)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
-                    :category, :link, :review, :source_title, :extracted_by)
+                    :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received)
             ON CONFLICT(source_id) DO NOTHING
             """,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
@@ -203,7 +206,7 @@ def list_tasks(
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes, extracted_by FROM tasks"
+        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -275,7 +278,19 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
         return result.rowcount == 1
 
 
-DATE_NOTES = ("Relative date", "Invalid date", "Unclear date", "Time ", "Invalid time")
+DATE_NOTES = ("Relative date", "Invalid date", "Unclear date", "Time ", "Invalid time",
+              "Date changed", "Date may have changed", "Possible duplicate")
+
+
+def add_task_note(path: Path, source_id: str, note: str) -> bool:
+    """Flag a saved task for the student to check (a later notice changed or may change its date)."""
+    with closing(open_tasks(path)) as connection, connection:
+        row = connection.execute("SELECT review FROM tasks WHERE source_id = ?", (source_id,)).fetchone()
+        if row is None:
+            return False
+        notes = [n for n in (row["review"] or "").split("; ") if n and n != note]
+        connection.execute("UPDATE tasks SET review = ? WHERE source_id = ?", ("; ".join([*notes, note]), source_id))
+        return True
 
 
 def study_snapshot(connection: sqlite3.Connection) -> list[list]:

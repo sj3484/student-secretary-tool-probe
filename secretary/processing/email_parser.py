@@ -1,4 +1,4 @@
-"""Layer 2 · Processing: extract task records from email text with regexes. Email text never reaches the model.
+"""Layer 2 · Processing: extract task records from email text with regexes (the fallback when Gemini is not used).
 
 Each record keeps its source, a supporting excerpt, a category (assignment, payment, appointment,
 deadline), any link in the email, and a review note when the student should check it: an unclear
@@ -32,6 +32,24 @@ PATTERNS = [
     (VERB_CLAUSE + r"pay (?:your |the )?(?P<title>[^.?!]{1,120}?) (?:by|before|no later than) (?P<deadline>" + DEADLINE + r")", "payment", False),
     (r"(?P<title>[^.?!]{1,160}?) (?:is|has been|will be) (?:scheduled |set )?(?:for|on) (?P<deadline>" + DEADLINE + r")", "appointment", False),
 ]
+
+
+# Where a reply's quoted history starts: "On Mon, Dec 1, 2026, Prof. Lee wrote:", "-----Original Message-----",
+# or an Outlook-style "From: ... Sent: ..." header.
+QUOTE_START = (
+    r"(?:^|(?<=\s))On\b[^\n]{0,160}?\bwrote:"
+    r"|-{2,}\s*Original Message\s*-{2,}"
+    r"|^From:[^\n]*\n(?:Sent|Date):"
+)
+
+
+def strip_quoted(body: str) -> str:
+    """The new part of an email: quoted lines ("> ...") and a reply's quoted history are dropped, so an
+    old deadline repeated in a reply does not become a new task."""
+    lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
+    text = "\n".join(lines)
+    match = re.search(QUOTE_START, text, re.I | re.M)
+    return text[:match.start()].rstrip() if match else text
 
 
 def sentences(body: str) -> list[str]:
