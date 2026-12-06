@@ -20,7 +20,7 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
   - A turn ends when a draft is waiting for approval or the agent asks one clarifying question (missing date or missing time budget).
   - UI: an approval bar under the chat (**Approve plan** / **Reject**); a new **Calendar** tab (Day / Week / Month); **Activity** is stored in the database (`activity` table) and lists "Waiting for you" first, then every tool call. The buttons are now **Sync Gmail** and **Sync sample inbox**.
   - The agent is English-only: replies, errors, date and time parsing, evaluation cases, and tests.
-  - All 168 offline tests pass (`python evaluate.py --tests`).
+  - All 171 offline tests pass (`python evaluate.py --tests`).
 - Evidence:
   - Extraction benchmark, 50 cases (rule extractor): every metric 1.0, but not held out (see `evaluation/README.md`).
   - Live agent evaluation: 26 cases × 2 trials, in `evaluation/agent_results.json` and design document section 6.

@@ -173,6 +173,10 @@ def premise_notes(message: str, lookup: dict) -> tuple[list[str], bool]:
     lines = []
     if missing:
         lines.append("None of your saved open tasks is due on the date you gave.")
+        # "Is my tuition payment due Dec 20?" with "Spring tuition balance" saved for Dec 18: say so first.
+        same = [f"{row['title']} · {row['due']}" for row in lookup["dated"] if named & content_words(row["title"])]
+        if same:
+            lines.append(f"Saved with that name: {', '.join(same)}.")
     if others:
         lines.append(f"No saved task by that name is due that day. Due then: {', '.join(others)}.")
     if unchecked:
@@ -207,7 +211,11 @@ def render_lookup(lookup: dict, message: str = "") -> str:
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
-    tail = [f"Needs a due date: {pending}"] if pending else []
-    # Suggest adding only when the student named a task ("my chemistry quiz"), not for "is anything due Friday?".
-    hint = ['To save a new one, say "add ... due YYYY-MM-DD".'] if contradicted and content_words(message) else []
+    # A blank line ends the Markdown list, so these lines are not glued onto its last item.
+    tail = ["", f"Needs a due date: {pending}"] if pending else []
+    # Suggest adding only when the student named a task ("my chemistry quiz") that is not saved under any
+    # name, not for "is anything due Friday?".
+    named = content_words(message)
+    saved = any(named & content_words(row["title"]) for row in [*lookup["dated"], *lookup["needs_review"]])
+    hint = ["", 'To save a new one, say "add ... due YYYY-MM-DD".'] if contradicted and named and not saved else []
     return "\n".join([*lead, head, *lines, *tail, *hint])
