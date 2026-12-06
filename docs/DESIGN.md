@@ -228,9 +228,14 @@ and the evidence sentence copied from the email. Code then checks each task:
   the model's date; otherwise the date is dropped and the task asks the
   student (a one-day shift is allowed, flagged, when the evidence names
   another time zone);
-- a date worked out from wording ("next week") is kept but flagged
-  "Relative date: check it";
-- links are taken from the evidence by code and checked: missing, http, bare
+- an ISO date or timestamp in the evidence ("2026-12-07T02:30:00Z") is read
+  by code, time zone included, whatever the model said; one without a time
+  zone, or an impossible date ("Feb 30"), leaves the date for the student;
+- a date worked out from wording ("tomorrow") is kept but flagged
+  "Relative date: check it"; a task named without a usable date ("due TBD",
+  "this week") is kept with no date, and the student is asked;
+- links are taken from the evidence by code (the email's only link goes to a
+  task only when it is the email's only task) and checked: missing, http, bare
   IP, shortened, look-alike, or off the trusted list makes a payment
   "needs review" and the link is shown as text.
 
@@ -675,7 +680,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-146 unittest tests (`python evaluate.py --tests`) run with scripted models
+162 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

@@ -156,12 +156,16 @@ the same notice reuse the fix), and **Delete task**.
 python evaluate.py                    # extraction benchmark (50 labeled messages)
 python evaluate.py --tests            # plus the offline test suite
 python evaluate.py --live --trials 2  # live agent eval; needs GEMINI_API_KEY
+python evaluate.py --llm              # Gemini extraction + school-mail screen (~10 requests); needs GEMINI_API_KEY
 ```
 
 - **Extraction benchmark**: 50 labeled synthetic messages (10 irrelevant)
   against the proposal's targets (recall ≥ 0.90, precision ≥ 0.85, date and
   link accuracy ≥ 0.90), for the rule extractor. See `evaluation/README.md` for
-  why these are coverage numbers, not a held-out score.
+  why these are coverage numbers, not a held-out score. `--llm` grades the
+  same 50 messages with Gemini extraction (checked by `verify`) and scores the
+  school-mail screen on 24 school and personal emails; results go to
+  `evaluation/llm_results.json`.
 - **Agent evaluation**: `evaluation/agent_cases.json` holds 26 cases (12
   intended, 6 edge, 8 adversarial) run through the real `run_turn` path. The
   graders check the first tool, the trajectory (for example
