@@ -3,7 +3,6 @@ and the offline test suite (--tests)."""
 
 import argparse
 import json
-import os
 import re
 import unittest
 from pathlib import Path
@@ -123,7 +122,8 @@ if __name__ == "__main__":
     cli.add_argument("--tests", action="store_true", help="Run the offline test suite too.")
     cli.add_argument(
         "--live", action="store_true",
-        help="Run the end-to-end agent cases against Gemini and save evaluation/agent_results.json.",
+        help="Run the end-to-end agent cases against Gemini and save evaluation/agent_results.json "
+        "(with STUDENT_SECRETARY_MODEL=claude: Claude Haiku, saved to evaluation/agent_results_claude.json).",
     )
     cli.add_argument(
         "--llm", action="store_true",
@@ -136,15 +136,21 @@ if __name__ == "__main__":
     args = cli.parse_args()
     print(json.dumps(grade(), indent=2))
     if args.llm:
-        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-            raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --llm.")
+        from secretary.models import configured_model, provider
+
+        if configured_model() is None:
+            raise SystemExit("Set ANTHROPIC_API_KEY to run --llm with STUDENT_SECRETARY_MODEL=claude."
+                             if provider() == "claude" else "Set GEMINI_API_KEY from a free-tier Gemini project to run --llm.")
         from evaluation.llm_eval import evaluate_llm
 
         report = evaluate_llm(delay=args.delay)
         print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
     if args.live:
-        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-            raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --live.")
+        from secretary.models import configured_model, provider
+
+        if configured_model() is None:
+            raise SystemExit("Set ANTHROPIC_API_KEY to run --live with STUDENT_SECRETARY_MODEL=claude."
+                             if provider() == "claude" else "Set GEMINI_API_KEY from a free-tier Gemini project to run --live.")
         from evaluation.agent_eval import evaluate_agent
 
         report = evaluate_agent(trials=args.trials, delay=args.delay, case_ids=args.cases, save=not args.cases)

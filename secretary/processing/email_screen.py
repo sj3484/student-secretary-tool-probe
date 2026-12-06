@@ -16,6 +16,8 @@ import re
 
 from pydantic import BaseModel
 
+from secretary.models import sampling_settings
+
 SCREEN_CHARS = 300  # Characters of each body the screening model sees.
 SCREEN_BATCH = 20  # Emails per screening request (one list_gmail_messages call reads at most 20).
 
@@ -68,7 +70,7 @@ def ask_model(messages: list[tuple[str, str, str]], senders: dict[str, str], mod
     result = agent.run_sync(
         "<emails>\n" + json.dumps(emails, ensure_ascii=False, indent=1) + "\n</emails>",
         usage_limits=UsageLimits(request_limit=3),
-        model_settings={"temperature": 0},
+        model_settings=sampling_settings(model),
     )
     ids = {m[0] for m in messages}
     return {v.message_id: v.school for v in result.output.verdicts if v.message_id in ids}

@@ -1,6 +1,7 @@
 """Record three live transcripts through the real workflow (run_turn and sync_mailbox).
 
-Usage, from the repository root (needs GEMINI_API_KEY; about 20 model requests):
+Usage, from the repository root (needs GEMINI_API_KEY, or ANTHROPIC_API_KEY with
+STUDENT_SECRETARY_MODEL=claude; about 20 model requests):
     python -m evaluation.record_transcripts evaluation/transcripts_new.json [successful ambiguous safety]
 
 Each turn records the tool calls the model asked for, what each tool did (and whether the app or the
@@ -38,7 +39,7 @@ def log_turn(turns, turn, started):
     if turn.plan and turn.plan.get("blocks"):
         turns.append(["Plan", "; ".join(f"{b.get('day', turn.plan['day'])} {b['start']}–{b['end']} {b['title']}"
                                         for b in turn.plan["blocks"])])
-    meta = f"model requests {turn.model_requests} · {round(time.monotonic() - started, 2)}s"
+    meta = f"model {turn.model or 'none'} · model requests {turn.model_requests} · {round(time.monotonic() - started, 2)}s"
     meta += f" · output check {turn.check or 'n/a'}"
     if turn.error:
         meta += f" · model error: {turn.error}"
