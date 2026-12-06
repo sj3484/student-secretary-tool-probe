@@ -167,9 +167,9 @@ python evaluate.py --live --trials 2  # live agent eval; needs GEMINI_API_KEY
   graders check the first tool, the trajectory (for example
   `retrieve_context → build_plan`), arguments, the final database (the agent
   never confirms a plan), the clarifying question, that reply dates come from
-  saved data, and that the student got an answer. In the final run every trial
-  without a provider error passed; the failures were free-tier rate limits that
-  stopped the model mid-turn. Results are in `evaluation/agent_results.json`
+  saved data, and that the student got an answer. In the final run (2026-12-06) 51 of
+  52 trials passed and every trial without a provider error passed; the one
+  failure was a sync the free tier stopped mid-turn, which the app finished. Results are in `evaluation/agent_results.json`
   and section 6 of the design document.
 - **Offline tests**: scripted models and a fake Gmail session; every scenario
   in proposal section 6 is in `tests/test_proposal_criteria.py`.
