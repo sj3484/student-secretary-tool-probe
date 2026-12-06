@@ -123,6 +123,10 @@ class PaymentLinkTest(unittest.TestCase):
         self.assertIn("shortened", link_problem("https://www.google.com/url?url=https://bit.ly/x1", "payment"))
         self.assertIsNone(link_problem("https://www.google.com/url?q=https://ssol.columbia.edu/pay", "payment"))
         self.assertIsNone(link_problem("https://www.google.com/search?q=tuition", "payment"))
+        # A trusted address in the query must not vouch for an untrusted link.
+        self.assertIn("not on a school site",
+                      link_problem("https://pay-tuition.com/pay?continue=https://ssol.columbia.edu/", "payment"))
+        self.assertIn("imitates", link_problem("https://columbia-bursar.net/x?url=https://columbia.edu", "payment"))
 
     def test_school_payment_link_is_trusted(self):
         [task] = extract_tasks("x", "Bursar", "Your tuition is due December 15. Pay at https://ssol.columbia.edu/pay.")

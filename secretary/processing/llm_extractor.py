@@ -130,8 +130,6 @@ def stated_dates(text: str) -> set[tuple[int, int]]:
         found.add((MONTHS[month.rstrip(".")], int(day)))
     for month, day in re.findall(r"(?<![\d-])(\d{1,2})/(\d{1,2})(?:/\d{2,4})?(?![\d-])", text):
         found.add((int(month), int(day)))
-    for month, day in re.findall(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", text):  # 12月15日
-        found.add((int(month), int(day)))
     return {(m, d) for m, d in found if 1 <= m <= 12 and 1 <= d <= 31}
 
 
@@ -167,13 +165,19 @@ def verify(
     alone: the only task proposed for this email. Only then may it take the email's one link when its own
     sentence has none (an email with a lab and a survey must not give the survey's link to the lab)."""
     message_id, subject, body = message
-    # The model sometimes writes a line break as the two characters "\n"; read it as the space it was.
-    evidence = " ".join(re.sub(r"\\[nrt]", " ", task.evidence).split())
+    evidence = " ".join(task.evidence.split())
+    text = normalize(f"{subject}\n{body}")
+    if normalize(evidence) not in text:
+        # The model sometimes writes a line break as the two characters "\n"; read it as the space it was.
+        evidence = " ".join(re.sub(r"\\[nrt]", " ", task.evidence).split())
     if not evidence or len(evidence) > 500:
         return None, f"{task.title!r}: no usable evidence"
-    if normalize(evidence) not in normalize(f"{subject}\n{body}"):
+    if normalize(evidence) not in text:
         return None, f"{task.title!r}: evidence is not in the email"
-    evidence = whole_sentence(evidence, subject, body)
+    if not stated_dates(evidence):
+        # Only when the quote holds no date (cut at a line wrap): widening a quote that has its own date
+        # could pull in another task's date and let a wrong date pass the check below.
+        evidence = whole_sentence(evidence, subject, body)
     title = " ".join(task.title.split())[:160]
     if not title or not title_in(title, f"{evidence} {subject}"):
         return None, f"{task.title!r}: title is not in the evidence"

@@ -68,15 +68,16 @@ def redirect_target(url: str) -> str | None:
 def link_problem(url: str | None, category: str) -> str | None:
     """Why a link needs review, or None. A payment notice without a link also needs review.
 
-    A redirect is judged by where it goes: Gmail and others wrap links as google.com/url?q=<real link>,
-    and google.com being trusted must not make a look-alike payment site look safe."""
+    A redirect is judged by where it goes as well as by its own address: Gmail and others wrap links as
+    google.com/url?q=<real link>, and google.com being trusted must not make a look-alike payment site look
+    safe; a trusted address in the query of an untrusted link must not make that link look safe either."""
     if url is None:
         return "No payment link: pay only through the official portal" if category == "payment" else None
     target = redirect_target(url)
     if target:
         problem = link_problem(target, category)
-        host = (urlparse(target).hostname or "").lower()
-        return f"Link redirects to {host}: {problem}" if problem else None
+        if problem:
+            return f"Link redirects to {(urlparse(target).hostname or '').lower()}: {problem}"
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     trusted = any(host == domain or host.endswith("." + domain) for domain in TRUSTED_LINK_DOMAINS)
