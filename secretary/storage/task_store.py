@@ -95,6 +95,17 @@ def open_tasks(path: Path) -> sqlite3.Connection:
     # When each Gmail account was last checked (Unix seconds). Kept apart from preferences so a check
     # never makes a plan draft stale.
     connection.execute("CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    # The activity panel: every tool call the workflow made, what it extracted or saved, and decisions.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS activity (
+          id INTEGER PRIMARY KEY,
+          at TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          text TEXT NOT NULL
+        )
+        """
+    )
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
     if not set(ADDED_COLUMNS).issubset(columns):
         with connection:
@@ -118,9 +129,10 @@ ADDED_COLUMNS = {
     "source_title": "TEXT",  # the title the extractor produced, kept when the student renames the task
     "estimate_minutes": "INTEGER",  # the student's own estimate; NULL means learned or default
     "actual_minutes": "INTEGER",  # how long the task took, entered by the student
+    "extracted_by": "TEXT NOT NULL DEFAULT 'rules'",  # rules (regex or schedule parser) or model (Gemini, verified)
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
-RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None}
+RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules"}
 
 
 def import_records(path: Path, records: list[dict], *, refresh_dates: bool = False) -> int:
@@ -137,9 +149,9 @@ def import_records(path: Path, records: list[dict], *, refresh_dates: bool = Fal
         connection.executemany(
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
-                               category, link, review, source_title)
+                               category, link, review, source_title, extracted_by)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
-                    :category, :link, :review, :source_title)
+                    :category, :link, :review, :source_title, :extracted_by)
             ON CONFLICT(source_id)
             """ + on_conflict,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
@@ -173,6 +185,22 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     }
 
 
+def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] | None:
+    """Start and exclusive end of a period (weeks start on Monday); None for "all"."""
+    if period == "all":
+        return None
+    start = today - timedelta(days=today.weekday())
+    end = start + timedelta(days=7)
+    if period == "today":
+        start, end = today, today + timedelta(days=1)
+    elif period == "next_week":
+        start, end = end, end + timedelta(days=7)
+    elif period == "this_month":
+        start = today.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
+    return start, end
+
+
 def list_tasks(
     path: Path,
     period: Period = "all",
@@ -183,7 +211,7 @@ def list_tasks(
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes FROM tasks"
+        "source_title, estimate_minutes, actual_minutes, extracted_by FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -192,16 +220,9 @@ def list_tasks(
     if categories is not None:
         filters.append(f"category IN ({', '.join('?' * len(categories))})")
         dates = tuple(categories)
-    if period != "all":
-        start = today - timedelta(days=today.weekday())
-        end = start + timedelta(days=7)
-        if period == "today":
-            start, end = today, today + timedelta(days=1)
-        elif period == "next_week":
-            start, end = end, end + timedelta(days=7)
-        elif period == "this_month":
-            start = today.replace(day=1)
-            end = (start + timedelta(days=32)).replace(day=1)
+    window = period_range(period, today)
+    if window is not None:
+        start, end = window
         dates += (start.isoformat(), end.isoformat())
         filters.append("((due >= ? AND due < ?) OR due IS NULL)")
     if filters:
@@ -231,9 +252,18 @@ def delete_task(path: Path, source_id: str) -> bool:
 def confirmed_plans(path: Path) -> list[dict]:
     with closing(open_tasks(path)) as connection:
         rows = connection.execute(
-            "SELECT proposal FROM plans WHERE status = 'confirmed' ORDER BY id DESC LIMIT 14"
+            "SELECT id, task_snapshot, proposal FROM plans WHERE status = 'confirmed' ORDER BY id DESC LIMIT 14"
         )
-        return [json.loads(row["proposal"]) for row in rows]
+        return [
+            {**json.loads(row["proposal"]), "id": row["id"], "snapshot": json.loads(row["task_snapshot"])}
+            for row in rows
+        ]
+
+
+def get_plan(path: Path, plan_id: int) -> dict | None:
+    with closing(open_tasks(path)) as connection:
+        row = connection.execute("SELECT id, status, proposal FROM plans WHERE id = ?", (plan_id,)).fetchone()
+    return None if row is None else {"id": row["id"], "status": row["status"], **json.loads(row["proposal"])}
 
 
 def update_task_due(path: Path, task: dict, due: date) -> bool:
@@ -309,20 +339,30 @@ def planning_inputs(path: Path) -> dict:
 def save_plan_draft(
     path: Path, snapshot: list[list], proposal: dict, *, replaces: int | None = None
 ) -> int | None:
-    """Save a proposal and the inputs that were used to produce it."""
+    """Save a proposal and the inputs that were used to produce it.
+
+    A revision (replaces) is saved only while the plan it revises is still stale or confirmed; the
+    revised plan stays in force until the student approves the new draft.
+    """
     with closing(open_tasks(path)) as connection, connection:
         if replaces is not None:
             connection.execute("BEGIN IMMEDIATE")
-            previous = connection.execute(
-                "SELECT id, status FROM plans ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            if previous is None or previous["id"] != replaces or previous["status"] != "stale":
+            previous = connection.execute("SELECT status FROM plans WHERE id = ?", (replaces,)).fetchone()
+            if previous is None or previous["status"] not in ("stale", "confirmed"):
                 return None
+            if previous["status"] == "stale":  # A stale draft was never in force; its revision replaces it now.
+                connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (replaces,))
+        # Only one draft waits for approval at a time.
+        connection.execute("UPDATE plans SET status = 'superseded' WHERE status = 'draft'")
         result = connection.execute(
             "INSERT INTO plans (task_snapshot, proposal) VALUES (?, ?)",
             (json.dumps(snapshot), json.dumps(proposal)),
         )
         return result.lastrowid
+
+
+def plan_days(proposal: dict) -> set[str]:
+    return set(proposal.get("days") or [proposal["day"]])
 
 
 def latest_plan(path: Path) -> dict | None:
@@ -355,11 +395,11 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
             current = {tuple(row) for row in study_snapshot(connection)}
             status = "confirmed" if before == current else "stale"
             if status == "confirmed":
-                connection.execute(
-                    "UPDATE plans SET status = 'superseded' WHERE status = 'confirmed' "
-                    "AND json_extract(proposal, '$.day') = ?",
-                    (proposal["day"],),
-                )
+                # A confirmed plan replaces the plan it revises and any confirmed plan for the same days.
+                days = plan_days(proposal)
+                for row in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed'").fetchall():
+                    if row["id"] == proposal.get("replaces_plan_id") or plan_days(json.loads(row["proposal"])) & days:
+                        connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (row["id"],))
             if status == "stale":
                 proposal["changed_tasks"] = sorted({row[1] for row in before ^ current})
         connection.execute(
@@ -561,3 +601,21 @@ def set_gmail_check(path: Path, account: str, checked_at: int) -> None:
             "INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (f"gmail:{account}", str(checked_at)),
         )
+
+
+# Activity panel
+def log_activity(path: Path, entries: list[tuple[str, str]]) -> None:
+    """Append (kind, text) rows: kind is a tool name, "approval", "import", or "app"."""
+    from datetime import datetime
+
+    stamp = datetime.now().strftime("%H:%M:%S")
+    with closing(open_tasks(path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO activity (at, kind, text) VALUES (?, ?, ?)", [(stamp, kind, text) for kind, text in entries]
+        )
+
+
+def recent_activity(path: Path, limit: int = 200) -> list[dict]:
+    with closing(open_tasks(path)) as connection:
+        return [dict(row) for row in connection.execute(
+            "SELECT id, at, kind, text FROM activity ORDER BY id DESC LIMIT ?", (limit,))]

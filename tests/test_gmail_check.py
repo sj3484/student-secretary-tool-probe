@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.pipeline import check_gmail_session, check_window
+from secretary.agent.secretary_agent import sync_gmail_session
+from secretary.pipeline import check_window
 from secretary.sources.gmail import MESSAGES_URL, QUERY, QUERY_ENV, gmail_query, read_messages
 from secretary.storage.task_store import last_gmail_check, list_tasks, set_gmail_check
 
@@ -85,7 +86,9 @@ class CheckTest(unittest.TestCase):
         self.account = "4995student@gmail.com"
 
     def check(self, gmail, after=NOW - 14 * DAY, now=NOW):
-        return check_gmail_session(gmail.session, self.database, self.account, after=after, now=now)
+        turn = sync_gmail_session(gmail.session, self.database, self.account, after=after, now=now,
+                                  model=None, extract_model=None)
+        return turn.report
 
     def test_each_email_gets_a_result_and_a_second_check_reads_nothing(self):
         gmail = FakeGmail({
@@ -117,9 +120,9 @@ class CheckTest(unittest.TestCase):
 
     def test_window_does_not_move_while_unread_mail_is_left(self):
         inbox = {f"m{i}": ("Course", f"Lab {i} is due December 9.") for i in range(3)}
-        with patch("secretary.sources.gmail.MAX_MESSAGES", 2):
+        with patch("secretary.agent.tools.MAX_LIST", 2):
             gmail = FakeGmail(inbox, page_size=2)
-            with patch("secretary.pipeline.read_messages", lambda s, **kw: read_messages(s, limit=2, **kw)):
+            if True:
                 first = self.check(gmail)
                 self.assertTrue(first["more"])
                 self.assertIsNone(last_gmail_check(self.database, self.account))
@@ -144,7 +147,7 @@ class ScreenTest(unittest.TestCase):
         return at.run()
 
     def click(self, at, label, messages):
-        with patch("secretary.pipeline.read_messages", return_value=messages) as read, \
+        with patch("secretary.sources.gmail.read_messages", return_value=messages) as read, \
                 patch("google.auth.transport.requests.AuthorizedSession"):
             next(b for b in at.button if b.label == label).click().run()
         return read
@@ -152,13 +155,13 @@ class ScreenTest(unittest.TestCase):
     def test_result_list_names_the_email_with_no_deadline(self):
         at = self.page()
         self.assertTrue(any("Not checked yet" in c.value and QUERY in c.value for c in at.caption))
-        read = self.click(at, "Check for new emails", [
+        read = self.click(at, "Sync Gmail", [
             ("a", "Student Secretary Test - Lab", "Lab 6 is due December 9."),
             ("b", "Student Secretary Test - Office hours", "Office hours move to Room 301."),
         ])
         self.assertAlmostEqual(read.call_args.kwargs["after"], time.time() - 14 * DAY, delta=60)
         self.assertFalse(at.exception)
-        self.assertTrue(any(e.label.startswith("Last check · 2 new emails · 1 task added · 1 with no deadline found")
+        self.assertTrue(any(e.label.startswith("Last sync · 2 new emails · 1 task added · 1 with no deadline found")
                             for e in at.expander))
         text = " ".join(m.value for m in at.markdown)
         self.assertIn("No deadline found", text)
@@ -168,7 +171,7 @@ class ScreenTest(unittest.TestCase):
     def test_after_a_long_gap_the_student_chooses_how_far_back(self):
         set_gmail_check(self.database, self.account, int(time.time()) - 10 * DAY)
         at = self.page()
-        read = self.click(at, "Check for new emails", [])
+        read = self.click(at, "Sync Gmail", [])
         read.assert_not_called()
         self.assertTrue(any("10 days ago" in i.value for i in at.info))
         read = self.click(at, "Only the last 7 days", [])

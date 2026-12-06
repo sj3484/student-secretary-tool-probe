@@ -13,13 +13,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.planner import build_plan, replan_stale
+from secretary.agent.planner import make_plan
 from secretary.pipeline import import_course_schedule, import_sample_inbox, save_merged
 from secretary.processing.dates import parse_deadline
 from secretary.processing.email_parser import extract_tasks, link_problem, message_records
-from secretary.storage.task_store import latest_plan, list_tasks, resolve_plan
+from secretary.storage.task_store import confirmed_plans, latest_plan, list_tasks, resolve_plan
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -126,7 +127,7 @@ class SchedulingConflictTest(Database):
         self.receive("m1", "Lab 6 is due December 9.")
         self.receive("m2", "Your tuition is due December 15. Pay at https://ssol.columbia.edu/pay.")
         self.receive("m3", "Advising appointment is scheduled for December 10 at 3:00 pm ET.")
-        draft = build_plan(self.database, 180, None, None, None)
+        draft = make_plan(self.database, "saturday", 180)
         self.assertEqual([block["title"] for block in draft["blocks"]], ["Lab 6"])
         # The plan's snapshot covers study tasks only, so a payment does not make it stale.
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
@@ -150,38 +151,44 @@ class ScreenTest(unittest.TestCase):
         return " ".join([e.proto.body for e in at.get("html")] + [m.value for m in at.markdown])
 
     def import_gmail(self, at, messages):
-        with patch("secretary.pipeline.read_messages", return_value=messages), \
+        """Click Sync Gmail. No model in tests: the app runs the workflow's tools itself."""
+        with patch("secretary.sources.gmail.read_messages", return_value=messages), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Check for new emails").click().run()
+            next(b for b in at.button if b.label == "Sync Gmail").click().run()
         return at
 
     def test_full_path_input_dashboard_reminder_revised_plan(self):
         at = self.page(signed_in=True)
-        # 1. Input: two course emails arrive through Gmail.
+        # 1. Input: course emails arrive through Gmail and the sync saves their tasks.
         self.import_gmail(at, [
             ("m1", "Student Secretary Test - Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
         ])
-        # 2. Dashboard: both tasks are listed with their source.
+        # 2. Dashboard: both tasks are listed with their source; the activity panel shows the tool calls.
         page = self.text(at)
         self.assertIn("Lab 6", page)
         self.assertIn("Essay 2", page)
         self.assertIn("Gmail", page)
+        self.assertIn("<code>upsert_task</code>(c1) → created · Lab 6", page)
         # 3. Reminder: Lab 6 is due tomorrow.
         self.assertIn("Due soon:</b> Lab 6 (tomorrow)", page)
-        # 4. A study plan draft waits for approval.
-        draft = build_plan(self.database, 120, None, None, None)
-        self.assertEqual(draft["status"], "draft")
-        # 5. A new notice moves a deadline the draft used.
-        self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 18.")])
-        self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-18")
-        # 6. Confirming now is refused as stale, and the page names the changed task.
-        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
-        at.run()
-        self.assertTrue(any("Essay 2" in w.value for w in at.warning))
-        # 7. Replan proposes a revised draft; nothing is confirmed until the student approves it.
-        revised = replan_stale(self.database, draft["plan_id"])
-        self.assertEqual(revised["status"], "draft")
-        self.assertEqual(latest_plan(self.database)["status"], "draft")
+        # 4. A study plan for Sunday is approved.
+        draft = make_plan(self.database, "sunday", 120)
+        self.assertEqual([b["title"] for b in draft["blocks"]], ["Essay 2"])
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
+        # 5. A new notice moves Essay 2 before its study block.
+        self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 5.")])
+        self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-05")
+        # 6. The agent explains the conflict and a revision waits for approval; the plan is unchanged.
+        revision = latest_plan(self.database)
+        self.assertEqual((revision["status"], revision["replaces_plan_id"]), ("draft", draft["plan_id"]))
+        page = self.text(at)
+        self.assertIn(f"Plan #{revision['id']} is waiting for you", page)
+        self.assertIn("Essay 2 is now due 2026-12-05, before its study block on 2026-12-06", page)
+        self.assertEqual(confirmed_plans(self.database)[0]["id"], draft["plan_id"])
+        # 7. The student approves in the chat panel; the turn ends there.
+        at.button(key=f"chat-approve-{revision['id']}").click().run()
+        self.assertEqual([p["id"] for p in confirmed_plans(self.database)], [revision["id"]])
+        self.assertIn(f"Plan #{revision['id']} is confirmed", self.text(at))
 
     def test_suspicious_link_is_shown_as_text_and_flagged(self):
         save_merged(self.database, message_records(
@@ -194,16 +201,18 @@ class ScreenTest(unittest.TestCase):
     def test_gmail_unavailable_keeps_saved_tasks(self):
         save_merged(self.database, message_records("m1", "Lab", "Lab 6 is due December 9."))
         at = self.page(signed_in=True)
-        with patch("secretary.pipeline.read_messages", side_effect=OSError("network down")), \
+        with patch("secretary.sources.gmail.read_messages", side_effect=OSError("network down")), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Check for new emails").click().run()
+            next(b for b in at.button if b.label == "Sync Gmail").click().run()
         self.assertIn("Lab 6", self.text(at))
         self.assertTrue(any("Gmail could not be read" in t.value for t in at.toast))
 
     def test_model_unavailable_keeps_saved_tasks(self):
         save_merged(self.database, message_records("m1", "Lab", "Lab 6 is due December 9."))
-        error = ModelHTTPError(status_code=503, model_name="gemini")
-        with patch("secretary.agent.secretary_agent.answer_question", side_effect=error):
+        def down(_messages, _info):
+            raise ModelHTTPError(status_code=503, model_name="gemini")
+
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=FunctionModel(down)):
             at = self.page()
             at.chat_input[0].set_value("What is due this week?").run()
         self.assertIn("The model is unavailable", self.text(at))

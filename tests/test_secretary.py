@@ -2,79 +2,142 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import FunctionModel
-
-from secretary.agent.secretary_agent import answer_question
+from secretary.agent.secretary_agent import run_turn, sync_mailbox
+from secretary.agent.tools import Mailbox
 from secretary.pipeline import import_sample_inbox
-from secretary.storage.task_store import list_tasks
+from secretary.storage.task_store import list_tasks, recent_activity
+from tests.helpers import scripted, sync_steps, tool_results
+
+SAMPLE_IDS = ["sample-algebra", "sample-homework", "sample-reading"]
 
 
 class SecretaryTest(unittest.TestCase):
+    def setUp(self):
+        self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+
     def test_import_is_repeatable_and_preserves_uncertain_dates(self):
-        with TemporaryDirectory() as directory:
-            database = Path(directory) / "tasks.sqlite3"
-            self.assertEqual(import_sample_inbox(database), 3)
-            self.assertEqual(import_sample_inbox(database), 0)
-            tasks = list_tasks(database)
-            self.assertEqual(len(tasks), 3)
-            homework = next(task for task in tasks if task["source_id"] == "sample-homework")
-            self.assertIsNone(homework["due"])
-            self.assertEqual(homework["excerpt"], "Homework 3 is due next week.")
+        self.assertEqual(import_sample_inbox(self.database), 3)
+        self.assertEqual(import_sample_inbox(self.database), 0)
+        tasks = list_tasks(self.database)
+        self.assertEqual(len(tasks), 3)
+        homework = next(task for task in tasks if task["source_id"] == "sample-homework")
+        self.assertIsNone(homework["due"])
+        self.assertEqual(homework["excerpt"], "Homework 3 is due next week.")
 
-    def test_chat_tool_reads_the_database_and_excludes_other_weeks(self):
-        def model(messages, _info):
-            result = next(
-                (part for part in messages[-1].parts if isinstance(part, ToolReturnPart)),
-                None,
-            )
-            if result is None:
-                return ModelResponse(parts=[ToolCallPart("find_tasks", {"period": "this_week"})])
-            titles = [task["title"] for task in result.content["dated"]]
-            return ModelResponse(parts=[TextPart(", ".join(titles))])
+    def test_sync_runs_the_proposal_workflow_in_order(self):
+        turn = sync_mailbox(self.database, Mailbox("sample"), model=scripted(*sync_steps(SAMPLE_IDS)), extract_model=None)
+        self.assertEqual(
+            [event["tool"] for event in turn.events],
+            ["list_gmail_messages"] + ["extract_action_items"] * 3 + ["upsert_task"] * 3,
+        )
+        self.assertTrue(all(event["by"] == "agent" for event in turn.events))
+        self.assertEqual(turn.report["added"], 3)
+        self.assertEqual(turn.text, "3 emails · 3 tasks added.")
 
-        with TemporaryDirectory() as directory:
-            database = Path(directory) / "tasks.sqlite3"
-            import_sample_inbox(database)
-            trace = []
-            reply = answer_question("What is due this week?", database, model=FunctionModel(model), trace=trace)
-            self.assertEqual(
-                trace,
-                [("find_tasks", "requested"), ("find_tasks", "success"), ("output_check", "passed")],
-            )
-            self.assertEqual(reply.check, "passed")
-            self.assertEqual(reply.text, "Linear Algebra Problem Set")
-            self.assertEqual(reply.lookup["dated"][0]["due"], "2026-12-06")
-            self.assertEqual(reply.lookup["needs_review"][0]["title"], "Homework 3")
+    def test_sync_finishes_what_the_model_skipped(self):
+        # The model lists the mail and extracts one message, then stops: the app finishes the rest.
+        lazy = scripted(
+            [("list_gmail_messages", {})],
+            [("extract_action_items", {"source_id": "sample-algebra"})],
+        )
+        turn = sync_mailbox(self.database, Mailbox("sample"), model=lazy, extract_model=None)
+        self.assertEqual(len(list_tasks(self.database)), 3)
+        by_app = [event["tool"] for event in turn.events if event["by"] == "app"]
+        self.assertEqual(by_app, ["extract_action_items", "extract_action_items", "upsert_task", "upsert_task", "upsert_task"])
 
+    def test_sync_without_a_model_uses_the_same_tools(self):
+        turn = sync_mailbox(self.database, Mailbox("sample"), model=None, extract_model=None)
+        self.assertEqual(turn.error, "no_key")
+        self.assertEqual(turn.events[0]["tool"], "list_gmail_messages")
+        self.assertEqual(len(list_tasks(self.database)), 3)
+
+    def test_lookup_reads_the_database_and_excludes_other_weeks(self):
+        import_sample_inbox(self.database)
+
+        def answer(messages):
+            return ", ".join(task["title"] for task in tool_results(messages)[0]["dated"])
+
+        turn = run_turn("What is due this week?", self.database,
+                        model=scripted([("retrieve_context", {"period": "this_week"})], text=answer))
+        self.assertEqual(turn.trace, [("retrieve_context", "agent")])
+        self.assertEqual(turn.check, "passed")
+        self.assertEqual(turn.text, "Linear Algebra Problem Set")
+        self.assertEqual(turn.lookup["dated"][0]["due"], "2026-12-06")
+        self.assertEqual(turn.lookup["needs_review"][0]["title"], "Homework 3")
 
     def test_creation_waits_for_one_clear_date_and_can_be_retried(self):
-        def model(messages, _info):
-            result = next(
-                (part for part in messages[-1].parts if isinstance(part, ToolReturnPart)),
-                None,
-            )
-            if result is None:
-                return ModelResponse(parts=[ToolCallPart("create_task", {"title": "数据库作业"})])
-            return ModelResponse(parts=[TextPart(result.content["status"])])
+        add = scripted(
+            [("extract_action_items", {"text": "databases homework", "source_id": "chat"})],
+            [("upsert_task", {"candidate_id": "c1"})],
+        )
+        first = run_turn("Add a databases homework, due sometime next week", self.database, model=add)
+        self.assertEqual(first.outcomes[0]["status"], "needs_date")
+        self.assertEqual(first.clarify, {"kind": "due_date", "title": "Databases homework"})
+        self.assertEqual(list_tasks(self.database), [])
 
-        test_model = FunctionModel(model)
-        with TemporaryDirectory() as directory:
-            database = Path(directory) / "tasks.sqlite3"
-            first = answer_question("加一个数据库作业，下周交", database, model=test_model)
-            self.assertEqual(first.creation["status"], "needs_date")
-            self.assertEqual(list_tasks(database), [])
+        second = run_turn("Dec 11", self.database, pending_title="Databases homework", model=None)
+        self.assertEqual(second.outcomes[0]["status"], "created")
+        self.assertEqual(second.trace, [("extract_action_items", "app"), ("upsert_task", "app")])
+        self.assertEqual(list_tasks(self.database, "next_week")[0]["due"], "2026-12-11")
+        self.assertEqual(list_tasks(self.database)[0]["source_subject"], "Manual entry")
 
-            second = answer_question(
-                "12月11日", database, pending_title=first.creation["title"], model=test_model
-            )
-            self.assertEqual(second.creation["status"], "created")
-            self.assertEqual(list_tasks(database, "next_week")[0]["due"], "2026-12-11")
-            self.assertEqual(list_tasks(database)[0]["source_subject"], "Manual entry")
+        retry = run_turn("Add a databases homework due 12/11", self.database, model=add)
+        self.assertEqual(retry.outcomes[0]["status"], "already_exists")
+        self.assertEqual(len(list_tasks(self.database)), 1)
 
-            retry = answer_question("加一个数据库作业，12月11日交", database, model=test_model)
-            self.assertEqual(retry.creation["status"], "already_exists")
-            self.assertEqual(len(list_tasks(database)), 1)
+    def test_chat_title_drops_the_add_verb_and_the_date(self):
+        # Gemini passed the whole sentence as the title in a live run; code keeps only the task's name.
+        whole = scripted(
+            [("extract_action_items", {"text": "Add a statistics homework due Dec 10", "source_id": "chat"})],
+            [("upsert_task", {"candidate_id": "c1"})],
+        )
+        turn = run_turn("Add a statistics homework due Dec 10", self.database, model=whole)
+        self.assertEqual(turn.outcomes[0]["status"], "created")
+        self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)],
+                         [("Statistics homework", "2026-12-10")])
+
+    def test_tool_calls_are_kept_when_a_later_request_fails(self):
+        from pydantic_ai.exceptions import ModelHTTPError
+
+        def quota(_messages):
+            raise ModelHTTPError(429, "gemini", "quota")
+
+        model = scripted(
+            [("extract_action_items", {"text": "databases assignment", "source_id": "chat"})],
+            [("upsert_task", {"candidate_id": "c1"})],
+            text=quota,
+        )
+        turn = run_turn("Add a databases assignment due 2026-12-11.", self.database, model=model)
+        self.assertEqual(turn.error, "rate_limit")
+        self.assertEqual([name for name, _ in turn.workflow.calls], ["extract_action_items", "upsert_task"])
+        self.assertIn("Databases assignment", turn.text)
+
+    def test_app_saves_the_requested_task_when_the_model_stops_after_extracting(self):
+        from pydantic_ai.exceptions import ModelHTTPError
+
+        def quota(_messages):
+            raise ModelHTTPError(429, "gemini", "quota")
+
+        model = scripted([("extract_action_items", {"text": "statistics homework", "source_id": "chat"})], quota)
+        turn = run_turn("Remind me to submit the statistics homework on Dec 10.", self.database, model=model)
+        self.assertEqual(turn.error, "rate_limit")
+        self.assertEqual(turn.trace, [("extract_action_items", "agent"), ("upsert_task", "app")])
+        self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Statistics homework", "2026-12-10")])
+
+    def test_upsert_takes_only_candidates_from_this_turn(self):
+        forged = scripted([("upsert_task", {"candidate_id": "c1"})])
+        turn = run_turn("Add HW 9 due 2026-12-12", self.database, model=forged)
+        self.assertEqual(turn.events[0]["result"], "unknown candidate")
+        self.assertEqual(list_tasks(self.database), [])
+
+    def test_activity_panel_records_each_tool_call(self):
+        from secretary.agent.secretary_agent import record
+
+        turn = sync_mailbox(self.database, Mailbox("sample"), model=None, extract_model=None)
+        record(self.database, turn, "Sync · sample inbox")
+        texts = [entry["text"] for entry in recent_activity(self.database)]
+        self.assertIn("Sync · sample inbox", texts)
+        self.assertTrue(any(text.startswith("upsert_task(c1) → created") for text in texts))
 
 
 if __name__ == "__main__":

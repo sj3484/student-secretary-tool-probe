@@ -1,9 +1,10 @@
 """Layer 2 · Processing: extract assignment deadlines from the course schedule HTML."""
 
 import re
-from datetime import datetime
+from datetime import date
 from html.parser import HTMLParser
 
+from secretary.processing.dates import MONTHS
 from secretary.sources.course_schedule import SUBJECT, URL
 
 COURSE_YEAR = 2026
@@ -53,8 +54,9 @@ def parse_course_schedule(html: str) -> list[dict]:
     tasks = {}
     for date_text, deadlines in parser.rows:
         try:
-            due = datetime.strptime(f"{date_text} {COURSE_YEAR}", "%b %d %Y").date()
-        except ValueError:
+            month, day = date_text.split()
+            due = date(COURSE_YEAR, MONTHS[month.lower().rstrip(".")], int(day))  # Not strptime: it follows the locale.
+        except (ValueError, KeyError):
             continue
         for deadline in deadlines:
             if not re.fullmatch(r"(?:HW \d+|Project Proposal|Final Project) Due", deadline):

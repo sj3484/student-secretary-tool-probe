@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from secretary.pipeline import gmail_records, import_sample_inbox, save_merged
+from secretary.agent.secretary_agent import sync_mailbox
+from secretary.agent.tools import Mailbox
+from secretary.pipeline import import_sample_inbox
 from secretary.processing.email_parser import message_records
 from secretary.sources.gmail import MESSAGES_URL, QUERY
 from secretary.storage.task_store import list_tasks
@@ -78,8 +80,9 @@ class GmailSourceTest(unittest.TestCase):
         self.assertEqual((record["title"], record["due"]), ("Homework 3", None))
 
     def import_from(self, session):
-        records, scanned = gmail_records(session)
-        return save_merged(self.database, records), scanned
+        """Sync through the workflow's tools (no model): returns (tasks added or updated, emails read)."""
+        report = sync_mailbox(self.database, Mailbox("gmail", session, "me"), model=None, extract_model=None).report
+        return report["added"] + report["updated"], len(report["messages"])
 
     def test_searches_inbox_by_subject_and_imports_once(self):
         session = fake_session()

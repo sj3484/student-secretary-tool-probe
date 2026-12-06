@@ -31,6 +31,28 @@ MONTHS = {
     )
     for name in names
 }
+DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+               "October", "November", "December")
+
+
+def day_name(day: date, short: bool = True) -> str:
+    """English weekday name; strftime("%a") follows the computer's locale and can print another language."""
+    name = DAY_NAMES[day.weekday()]
+    return name[:3] if short else name
+
+
+def month_name(day: date, short: bool = True) -> str:
+    """English month name, independent of the computer's locale."""
+    name = MONTH_NAMES[day.month - 1]
+    return name[:3] if short else name
+
+
+def short_date(day: date) -> str:
+    """'Sat, Dec 5'."""
+    return f"{day_name(day)}, {month_name(day)} {day.day}"
+
+
 MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
 ZONE = r"(?:" + "|".join(sorted(ZONES, key=len, reverse=True)) + r")\b(?:\s+time\b)?"
 CLOCK = r"(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>a\.?m\.?|p\.?m\.?)?(?:\s+(?P<zone>" + ZONE + r"))?"

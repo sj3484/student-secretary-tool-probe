@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.planner import build_plan, describe_plan, parse_steps, suggest_steps
+from secretary.agent.planner import make_plan, describe_plan, parse_steps, suggest_steps
 from secretary.pipeline import save_merged
 from secretary.processing.dedupe import apply_corrections
 from secretary.processing.email_parser import message_records
@@ -50,22 +50,22 @@ class ProtectedHoursTest(Database):
         self.receive("m1", "Lab 6 is due December 9. Essay 2 is due December 11.")
         self.assertEqual(save_preferences(self.database, {"protected": [
             {"label": "Lunch", "start": "12:00", "end": "13:00", "days": "every day"}]}), [])
-        plan = build_plan(self.database, 180, None, "11:30", None)  # Saturday 11:30–14:30
+        plan = make_plan(self.database, "saturday", 180, "11:30")  # Saturday 11:30–14:30
         self.assertEqual(self.blocks(plan), [
             ("11:30", "12:00", "Lab 6", "part 1"),
             ("13:00", "13:30", "Lab 6", "part 2"),
             ("13:30", "14:30", "Essay 2", None),
         ])
-        self.assertEqual(plan["protected"], [{"label": "Lunch", "start": "12:00", "end": "13:00"}])
-        self.assertIn("Kept your protected time free: Lunch 12:00–13:00.", describe_plan(plan, "plan"))
+        self.assertEqual(plan["protected"], [{"day": "2026-12-05", "label": "Lunch", "start": "12:00", "end": "13:00"}])
+        self.assertIn("Kept your protected time free: Lunch 12:00–13:00.", describe_plan(plan))
 
     def test_window_applies_only_on_its_days(self):
         self.receive("m1", "Lab 6 is due December 9.")
         save_preferences(self.database, {"protected": [
             {"label": "Work", "start": "14:00", "end": "18:00", "days": "weekdays"}]})
-        saturday = build_plan(self.database, 60, None, "14:00", None)  # 2026-12-05 is a Saturday
+        saturday = make_plan(self.database, "saturday", 60, "14:00")  # 2026-12-05 is a Saturday
         self.assertEqual(self.blocks(saturday), [("14:00", "15:00", "Lab 6", None)])
-        monday = build_plan(self.database, 300, None, "14:00", "2026-12-07")
+        monday = make_plan(self.database, "2026-12-07", 300, "14:00")
         self.assertEqual(self.blocks(monday), [("18:00", "19:00", "Lab 6", None)])
 
     def test_preferences_are_validated_and_used(self):
@@ -76,13 +76,13 @@ class ProtectedHoursTest(Database):
         self.assertEqual(load_preferences(self.database)["default_start"], "14:00")  # nothing saved
         self.receive("m1", "Lab 6 is due December 9.")
         save_preferences(self.database, {"default_start": "10:00", "max_daily_minutes": 120})
-        plan = build_plan(self.database, 300, None, None, None)
+        plan = make_plan(self.database, "saturday", 300)
         self.assertEqual((plan["start"], plan["minutes"], plan["capped_from"]), ("10:00", 120, 300))
-        self.assertIn("capped at 2 hours a day", describe_plan(plan, "plan"))
+        self.assertIn("capped at 2 hours a day", describe_plan(plan))
 
     def test_changing_preferences_makes_a_draft_stale(self):
         self.receive("m1", "Lab 6 is due December 9.")
-        draft = build_plan(self.database, 120, None, None, None)
+        draft = make_plan(self.database, "saturday", 120)
         save_preferences(self.database, {"protected": [{"label": "Gym", "start": "14:00", "end": "15:00"}]})
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
         self.assertEqual(latest_plan(self.database)["changed_tasks"], ["Study preferences"])
@@ -93,7 +93,7 @@ class StepsTest(Database):
         self.receive("m1", "Final Project is due December 14. Lab 6 is due December 9.")
         project = self.task("Final Project")
         save_steps(self.database, project["source_id"], [("Outline", 30), ("Build", 90), ("Write-up", 60)])
-        plan = build_plan(self.database, 240, None, "09:00", None)
+        plan = make_plan(self.database, "saturday", 240, "09:00")
         self.assertEqual(self.blocks(plan), [
             ("09:00", "10:00", "Lab 6", None),
             ("10:00", "10:30", "Final Project", "Outline"),
@@ -113,7 +113,7 @@ class StepsTest(Database):
         self.receive("m1", "Final Project is due December 14.")
         project = self.task("Final Project")
         save_steps(self.database, project["source_id"], [("Outline", 30), ("Build", 120)])
-        plan = build_plan(self.database, 90, None, "09:00", None)
+        plan = make_plan(self.database, "saturday", 90, "09:00")
         self.assertEqual(self.blocks(plan), [
             ("09:00", "09:30", "Final Project", "Outline"),
             ("09:30", "10:30", "Final Project", "Build · part 1"),
@@ -148,17 +148,17 @@ class StepsTest(Database):
 class LearnedEstimateTest(Database):
     def test_estimate_learns_from_finished_tasks_and_yields_to_the_students_own(self):
         self.receive("m1", "Lab 5 is due December 3. Lab 4 is due December 2. Lab 6 is due December 9.")
-        plan = build_plan(self.database, 240, None, "09:00", None)
+        plan = make_plan(self.database, "saturday", 240, "09:00")
         self.assertEqual(plan["blocks"][0]["estimate"], "60 min · default")
         for title, minutes in (("Lab 4", 90), ("Lab 5", 120)):
             task = self.task(title)
             set_task_completion(self.database, task["source_id"], True)
             set_task_minutes(self.database, task["source_id"], estimate=None, actual=minutes)
-        plan = build_plan(self.database, 240, None, "09:00", None)
+        plan = make_plan(self.database, "saturday", 240, "09:00")
         self.assertEqual(self.blocks(plan), [("09:00", "10:45", "Lab 6", None)])  # median 105 min
         self.assertEqual(plan["blocks"][0]["estimate"], "105 min · learned from 2 finished tasks")
         set_task_minutes(self.database, self.task("Lab 6")["source_id"], estimate=45, actual=None)
-        plan = build_plan(self.database, 240, None, "09:00", None)
+        plan = make_plan(self.database, "saturday", 240, "09:00")
         self.assertEqual(plan["blocks"][0]["estimate"], "45 min · your estimate")
 
 

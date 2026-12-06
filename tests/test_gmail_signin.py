@@ -71,7 +71,7 @@ class SignInScreenTest(unittest.TestCase):
         with patch.object(gmail, "client_config", return_value=None):
             at = self.app().run()
         self.assertIn("Sign in with Google", self.labels(at))
-        self.assertNotIn("Check for new emails", self.labels(at))
+        self.assertNotIn("Sync Gmail", self.labels(at))
 
     def test_missing_setup_explains_instead_of_crashing(self):
         with patch.object(gmail, "client_config", return_value=None):
@@ -87,7 +87,7 @@ class SignInScreenTest(unittest.TestCase):
             at = self.app().run()
             next(b for b in at.button if b.label == "Sign in with Google").click().run()
             self.assertTrue(any(ACCOUNT.split("@")[0] in m.value for m in at.markdown))
-            self.assertIn("Check for new emails", self.labels(at))
+            self.assertIn("Sync Gmail", self.labels(at))
 
             next(b for b in at.button if b.label == "Sign out").click().run()
         revoke.assert_called_once()

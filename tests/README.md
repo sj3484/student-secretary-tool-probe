@@ -1,7 +1,10 @@
 # tests/
 
-Offline unittest suite. Nothing here calls Gemini or Gmail: models are replaced
-by Pydantic AI `FunctionModel` scripts, and Gmail by a fake session.
+Offline unittest suite (116 tests). Nothing here calls Gemini or Gmail: models
+are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
+list of tool calls step by step), and Gmail by a fake session. `__init__.py`
+removes any API key and selects the rule extractor, so a test that wants the
+model extractor scripts it.
 
 ```powershell
 python evaluate.py --tests     # parser benchmark + this suite
@@ -10,14 +13,15 @@ python -m unittest discover    # this suite only, from the repository root
 
 | File | Covers |
 | --- | --- |
-| `test_secretary.py` | Repeatable import that keeps uncertain dates pending, lookups that read the database for the right week only, and task creation that waits for one clear date. |
-| `test_planning.py` | No draft without the needed input, an invalid time budget naming the check it failed (in English and Chinese), ordered blocks with capacity conflicts reported, a changed deadline making a draft stale, and canceled drafts staying canceled. |
-| `test_release.py` | Public schedule parsing and the snapshot fallback when offline, completed tasks left out of lookups, benchmark targets (the proposal's recall, precision, date, and link accuracy), no writes from in-chat approval or unrequested creation, and one confirmed session per day. |
-| `test_agent_eval.py` | The live-eval graders replayed with scripted models, blocked unrequested writes, and the output check replacing or blocking unsupported dates. |
-| `test_gmail_source.py` | Gmail import: several tasks per email, relative dates left pending, the search query, re-import, and duplicates across sources. |
+| `test_secretary.py` | The sync workflow in order (list → extract → upsert), the app finishing steps the model skipped, the same tools without a model, lookups for the right week only, chat creation that waits for one clear date, forged candidate ids refused, chat titles without the add verb or date, tool calls kept when a later request fails, and the activity log. |
+| `test_llm_extractor.py` | Model extraction verified against the email (formats the rules miss, invented tasks and wrong dates rejected, relative and zone-shifted dates flagged, injected links flagged, batching), the rule fallback when the model fails, the extractor running inside an agent-driven sync, and the planning model never seeing an email body. |
+| `test_planning.py` | No draft without a time budget from the student (a budget the model invents is ignored), `build_plan` waiting for `retrieve_context`, invalid budgets naming the failed check, replies in English, spoken budgets ("two hours", "half an hour"), week plans placing work before each deadline, stale drafts, rejected drafts staying rejected, and conflicts: a moved or new deadline producing a revision with reasons while the confirmed plan stays until approved. |
+| `test_release.py` | Public schedule parsing and the snapshot fallback when offline, completed tasks left out of lookups, benchmark targets (the proposal's recall, precision, date, and link accuracy), no writes from in-chat approval or unrequested creation, and one confirmed plan per day. |
+| `test_agent_eval.py` | The live-eval graders replayed with scripted models, blocked unrequested writes, the output check replacing or blocking unsupported dates, and false-premise answers (no saved task that day, another task that day, a date outside the period looked up). |
+| `test_gmail_source.py` | Gmail sync: several tasks per email, relative dates left pending, the search query, re-import, and duplicates across sources. |
 | `test_gmail_signin.py` | Where the OAuth client is found, the profile lookup, and the page itself: sign-in always offered, setup instructions when the client file is missing, account shown after sign-in, token revoked on sign-out, expired session signed out. |
-| `test_proposal_criteria.py` | Proposal section 6 scenario by scenario: duplicate announcements (repeats, "HW 4" = "Homework 4", schedule and email agreeing), vague dates filled by a later notice, "moved to" updating instead of duplicating, time-zone conversion, missing and suspicious payment links, payments and appointments getting no study block, Gmail and the model being unavailable, and the full path from Gmail input to dashboard, reminder, stale plan with the changed task named, and a revised draft that waits for approval. |
-| `test_gmail_check.py` | Checking Gmail for new mail: 14 days the first time, then since the last check, asking after a gap of more than a week; already-read emails are not downloaded again; paging up to the limit, with the window held until leftover mail is read; one result per email (new task, date updated, already saved, no deadline found); the configurable search; the result list and the long-gap choice on the page. |
+| `test_proposal_criteria.py` | Proposal section 6 scenario by scenario: duplicate announcements (repeats, "HW 4" = "Homework 4", schedule and email agreeing), vague dates filled by a later notice, "moved to" updating instead of duplicating, time-zone conversion, missing and suspicious payment links, payments and appointments getting no study block, Gmail and the model being unavailable, and the full path: Gmail sync, dashboard, reminder, a confirmed plan, a moved deadline in a later email, the revision explained, and approval with the chat button. |
+| `test_gmail_check.py` | Syncing Gmail for new mail (`sync_gmail_session`): 14 days the first time, then since the last check, asking after a gap of more than a week; already-read emails are not downloaded again; paging up to the limit, with the window held until leftover mail is read; one result per email (new task, date updated, already saved, no deadline found); the configurable search; the result list and the long-gap choice on the page. |
 | `test_personalization.py` | Protected times kept free (a block split around lunch, windows only on their days), preferences validated, used, and making a draft stale; steps scheduled in order, partly scheduled when they do not fit, and finishing the task when all are checked off; estimates learned from finished tasks and overridden by the student's own; a renamed task absorbing later notices; the task-menu steps editor and the preferences form on the page. |
 | `test_task_actions.py` | Gmail tasks link to the original email, deleted tasks leave every view and stay deleted after re-import (a chat task added again comes back, a planned task makes the draft stale), the due-soon/overdue reminder, and the two-step delete on the page. |
 | `test_gmail_probe.py` | The Gmail probe reads only the matching synthetic message. |

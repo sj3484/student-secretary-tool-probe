@@ -1,8 +1,9 @@
-"""Import flow: Layer 1 source → Layer 2 processing → Layer 3 storage.
+"""Course schedule import and shared helpers.
 
-The UI calls these functions. Each one shows the whole path for one source. Every source goes
-through the same merge step, so a repeated notice never makes a second task and a "moved to"
-notice updates the saved deadline (which marks any plan using it stale).
+Email (Gmail or the sample inbox) goes through the agent workflow in `secretary.agent`: the agent calls
+list_gmail_messages → extract_action_items → upsert_task. The public course schedule is the proposal's
+Canvas fallback ("manual import" of a course calendar), so it is imported directly with the same merge
+step: a repeated notice never makes a second task and a "moved to" notice updates the saved deadline.
 """
 
 from datetime import date
@@ -10,20 +11,9 @@ from pathlib import Path
 from urllib.error import URLError
 
 from secretary.processing.dedupe import apply_corrections, merge_records
-from secretary.processing.email_parser import extract_tasks, message_records
 from secretary.processing.schedule_parser import parse_course_schedule
 from secretary.sources.course_schedule import fetch_schedule_html, load_snapshot
-from secretary.sources.gmail import read_messages
-from secretary.sources.sample_inbox import SAMPLE_INBOX
-from secretary.storage.task_store import (
-    import_records,
-    list_tasks,
-    load_corrections,
-    record_seen,
-    seen_message_ids,
-    set_gmail_check,
-    update_task_due,
-)
+from secretary.storage.task_store import import_records, list_tasks, load_corrections, update_task_due
 
 
 def read_course_schedule() -> tuple[list[dict], str]:
@@ -56,28 +46,14 @@ def import_course_schedule(database: Path) -> tuple[int, str]:
     return save_merged(database, records, refresh_dates=mode == "live"), mode
 
 
-def sample_records() -> list[dict]:
-    return [record for message in SAMPLE_INBOX for record in extract_tasks(*message)]
-
-
 def import_sample_inbox(database: Path) -> int:
-    """Parse the sample messages and save what is new."""
-    return save_merged(database, sample_records())
+    """Sync the sample inbox with the workflow's tools and the rule parser, without a model. Returns
+    the tasks added or updated. Used by tests and offline demos."""
+    from secretary.agent.secretary_agent import sync_mailbox
+    from secretary.agent.tools import Mailbox
 
-
-def gmail_records(session) -> tuple[list[dict], int]:
-    """Read matching Gmail messages and parse every task in them."""
-    messages = read_messages(session)
-    return [record for message in messages for record in message_records(*message)], len(messages)
-
-
-def import_gmail(credentials, database: Path) -> tuple[int, int]:
-    """Return (tasks added or updated, messages read)."""
-    from google.auth.transport.requests import AuthorizedSession
-
-    with AuthorizedSession(credentials) as session:
-        records, scanned = gmail_records(session)
-    return save_merged(database, records), scanned
+    report = sync_mailbox(database, Mailbox("sample"), model=None, extract_model=None).report
+    return report["added"] + report["updated"]
 
 
 FIRST_CHECK_DAYS = 14  # A first check reads this far back.
@@ -93,58 +69,3 @@ def check_window(last_check: int | None, now: int) -> tuple[str, int]:
     if now - last_check > ASK_AFTER_DAYS * 86400:
         return "ask", last_check
     return "since", last_check
-
-
-def process_messages(database: Path, messages: list[tuple[str, str, str]]) -> list[dict]:
-    """Parse and save each message on its own, and say what it produced: new tasks, a changed date,
-    tasks already saved, or no deadline found."""
-    results = []
-    for message_id, subject, body in messages:
-        records = message_records(message_id, subject, body)
-        if not records:
-            results.append({"id": message_id, "subject": subject, "result": "no_deadline", "tasks": []})
-            continue
-        before = {task["source_id"]: task["due"] for task in list_tasks(database)}
-        save_merged(database, records)
-        after = list_tasks(database)
-        added = [task["title"] for task in after if task["source_id"] not in before]
-        updated = [task["title"] for task in after if task["source_id"] in before and before[task["source_id"]] != task["due"]]
-        if added:
-            result, titles = "added", added + updated
-        elif updated:
-            result, titles = "updated", updated
-        else:
-            result, titles = "known", [record["title"] for record in records]
-        results.append({"id": message_id, "subject": subject, "result": result, "tasks": titles, "added": len(added), "updated": len(updated)})
-    return results
-
-
-def check_gmail_session(session, database: Path, account: str, *, after: int, now: int) -> dict:
-    """Read the messages received after `after` that were not read before, save their tasks, and report
-    one line per new message."""
-    seen = seen_message_ids(database, account)
-    stats: dict = {}
-    messages = read_messages(session, after=after, skip=seen, stats=stats)
-    messages = [message for message in messages if message[0] not in seen]
-    results = process_messages(database, messages)
-    record_seen(database, account, results, now)
-    if not stats.get("more"):
-        # With messages left over, the window stays where it was, so the next check continues
-        # with the older unread ones (the ones read now are skipped as seen).
-        set_gmail_check(database, account, now)
-    return {
-        "after": after,
-        "checked_at": now,
-        "messages": results,
-        "added": sum(r.get("added", 0) for r in results),
-        "updated": sum(r.get("updated", 0) for r in results),
-        "no_deadline": sum(r["result"] == "no_deadline" for r in results),
-        "more": bool(stats.get("more")),
-    }
-
-
-def check_gmail(credentials, database: Path, account: str, *, after: int, now: int) -> dict:
-    from google.auth.transport.requests import AuthorizedSession
-
-    with AuthorizedSession(credentials) as session:
-        return check_gmail_session(session, database, account, after=after, now=now)

@@ -1,7 +1,7 @@
 """Layer 4 · Agent planner: deterministic study scheduling, earliest deadline first.
 
-The model only chooses to call propose_plan and passes the time budget. This
-code builds the blocks and saves a draft with a snapshot of what it used:
+The agent's build_plan tool calls this code with a horizon and the student's own time budget. This
+code builds the blocks over the horizon's days and saves a draft with a snapshot of what it used:
 
 - A task broken into steps is scheduled step by step; otherwise it gets its estimate.
 - The estimate is the student's own, else learned from how long finished tasks of the
@@ -13,7 +13,6 @@ code builds the blocks and saves a draft with a snapshot of what it used:
 import re
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Literal
 
 from statistics import median
 
@@ -23,20 +22,32 @@ from secretary.config import (
     MIN_SESSION_MINUTES,
     PARTS_OF_DAY,
 )
-from secretary.storage.task_store import latest_plan, planning_inputs, save_plan_draft
+from secretary.config import STUDY_CATEGORIES
+from secretary.storage.task_store import (
+    confirmed_plans,
+    get_plan,
+    latest_plan,
+    list_tasks,
+    planning_inputs,
+    save_plan_draft,
+)
 
 MIN_BLOCK_MINUTES = 30  # A unit is not split into a piece shorter than this (shorter units fit whole).
 LEARN_FROM = 2  # Finished tasks with a recorded time needed before an estimate is learned.
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-CHINESE_NUMBER = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-HOURS = r"(\d+(?:\.\d+)?|[一两二三四五六七八九十])\s*个?\s*(半)?\s*(?:hours?|hrs?|h\b|小时|钟头)"
-MINUTES = r"(\d+)\s*(?:minutes?|mins?|分钟)"
+ENGLISH_NUMBER = {"an": 1, "a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                  "eight": 8, "nine": 9, "ten": 10, "a couple of": 2, "couple of": 2, "a few": 3}
+HOURS = (
+    r"(\d+(?:\.\d+)?|\b(?:a couple of|couple of|a few|an|a|one|two|three|four|five|six|"
+    r"seven|eight|nine|ten))\s*(?:hours?|hrs?|h\b)(\s+and a half)?"
+)
+MINUTES = r"(\d+)\s*(?:minutes?|mins?)"
 
 
 def parse_availability(text: str) -> dict | None:
-    """Read a time budget such as "2 hours", "90 minutes", "all day", or "周日一下午" from the student's own words.
+    """Read a time budget such as "2 hours", "90 minutes", "all day", or "Sunday afternoon" from the student's own words.
 
     Returns propose_plan arguments, or None when the text gives no amount of time.
     """
@@ -45,13 +56,13 @@ def parse_availability(text: str) -> dict | None:
         ((minutes, start) for pattern, minutes, start in PARTS_OF_DAY if re.search(pattern, lowered)), None
     )
     start = part_of_day[1] if part_of_day else None
-    if match := re.search(HOURS, lowered):
-        amount = CHINESE_NUMBER.get(match[1]) or float(match[1])
+    if re.search(r"\bhalf an hour\b", lowered):
+        minutes = 30
+    elif match := re.search(HOURS, lowered):
+        amount = ENGLISH_NUMBER.get(match[1]) or float(match[1])
         minutes = round((amount + (0.5 if match[2] else 0)) * 60)
     elif match := re.search(MINUTES, lowered):
         minutes = int(match[1])
-    elif "半小时" in lowered or re.search(r"\bhalf an hour\b", lowered):
-        minutes = 30
     elif part_of_day:
         minutes = part_of_day[0]
     else:
@@ -59,16 +70,16 @@ def parse_availability(text: str) -> dict | None:
     if clock := re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", lowered):
         start = f"{int(clock[1]):02d}:{clock[2]}"
     day = None
-    if re.search(r"\bsun(?:day)?\b|周日|周天|星期日|星期天|礼拜天", lowered):
+    if re.search(r"\bsun(?:day)?\b", lowered):
         day = "sunday"
-    elif re.search(r"\bsat(?:urday)?\b|周六|星期六|礼拜六", lowered):
+    elif re.search(r"\bsat(?:urday)?\b", lowered):
         day = "saturday"
     return {"available_minutes": minutes, "day": day, "start_time": start}
 
 
-def invalid(reason: str, reason_zh: str) -> dict:
-    """The time budget failed one check; say which one, in both languages."""
-    return {"status": "invalid_availability", "reason": reason, "reason_zh": reason_zh}
+def invalid(reason: str) -> dict:
+    """The time budget failed one check; say which one."""
+    return {"status": "invalid_availability", "reason": reason}
 
 
 def estimate(task: dict, history: list[dict], preferences: dict) -> tuple[int, str]:
@@ -113,7 +124,7 @@ def parse_steps(text: str, default_minutes: int) -> list[tuple[str, int]]:
     lines = [line.strip(" -*•\t") for line in text.splitlines() if line.strip(" -*•\t")]
     steps = []
     for line in lines:
-        match = re.fullmatch(r"(.+?)\s*(?:\||-|–|·|,|\()\s*(\d+)\s*(?:min(?:utes?)?|m|分钟)?\)?", line, re.I)
+        match = re.fullmatch(r"(.+?)\s*(?:\||-|–|·|,|\()\s*(\d+)\s*(?:min(?:utes?)?|m)?\)?", line, re.I)
         if match:
             steps.append((match[1].strip(), int(match[2])))
         else:
@@ -172,15 +183,45 @@ def place(free: list[list[datetime]], minutes: int) -> tuple[list[tuple[datetime
     return pieces, remaining
 
 
-def build_plan(
+HORIZONS = ("today", "tomorrow", "saturday", "sunday", "weekend", "week")
+
+
+def horizon_days(horizon: str | None) -> list[date] | None:
+    """The days a plan covers: today, tomorrow, Saturday, Sunday, the weekend, the next 7 days, or one
+    YYYY-MM-DD date. None when the horizon is not one of these."""
+    name = (horizon or "weekend").strip().lower().replace("this ", "").replace("next 7 days", "week")
+    monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
+    fixed = {
+        "today": [DEMO_DATE],
+        "tomorrow": [DEMO_DATE + timedelta(days=1)],
+        "saturday": [monday + timedelta(days=5)],
+        "sunday": [monday + timedelta(days=6)],
+        "weekend": [monday + timedelta(days=5), monday + timedelta(days=6)],
+        "week": [DEMO_DATE + timedelta(days=offset) for offset in range(7)],
+    }
+    if name in fixed:
+        return [day for day in fixed[name] if day >= DEMO_DATE] or None
+    try:
+        return [date.fromisoformat(name)]
+    except ValueError:
+        return None
+
+
+def make_plan(
     database: Path,
+    horizon: str | None,
     available_minutes: int | None,
-    day: Literal["saturday", "sunday"] | None,
-    start_time: str | None,
-    study_date: str | None,
+    start_time: str | None = None,
     *,
     replaces: int | None = None,
+    because: list[str] | None = None,
+    days: list[date] | None = None,
 ) -> dict:
+    """Schedule open coursework into the same study window on each day of the horizon and save a draft.
+    `days` overrides the horizon (a revision that also offers the days before the plan).
+
+    Earliest deadline first; a unit may continue on a later day of the horizon, never after its due date.
+    """
     if available_minutes is None:
         return {"status": "needs_availability"}
     inputs = planning_inputs(database)
@@ -189,40 +230,32 @@ def build_plan(
     if available_minutes < MIN_SESSION_MINUTES:
         return invalid(
             f"{available_minutes} minutes is shorter than the {MIN_SESSION_MINUTES}-minute minimum.",
-            f"{available_minutes} 分钟太短，至少需要 {MIN_SESSION_MINUTES} 分钟。",
         )
     requested_minutes = available_minutes
     available_minutes = min(available_minutes, daily_max)  # Daily maximum, applied silently.
 
-    day_offset = 6 if day == "sunday" else 5
-    monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
-    session_date = monday + timedelta(days=day_offset)
-    if study_date is not None:
-        try:
-            session_date = date.fromisoformat(study_date)
-        except ValueError:
+    days = days or horizon_days(horizon)
+    if days is None:
+        if horizon and re.fullmatch(r"\d{4}-\d{2}-\d{2}", horizon.strip()) and horizon.strip() < DEMO_DATE.isoformat():
             return invalid(
-                f"{study_date!r} is not a date in YYYY-MM-DD format.",
-                f"{study_date!r} 不是 YYYY-MM-DD 格式的日期。",
+                f"{horizon.strip()} is before today ({DEMO_DATE}); choose today or later.",
             )
-        if session_date < DEMO_DATE:
-            return invalid(
-                f"{session_date} is before today ({DEMO_DATE}); choose today or later.",
-                f"{session_date} 早于今天（{DEMO_DATE}），请选今天或之后的日期。",
-            )
+        return invalid(
+            f"{horizon!r} is not a plan horizon: use {', '.join(HORIZONS)}, or a date in YYYY-MM-DD format.",
+        )
+    if days[0] < DEMO_DATE:
+        return invalid(
+            f"{days[0]} is before today ({DEMO_DATE}); choose today or later.",
+        )
     start_time = (start_time or preferences["default_start"]).strip()
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
         return invalid(
             f"{start_time!r} is not a start time in HH:MM format.",
-            f"{start_time!r} 不是 HH:MM 格式的开始时间。",
         )
-
-    start = datetime.combine(session_date, time.fromisoformat(start_time))
-    end = start + timedelta(minutes=available_minutes)
-    if end.date() != session_date:
+    first_start = datetime.combine(days[0], time.fromisoformat(start_time))
+    if (first_start + timedelta(minutes=available_minutes)).date() != days[0]:
         return invalid(
             f"{start_time} plus {available_minutes} minutes runs past midnight; the session must end the same day.",
-            f"{start_time} 开始学 {available_minutes} 分钟会跨过午夜，学习时段必须在当天结束。",
         )
 
     # Study time goes to coursework; payments, appointments, and admin deadlines stay reminders.
@@ -230,23 +263,30 @@ def build_plan(
     if not tasks:
         return {"status": "no_tasks"}
 
-    windows = protected_windows(preferences, session_date)
-    skipped = [
-        {"label": w["label"], "start": w["start"], "end": w["end"]}
-        for w in windows if w["start"] < end.strftime("%H:%M") and w["end"] > start_time
-    ]
-    free = free_intervals(start, end, windows)
+    free_by_day = {}
+    skipped = []
+    end_time = (first_start + timedelta(minutes=available_minutes)).strftime("%H:%M")
+    for day in days:
+        start = datetime.combine(day, time.fromisoformat(start_time))
+        windows = protected_windows(preferences, day)
+        skipped += [
+            {"day": day.isoformat(), "label": w["label"], "start": w["start"], "end": w["end"]}
+            for w in windows if w["start"] < end_time and w["end"] > start_time
+        ]
+        free_by_day[day] = free_intervals(start, start + timedelta(minutes=available_minutes), windows)
 
     # Tasks without a due date are left out of the plan and listed, instead of blocking it.
-    # Setting their date later marks the draft stale, and Replan picks them up.
+    # Setting their date later makes the plan conflict, and the agent proposes a revision.
     blocks = []
     conflicts = []
     for task in tasks:
         if not task["due"]:
             conflicts.append({"title": task["title"], "reason": "No due date yet; set it in Tasks"})
             continue
-        if task["due"] < session_date.isoformat():
-            conflicts.append({"title": task["title"], "reason": "Due before this session"})
+        usable = [day for day in days if day.isoformat() <= task["due"]]
+        if not usable:
+            reason = "Due before this session" if len(days) == 1 else "Due before this plan starts"
+            conflicts.append({"title": task["title"], "reason": reason})
             continue
         steps = inputs["steps"].get(task["source_id"])
         if steps:
@@ -256,12 +296,18 @@ def build_plan(
             units = [(None, minutes, basis)]
         for step, minutes, basis in units:
             label = f"{task['title']} · {step}" if step else task["title"]
-            pieces, left = place(free, minutes)
+            pieces, left = [], minutes
+            for day in usable:
+                placed, left = place(free_by_day[day], left)
+                pieces += placed
+                if not left:
+                    break
             if not pieces:
-                conflicts.append({"title": label, "reason": "Insufficient time in this session"})
+                conflicts.append({"title": label, "reason": "Insufficient time in this plan" if len(days) > 1 else "Insufficient time in this session"})
                 continue
             for index, (low, high) in enumerate(pieces, 1):
                 block = {
+                    "day": low.date().isoformat(),
                     "title": task["title"],
                     "due": task["due"],
                     "start": low.strftime("%H:%M"),
@@ -280,11 +326,13 @@ def build_plan(
     if not blocks:
         return {"status": "no_fit", "conflicts": conflicts}
     proposal = {
-        "day": session_date.isoformat(),
+        "horizon": (horizon or "weekend").strip().lower() if horizon_days(horizon) == days else "days",
+        "days": [day.isoformat() for day in days],
+        "day": days[0].isoformat(),
         "start": start_time,
         "minutes": available_minutes,
         "daily_max": daily_max,
-        "blocks": blocks,
+        "blocks": sorted(blocks, key=lambda block: (block["day"], block["start"])),
         "conflicts": conflicts,
         "protected": skipped,
     }
@@ -292,25 +340,87 @@ def build_plan(
         proposal["capped_from"] = requested_minutes
     if replaces is not None:
         proposal["replaces_plan_id"] = replaces
+    if because:
+        proposal["because"] = because
     plan_id = save_plan_draft(database, inputs["snapshot"], proposal, replaces=replaces)
     if plan_id is None:
         return {"status": "plan_changed"}
     return {"status": "draft", "plan_id": plan_id, **proposal}
 
 
-def replan_stale(database: Path, plan_id: int) -> dict:
-    """Reuse the original time window and recompute against current task memory."""
-    previous = latest_plan(database)
-    if previous is None or previous["id"] != plan_id or previous["status"] != "stale":
+def revise_plan(
+    database: Path, plan_id: int, because: list[str] | None = None, earliest: str | None = None
+) -> dict:
+    """Rebuild a stale or conflicting plan with its own study window, from current task memory.
+
+    With `earliest` (a moved deadline that now falls before the plan), the revision also offers the
+    days from that date up to the plan, so the work can move earlier; the student approves or rejects it.
+    """
+    previous = get_plan(database, plan_id)
+    if previous is None or previous["status"] not in ("stale", "confirmed"):
         return {"status": "plan_changed"}
-    return build_plan(
-        database, previous["minutes"], None, previous["start"], previous["day"], replaces=plan_id
+    days = [date.fromisoformat(day) for day in previous.get("days", [previous["day"]]) if day >= DEMO_DATE.isoformat()]
+    if not days:
+        return {"status": "plan_changed"}
+    if earliest and earliest < days[0].isoformat():
+        first = max(date.fromisoformat(earliest), DEMO_DATE)
+        days = [first + timedelta(days=offset) for offset in range((days[0] - first).days)] + days
+    if because is None and previous.get("changed_tasks"):
+        because = [f"These tasks changed: {', '.join(previous['changed_tasks'])}"]
+    return make_plan(
+        database, previous.get("horizon"), previous["minutes"], previous["start"], replaces=plan_id,
+        because=because, days=days,
     )
 
 
-def describe_plan(result: dict, question: str) -> str:
+def replan_stale(database: Path, plan_id: int) -> dict:
+    """The Replan button: revise the latest plan if it went stale."""
+    return revise_plan(database, plan_id)
+
+
+def plan_conflicts(database: Path) -> list[dict]:
+    """Confirmed plans that new or moved deadlines now conflict with, each with the reasons in words.
+
+    A conflict is a study block that now falls after its task's due date, or a new or newly dated
+    task due inside the plan's days that the plan does not cover. A deadline moving later is not one.
+    """
+    pending = latest_plan(database)
+    revising = pending.get("replaces_plan_id") if pending and pending["status"] == "draft" else None
+    current = {
+        task["source_id"]: task
+        for task in list_tasks(database, include_completed=False, categories=STUDY_CATEGORIES)
+    }
+    found = []
+    for plan in confirmed_plans(database):
+        days = sorted(plan.get("days") or [plan["day"]])
+        if days[-1] < DEMO_DATE.isoformat() or plan["id"] == revising:
+            continue
+        before = {row[0]: row for row in plan["snapshot"] if not row[0].startswith("~")}
+        scheduled: dict[str, list[str]] = {}
+        for block in plan["blocks"]:
+            scheduled.setdefault(block["title"], []).append(block.get("day", plan["day"]))
+        reasons, earliest = [], None
+        for source_id, task in current.items():
+            due = task["due"]
+            if not due:
+                continue
+            old = before.get(source_id)
+            if old is not None and old[2] == due:
+                continue
+            late = sorted(day for day in scheduled.get(task["title"], []) if day > due)
+            if late:
+                reasons.append(f"{task['title']} is now due {due}, before its study block on {late[0]}")
+                earliest = min(earliest or due, due)
+            elif task["title"] not in scheduled and DEMO_DATE.isoformat() <= due <= days[-1]:
+                kind = "New deadline" if old is None else "Newly dated"
+                reasons.append(f"{kind}: {task['title']} is due {due}, inside this plan but not scheduled")
+        if reasons:
+            found.append({"plan_id": plan["id"], "days": days, "reasons": reasons, "earliest": earliest})
+    return found
+
+
+def describe_plan(result: dict) -> str:
     """Describe the actual workflow state using the tool's output."""
-    chinese = bool(re.search(r"[\u3400-\u9fff]", question))
     status = result["status"]
     hours = round(result.get("daily_max", MAX_DAILY_STUDY_MINUTES) / 60, 1)
     hours = int(hours) if hours == int(hours) else hours
@@ -318,19 +428,14 @@ def describe_plan(result: dict, question: str) -> str:
         count = len(result["blocks"])
         undated = [item["title"] for item in result["conflicts"] if item["reason"].startswith("No due date")]
         partial = [item["title"] for item in result["conflicts"] if item["reason"].startswith("Partly")]
-        protected = [f"{w['label']} {w['start']}–{w['end']}" for w in result.get("protected", [])]
-        if chinese:
-            text = f"已生成 {count} 个学习时间块。请在 Plan 标签页查看草案并确认。"
-            if result.get("capped_from"):
-                text += f"每天最多学习 {hours} 小时，已按 {hours} 小时安排。"
-            if protected:
-                text += f"已避开受保护时段：{'、'.join(protected)}。"
-            if partial:
-                text += f"只排了一部分：{'、'.join(partial)}。"
-            if undated:
-                text += f"没有截止日期的任务暂未安排：{'、'.join(undated)}；补上日期后点 Replan。"
-            return text
-        text = f"The draft has {count} study blocks. Review and confirm it in the Plan tab."
+        protected = sorted({f"{w['label']} {w['start']}–{w['end']}" for w in result.get("protected", [])})
+        days = len({block.get("day", result["day"]) for block in result["blocks"]})  # Days that got study time.
+        because = result.get("because") or []
+        span = f" over {days} days" if days > 1 else ""
+        text = f"The draft has {count} study blocks{span}. Approve or reject it below or in the Plan tab."
+        if because:
+            text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
+                    "The current plan stays in place until you approve. ") + text
         if result.get("capped_from"):
             text += f" Study time is capped at {hours} hours a day, so the session is {hours} hours."
         if protected:
@@ -341,26 +446,16 @@ def describe_plan(result: dict, question: str) -> str:
             text += f" Not scheduled until they have a due date: {', '.join(undated)}."
         return text
     if status == "no_fit":
-        conflicts = "; ".join(
-            f"{item['title']} ({item['reason']})" for item in result["conflicts"]
-        )
-        if chinese:
-            return f"这段时间排不下待办。请调整日期或可用时长。冲突：{conflicts}。"
+        conflicts = "; ".join(f"{item['title']} ({item['reason']})" for item in result["conflicts"])
         return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}."
-    limits_zh = f"请给出同一天内的开始时间和 {MIN_SESSION_MINUTES} 分钟到 {hours} 小时的时长。"
     limits = f"Give a start time and a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
     if status == "invalid_availability" and "reason" in result:
-        if chinese:
-            return f"没法排这个时间：{result['reason_zh']}{limits_zh}"
         return f"That time doesn't work: {result['reason']} {limits}"
     prompts = {
-        "needs_availability": (
-            f"周末你有多少时间可以学习？例如「周六 14:00 开始 2 小时」或「周日一整天」（每天最多 {hours} 小时）。",
-            "How much time is available this weekend? For example, “2 hours on Saturday from 14:00” "
-            f"or “all day Sunday” (up to {hours} hours a day).",
-        ),
-        "invalid_availability": (limits_zh, limits),
-        "no_tasks": ("请先导入或添加一条任务，再排计划。", "Import or add a task first."),
-        "plan_changed": ("计划已更新，请查看最新草案。", "The plan changed. Review the latest draft."),
+        "needs_availability": "How much time is available this weekend? For example, “2 hours on Saturday from 14:00” "
+                              f"or “all day Sunday” (up to {hours} hours a day).",
+        "invalid_availability": limits,
+        "no_tasks": "Import or add a task first.",
+        "plan_changed": "The plan changed. Review the latest draft.",
     }
-    return prompts[status][0 if chinese else 1]
+    return prompts[status]

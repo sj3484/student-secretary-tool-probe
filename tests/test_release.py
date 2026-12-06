@@ -5,13 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import URLError
 
-from pydantic_ai.messages import ModelResponse, ToolCallPart
-from pydantic_ai.models.function import FunctionModel
-
 from secretary.pipeline import read_course_schedule
 from secretary.processing.schedule_parser import parse_course_schedule
 from evaluate import grade
-from secretary.agent.secretary_agent import answer_question
+from secretary.agent.secretary_agent import run_turn
 from secretary.pipeline import import_sample_inbox
 from secretary.storage.task_store import (
     confirmed_plans,
@@ -21,6 +18,7 @@ from secretary.storage.task_store import (
     set_task_completion,
     update_task_due,
 )
+from tests.helpers import scripted
 
 
 class ReleaseTest(unittest.TestCase):
@@ -68,30 +66,40 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue(metrics["meets_proposal_targets"])
 
     def test_chat_approval_and_unrequested_creation_cannot_write(self):
-        def create_anyway(_messages, _info):
-            return ModelResponse(parts=[ToolCallPart("create_task", {"title": "Unexpected task"})])
-
+        create_anyway = scripted(
+            [("extract_action_items", {"text": "Unexpected task", "source_id": "chat"})],
+            [("upsert_task", {"candidate_id": "c1"})],
+        )
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"
-            model = FunctionModel(create_anyway)
-            reply = answer_question("Show the tasks due 2026-12-11.", database, model=model)
-            self.assertIsNone(reply.creation)
+            turn = run_turn("Show the tasks due 2026-12-11.", database, model=create_anyway)
+            self.assertEqual(turn.outcomes, [])
+            self.assertIn("refused", turn.events[0]["result"])
             self.assertEqual(list_tasks(database), [])
-            reply = answer_question("Confirm the draft in chat.", database, model=model)
-            self.assertIn("Confirm plan", reply.text)
+            turn = run_turn("Confirm the draft in chat.", database, model=create_anyway)
+            self.assertIn("Approve or Reject", turn.text)
+            self.assertEqual(turn.events, [])
             self.assertEqual(confirmed_plans(database), [])
 
     def test_confirmed_replacement_keeps_one_session_per_day(self):
-        def plan_request(_messages, _info):
-            return ModelResponse(parts=[ToolCallPart("propose_plan", {"available_minutes": 60})])
-
+        plan_request = scripted(
+            [("retrieve_context", {})], [("build_plan", {"horizon": "saturday", "availability": "one hour"})]
+        )
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"
             import_sample_inbox(database)
             task = next(row for row in list_tasks(database) if row["due"] is None)
             update_task_due(database, task, date(2026, 12, 8))
-            model = FunctionModel(plan_request)
             for _ in range(2):
-                reply = answer_question("Plan one hour on Saturday.", database, model=model)
-                self.assertEqual(resolve_plan(database, reply.planning["plan_id"], approve=True), "confirmed")
+                turn = run_turn("Plan one hour on Saturday.", database, model=plan_request)
+                self.assertEqual(resolve_plan(database, turn.plan["plan_id"], approve=True), "confirmed")
             self.assertEqual(len(confirmed_plans(database)), 1)
+
+    def test_dates_are_shown_in_english_whatever_the_locale(self):
+        # strftime("%a") printed Chinese weekdays on a computer with a Chinese locale.
+        from secretary.processing.dates import day_name, month_name, short_date
+
+        self.assertEqual(short_date(date(2026, 12, 5)), "Sat, Dec 5")
+        self.assertEqual((day_name(date(2026, 12, 6), False), month_name(date(2026, 12, 6), False)), ("Sunday", "December"))
+        with patch("time.strftime", side_effect=AssertionError("locale-dependent")):
+            self.assertEqual(short_date(date(2026, 12, 7)), "Mon, Dec 7")

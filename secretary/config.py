@@ -25,8 +25,18 @@ MINUTES_PER_TASK = 60  # Each task gets one block of this length, earliest deadl
 DEFAULT_START = "14:00"  # When the student gives no start time.
 # Spoken time budgets: (pattern, minutes, start time). "All day" means the whole daily maximum.
 PARTS_OF_DAY = [
-    (r"\b(?:all|whole|full|entire)[ -]day\b|整天|全天", MAX_DAILY_STUDY_MINUTES, "09:00"),
-    (r"\b(?:all|whole|the)\s+afternoon\b|下午", 240, "13:00"),
-    (r"\b(?:all|whole|the)\s+morning\b|上午|早上", 180, "09:00"),
-    (r"\b(?:all|whole|the)\s+evening\b|晚上", 180, "18:00"),
+    (r"\b(?:all|whole|full|entire)[ -]day\b", MAX_DAILY_STUDY_MINUTES, "09:00"),
+    (r"\bafternoon\b", 240, "13:00"),
+    (r"\bmorning\b", 180, "09:00"),
+    (r"\bevening\b", 180, "18:00"),
 ]
+
+# Gemini models (free tier). The chat agent and the email extractor use the same pair.
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_BACKUP_MODEL = "gemini-3.1-flash-lite"
+# How Gmail messages become tasks: "model" (Gemini reads each new email, code verifies the result;
+# rules are the fallback when no API key is set or the model fails) or "rules" (regex only, no email
+# text leaves the computer).
+EXTRACT_ENV = "STUDENT_SECRETARY_EXTRACT"
+EXTRACT_BATCH = 8  # Emails per model request.
+EXTRACT_MAX_CHARS = 4000  # Characters of each email body sent to the model.

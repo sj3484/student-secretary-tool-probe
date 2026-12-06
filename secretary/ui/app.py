@@ -1,8 +1,10 @@
-"""Layer 5 · UI: chat, saved tasks, the study plan, and agent activity.
+"""Layer 5 · UI: a chat panel and a dashboard (proposal section 4).
 
-Started through app.py at the repository root. Imports go through
-secretary.pipeline; chat goes through the agent layer; the task and plan panels
-read and update the storage layer directly.
+Started through app.py at the repository root. A sync (Gmail or the sample inbox) and every chat
+message go through the agent workflow in secretary.agent. The dashboard shows tasks with their steps,
+daily / weekly / monthly views, the study plan with Approve and Reject, and an activity panel that
+logs each tool call and anything waiting for the student. The course schedule (the proposal's
+Canvas fallback) is imported directly through secretary.pipeline.
 """
 
 import html
@@ -14,19 +16,13 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 
 from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
-from secretary.agent.secretary_agent import answer_question
+from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
+from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE
-from secretary.pipeline import (
-    ASK_AFTER_DAYS,
-    MAX_BACKFILL_DAYS,
-    check_gmail,
-    check_window,
-    import_course_schedule,
-    import_sample_inbox,
-)
+from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window, import_course_schedule
+from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
 from secretary.storage.task_store import (
@@ -40,7 +36,11 @@ from secretary.storage.task_store import (
     list_steps,
     list_tasks,
     load_preferences,
+    log_activity,
+    recent_activity,
+    record_seen,
     resolve_plan,
+    set_gmail_check,
     save_preferences,
     save_steps,
     set_step_done,
@@ -127,19 +127,46 @@ st.html(
       /* Plan */
       .ss-time { font-variant-numeric: tabular-nums; color: #3B5BDB; font-weight: 600; font-size: 0.88rem; }
       .ss-plan-head { font-size: 1.05rem; font-weight: 650; color: #111827; margin: 0.4rem 0 0.1rem; }
+      .ss-day-head { font-size: 0.8rem; font-weight: 700; color: #344054; margin: 0.6rem 0 0.1rem;
+        text-transform: uppercase; letter-spacing: 0.05em; }
+
+      /* Approval bar under the chat */
+      .st-key-approval { background: #EDF2FF; border: 1px solid #BAC8FF; border-radius: 12px; padding: 0.7rem 0.9rem; }
+
+      /* Calendar views */
+      .ss-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.35rem; }
+      .ss-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.25rem; }
+      .ss-cal-dow { font-size: 0.7rem; font-weight: 700; color: #475467; text-transform: uppercase; text-align: center; }
+      .ss-cal-day { background: #F8F9FB; border: 1px solid #E4E7EC; border-radius: 9px; padding: 0.3rem 0.35rem;
+        min-height: 5.2rem; font-size: 0.72rem; line-height: 1.3; overflow: hidden; }
+      .ss-month .ss-cal-day { min-height: 3.6rem; }
+      .ss-cal-day.today { border: 2px solid #3B5BDB; background: #FFFFFF; }
+      .ss-cal-day.out { opacity: 0.45; }
+      .ss-cal-n { font-weight: 700; color: #111827; font-size: 0.78rem; }
+      .ss-cal-due { display: block; margin-top: 0.15rem; padding: 0.05rem 0.25rem; border-radius: 5px;
+        background: #FFE3E3; color: #9C1C1C; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ss-cal-due.done { background: #E6FCF5; color: #087F5B; text-decoration: line-through; }
+      .ss-cal-block { display: block; margin-top: 0.15rem; padding: 0.05rem 0.25rem; border-radius: 5px;
+        background: #DBE4FF; color: #2C3E9E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      /* Activity */
+      .ss-act { font-size: 0.84rem; line-height: 1.45; padding: 0.3rem 0; border-bottom: 1px solid #EEF0F3; }
+      .ss-act code { background: #EDF2FF; color: #2C3E9E; padding: 0 0.25rem; border-radius: 4px; font-size: 0.8rem; }
+      .ss-act-turn { font-weight: 650; color: #111827; padding-top: 0.6rem; }
+      .ss-act-wait { color: #9C4A00; font-weight: 600; }
     </style>
     """
 )
 
 database = Path(os.environ.get("STUDENT_SECRETARY_DB", DEFAULT_DATABASE))
 messages = st.session_state.setdefault("messages", [])
-activity = st.session_state.setdefault("activity", [])
 PERIODS = {"All": "all", "Today": "today", "This week": "this_week", "This month": "this_month"}
 SUGGESTIONS = [
     "List my assignments and due dates",
     "What is due this week?",
-    "Plan two hours this weekend",
+    "Plan two hours on Saturday",
     "Add a quiz due 2026-12-11",
+    "Check my email for new deadlines",
 ]
 CATEGORY_BADGES = {
     "payment": ":violet-badge[Payment]",
@@ -149,16 +176,24 @@ CATEGORY_BADGES = {
 CATEGORY_NAMES = {"assignment": "Assignment", "payment": "Payment", "appointment": "Appointment", "deadline": "Admin deadline"}
 AVATARS = {"user": ":material/person:", "assistant": ":material/event_note:"}
 PLAN_STATUS = {
-    "draft": ("Draft · needs your confirmation", "blue"),
+    "draft": ("Draft · waiting for your approval", "blue"),
     "stale": ("Stale · tasks changed", "orange"),
     "confirmed": ("Confirmed", "green"),
-    "canceled": ("Canceled", "gray"),
+    "canceled": ("Rejected", "gray"),
     "superseded": ("Replaced by a newer plan", "gray"),
 }
 
 
-def log(text: str) -> None:
-    activity.insert(0, (datetime.now().strftime("%H:%M:%S"), text))
+TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
+
+
+def plan_days_overlap(one: dict, other: dict) -> bool:
+    return bool(set(one.get("days") or [one["day"]]) & set(other.get("days") or [other["day"]]))
+
+
+def log(text: str, kind: str = "app") -> None:
+    """Add one line to the activity panel (stored in SQLite with the agent's tool calls)."""
+    log_activity(database, [(kind, text)])
 
 
 def safe(text: str) -> str:
@@ -168,7 +203,23 @@ def safe(text: str) -> str:
 
 def short_day(value: str) -> str:
     day = date.fromisoformat(value)
-    return f"{day:%a}, {day:%b} {day.day}"
+    return short_date(day)
+
+
+def date_field(label: str, value: date | None, key: str, *, earliest: date | None = None,
+               latest: date | None = None) -> date | None:
+    """A YYYY-MM-DD text box. st.date_input's calendar follows the browser's language; this stays English."""
+    text = st.text_input(label, value=value.isoformat() if value else "", key=key, placeholder="YYYY-MM-DD")
+    try:
+        chosen = date.fromisoformat(text.strip())
+    except ValueError:
+        if text.strip():
+            st.caption(":red[Enter a date as YYYY-MM-DD, for example 2026-12-11.]")
+        return None
+    if (earliest and chosen < earliest) or (latest and chosen > latest):
+        st.caption(f":red[Choose a date from {earliest or 'any day'} to {latest or 'any day'}.]")
+        return None
+    return chosen
 
 
 def source_label(task: dict) -> str:
@@ -292,25 +343,41 @@ def start_gmail_check(account: str) -> None:
 
 
 def run_gmail_check(account: str, after: int) -> None:
+    """Sync Gmail: the agent lists new course emails, extracts their tasks, and saves them."""
     st.session_state.pop("gmail_ask_since", None)
     try:
-        with st.spinner("Checking Gmail for new course emails…"):
-            report = check_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
+        with st.spinner("Syncing Gmail: listing new course emails, extracting tasks, saving…"):
+            turn = sync_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
     except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
-        log(f"Gmail check failed · {type(error).__name__} · saved tasks are still available")
+        log(f"Gmail sync failed · {type(error).__name__} · saved tasks are still available", "error")
         st.toast("Gmail could not be read. Sign in again and retry.", icon=":material/error:")
         return
-    st.session_state["gmail_report"] = report
-    summary = gmail_summary(report)
-    log(f"Gmail check · {summary}")
-    st.toast(summary, icon=":material/inbox:" if report["messages"] else ":material/check:")
+    after_sync(turn, "Sync · Gmail")
+
+
+def run_sample_sync() -> None:
+    with st.spinner("Syncing the sample inbox: listing emails, extracting tasks, saving…"):
+        turn = sync_mailbox(database, Mailbox("sample"))
+    after_sync(turn, "Sync · sample inbox")
+
+
+def after_sync(turn, heading: str) -> None:
+    """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
+    st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
+    record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
+    if turn.plan and turn.plan.get("status") == "draft":
+        messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
+        st.session_state["panel"] = "Plan"
+    summary = gmail_summary(turn.report)
+    st.toast(summary, icon=":material/inbox:" if turn.report["messages"] else ":material/check:")
 
 
 def gmail_summary(report: dict) -> str:
     count = len(report["messages"])
     if not count:
         return "No new emails"
-    parts = [f"{count} new email{'s' if count != 1 else ''}"]
+    fresh = "" if report.get("mailbox") == "sample inbox" else "new "
+    parts = [f"{count} {fresh}email{'s' if count != 1 else ''}"]
     if report["added"]:
         parts.append(f"{report['added']} task{'s' if report['added'] != 1 else ''} added")
     if report["updated"]:
@@ -318,6 +385,33 @@ def gmail_summary(report: dict) -> str:
     if report["no_deadline"]:
         parts.append(f"{report['no_deadline']} with no deadline found")
     return " · ".join(parts)
+
+
+def extractor_label(extractor: str) -> str:
+    if extractor == "model":
+        return "extract_action_items used Gemini · every task checked against the email text"
+    if extractor == "rules":
+        return "extract_action_items used the rule-based parser"
+    return f"extract_action_items · {extractor}"
+
+
+def show_report(report: dict | None, account: str | None) -> None:
+    """One line per email the last sync read: what extract_action_items and upsert_task did with it."""
+    if not report:
+        return
+    with st.expander(f"Last sync · {gmail_summary(report)}", expanded=bool(report["no_deadline"])):
+        if not report["messages"]:
+            st.caption("No emails arrived since the previous sync.")
+        else:
+            st.caption(extractor_label(report.get("extractor", "rules")))
+        for item in report["messages"]:
+            titles = f" · {safe(', '.join(item['tasks']))}" if item["tasks"] else ""
+            link = f" · [open]({gmail_link(item['id'], account)})" if account else ""
+            st.markdown(f"✉ {safe(item['subject'] or '(no subject)')}  \n{RESULT_TEXT[item['result']]}{titles}{link}")
+            for reason in item.get("rejected", []):
+                st.caption(f"Not saved: {reason}")
+        if report["more"]:
+            st.warning("More emails matched than one sync reads. Sync again to continue.")
 
 
 RESULT_TEXT = {
@@ -366,68 +460,76 @@ def fill_suggested_steps(task: dict, minutes: int) -> None:
     )
 
 
+def chat_mailbox(session) -> Mailbox | None:
+    """The mailbox a chat turn may sync: the signed-in Gmail account, else none."""
+    account = st.session_state.get("gmail_account")
+    if session is None or account is None:
+        return None
+    _, after = check_window(last_gmail_check(database, account), int(time.time()))
+    return Mailbox("gmail", session, account, after)
+
+
 def run_chat(question: str) -> tuple[str, str]:
-    """Send one message through the agent and return the reply and its activity line."""
-    trace = []
-    st.session_state["latest_tool_trace"] = trace
+    """Send one message through the agent workflow and return the reply and the tools it used."""
+    credentials = st.session_state.get("gmail_credentials")
+    session = None
+    if credentials is not None and credentials.valid:
+        from google.auth.transport.requests import AuthorizedSession
+
+        session = AuthorizedSession(credentials)
     try:
-        reply = answer_question(
+        turn = run_turn(
             question,
             database,
+            mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
             pending_plan=st.session_state.get("pending_plan", False),
-            trace=trace,
         )
-    except ModelHTTPError as error:
-        log("Model error · saved tasks are still available")
-        if error.status_code == 429:
-            return "The model's free-tier limit is busy. Try again in a minute.", "Model unavailable"
-        return "The model is unavailable. Your tasks are still in the Tasks panel.", "Model unavailable"
-    except ValueError as error:
-        message = str(error)
-        if message != "A Gemini free-tier API key is required to use chat.":
-            message = "The model is unavailable. Your tasks are still in the Tasks panel."
-        log("Model error · saved tasks are still available")
-        return message, "Model unavailable"
-    except (AgentRunError, OSError):
-        log("Model error · saved tasks are still available")
-        return "The model is unavailable. Your tasks are still in the Tasks panel.", "Model unavailable"
+    finally:
+        if session is not None:
+            session.close()
+    if turn.report is not None and turn.workflow.mailbox is not None:
+        account, now = turn.workflow.mailbox.account, int(time.time())
+        record_seen(database, account, turn.report["messages"], now)
+        if not turn.report["more"]:
+            set_gmail_check(database, account, now)
+        st.session_state["gmail_report"] = turn.report
+    record(database, turn, f"Chat · {question[:80]}")
+    # The turn ends with a question (keep it pending) or a draft (show it), or neither.
+    clarify = turn.clarify or {}
+    if clarify.get("kind") == "due_date":
+        st.session_state["pending_title"] = clarify["title"]
+    else:
+        st.session_state.pop("pending_title", None)
+    st.session_state["pending_plan"] = clarify.get("kind") == "availability"
+    if turn.plan and turn.plan.get("status") == "draft":
+        st.session_state["panel"] = "Plan"
+    tools = list(dict.fromkeys(event["tool"] for event in turn.events))
+    meta = " → ".join(tools) if tools else "No tool call"
+    if any(event["by"] == "app" for event in turn.events):
+        meta += " · app rule" if not turn.model_requests else " · finished by app"
+    checks = {"passed": "output check passed", "replaced": "output check replaced the answer with saved data",
+              "blocked": "output check blocked unverified dates"}
+    if turn.check in checks:
+        meta += f" · {checks[turn.check]}"
+    if turn.error:
+        meta += f" · model {turn.error.replace('_', ' ')}"
+    return turn.text, meta
 
-    steps = []
-    if reply.lookup is not None:
-        lookup = reply.lookup
-        detail = f"{len(lookup['dated'])} dated, {len(lookup['needs_review'])} to review"
-        steps.append(f"find_tasks({lookup['period']}) · {detail}")
-    if reply.creation is not None:
-        status = reply.creation["status"]
-        tool = "create_task" if any(name == "create_task" for name, _ in trace) else "Saved date reply"
-        steps.append(f"{tool} · {status.replace('_', ' ')}")
-        if status == "needs_date":
-            st.session_state["pending_title"] = reply.creation["title"]
-        else:
-            st.session_state.pop("pending_title", None)
-    if reply.planning is not None:
-        status = reply.planning["status"]
-        st.session_state["pending_plan"] = status in ("needs_availability", "invalid_availability")
-        tool = "Availability reply" if any(name == "availability_reply" for name, _ in trace) else "propose_plan"
-        step = f"{tool} · {status.replace('_', ' ')}"
-        if reply.planning.get("reason") and status == "invalid_availability":
-            step += f" · {reply.planning['reason']}"
-        steps.append(step)
-        if status == "draft":
-            st.session_state["panel"] = "Plan"
-    checks = {
-        "passed": "Output check passed",
-        "replaced": "Output check replaced the answer with saved data",
-        "blocked": "Output check blocked unverified dates",
-    }
-    if reply.check in checks:
-        steps.append(checks[reply.check])
-    if not steps:
-        steps.append("Handled by an app rule" if not trace else "No tool needed")
-    for step in steps:
-        log(step)
-    return reply.text, " → ".join(steps)
+
+def decide_plan(plan_id: int, approve: bool) -> None:
+    """Approve or reject the waiting draft; the turn that proposed it ends here."""
+    status = resolve_plan(database, plan_id, approve=approve)
+    log(f"Plan #{plan_id} {'approved' if approve else 'rejected'} by you · now {status}", "approval")
+    if status == "confirmed":
+        text = f"Plan #{plan_id} is confirmed. It is in the Calendar tab."
+    elif status == "stale":
+        text = f"Plan #{plan_id} was not saved: your tasks changed after it was drafted. Use Replan in the Plan tab."
+    elif status == "canceled":
+        text = f"Plan #{plan_id} was rejected. Nothing was scheduled."
+    else:
+        text = f"Plan #{plan_id} is {status}."
+    messages.append(("assistant", text, "Your decision"))
 
 
 # Header
@@ -441,7 +543,7 @@ head.html(
 with today.container(horizontal=True, horizontal_alignment="right"):
     st.html(
         f"<span class='ss-today'><span class='ss-dot'></span>Today · "
-        f"{DEMO_DATE:%a, %b} {DEMO_DATE.day}, {DEMO_DATE.year}</span>"
+        f"{short_date(DEMO_DATE)}, {DEMO_DATE.year}</span>"
     )
 
 # Data sources: Gmail (each student signs in with their own Google account, read-only),
@@ -467,17 +569,18 @@ with st.container(key="card-sources"):
             who.markdown(f"**Gmail** · :green-badge[Connected]  \nSigned in as {safe(account)} :gray[· read-only]")
             with st.container(horizontal=True):
                 if st.button(
-                    "Check for new emails", icon=":material/inbox:", type="primary",
-                    help="Reads course emails received since the last check. Already-read emails are skipped.",
+                    "Sync Gmail", icon=":material/sync:", type="primary",
+                    help="The agent lists course emails received since the last sync, extracts their tasks, "
+                    "and saves them. Already-read emails are skipped.",
                 ):
                     start_gmail_check(account)
                 with st.popover("Read from a date", icon=":material/history:", type="tertiary"):
                     today = date.today()
-                    since_day = st.date_input(
-                        "Read emails received since", value=today - timedelta(days=14),
-                        min_value=today - timedelta(days=MAX_BACKFILL_DAYS), max_value=today, key="gmail-since",
+                    since_day = date_field(
+                        "Read emails received since", today - timedelta(days=14), "gmail-since",
+                        earliest=today - timedelta(days=MAX_BACKFILL_DAYS), latest=today,
                     )
-                    if st.button("Read from this date", key="gmail-since-go", type="primary"):
+                    if st.button("Read from this date", key="gmail-since-go", type="primary", disabled=since_day is None):
                         run_gmail_check(account, int(datetime.combine(since_day, datetime.min.time()).timestamp()))
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
@@ -495,17 +598,7 @@ with st.container(key="card-sources"):
                 (f"Last checked {ago(int(time.time()) - last)}" if last else "Not checked yet")
                 + f" · filter: `{gmail_query()}`"
             )
-            report = st.session_state.get("gmail_report")
-            if report:
-                with st.expander(f"Last check · {gmail_summary(report)}", expanded=bool(report["no_deadline"])):
-                    if not report["messages"]:
-                        st.caption("No emails arrived since the previous check.")
-                    for item in report["messages"]:
-                        titles = f" · {safe(', '.join(item['tasks']))}" if item["tasks"] else ""
-                        link = gmail_link(item["id"], account)
-                        st.markdown(f"✉ {safe(item['subject'] or '(no subject)')}  \n{RESULT_TEXT[item['result']]}{titles} · [open]({link})")
-                    if report["more"]:
-                        st.warning("More emails matched than one check reads. Check again to continue.")
+            show_report(st.session_state.get("gmail_report"), account)
         saved_slots = {"Gmail": st.empty()}
     with course_col, st.container(key="tile-course"):
         st.html(
@@ -517,21 +610,20 @@ with st.container(key="card-sources"):
                 with st.spinner("Reading the public course schedule…"):
                     count, mode = import_course_schedule(database)
                 source = "live course schedule" if mode == "live" else "bundled course snapshot"
-                log(f"Course import · {source} · {count} row(s) added or updated")
+                log(f"Course schedule import · {source} · {count} row(s) added or updated", "import")
                 st.toast(f"Imported from the {source}.", icon=":material/check:")
             except (OSError, ValueError):
-                log("Course import failed · saved tasks are still available")
+                log("Course schedule import failed · saved tasks are still available", "error")
                 st.toast("The course schedule could not be read.", icon=":material/error:")
         saved_slots["Course schedule"] = st.empty()
     with sample_col, st.container(key="tile-sample"):
         st.html(
             "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF9DB'>📨</span>Sample emails</div>"
-            "<p class='ss-tile-text'>Three synthetic course emails, for trying the app without Gmail.</p>"
+            "<p class='ss-tile-text'>Three synthetic course emails. The agent syncs them like Gmail.</p>"
         )
-        if st.button("Load sample emails", icon=":material/mail:"):
-            count = import_sample_inbox(database)
-            log(f"Sample inbox · {count} task(s) added or updated")
-            st.toast(f"{count} task(s) added or updated from sample emails.", icon=":material/check:")
+        if st.button("Sync sample inbox", icon=":material/mail:"):
+            run_sample_sync()
+        show_report(st.session_state.get("sample_report"), None)
         saved_slots["Email"] = st.empty()
     if st.session_state.get("gmail_setup_missing"):
         st.warning(
@@ -616,13 +708,14 @@ with chat_col, st.container(key="card-chat"):
             st.html(
                 "<div class='ss-empty'><h4>Hi! I keep track of your course deadlines.</h4>"
                 "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Bring in your deadlines</b> · "
-                "sign in to Gmail and import, or use the course schedule or sample emails above.</span></div>"
+                "sync Gmail or the sample inbox, or import the course schedule. The agent lists the emails, "
+                "extracts each task with its source sentence, and saves it without duplicates.</span></div>"
                 "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask me</b> what is due, "
                 "or add a task with its due date.</span></div>"
                 "<div class='ss-step'><span class='ss-step-n'>3</span><span><b>Plan study time</b> · "
-                "ask for a plan, then confirm it in the <b>Plan</b> tab.</span></div>"
+                "say how much time you have; I read your tasks and preferences first, then draft blocks.</span></div>"
                 "<div class='ss-note'>Every answer comes from your saved tasks. "
-                "Plans are saved only after you confirm them.</div></div>"
+                "A plan, or a change to one, takes effect only after you approve it.</div></div>"
             )
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
@@ -640,9 +733,28 @@ with chat_col, st.container(key="card-chat"):
                 st.caption(meta)
             messages.append(("assistant", text, meta))
 
+    waiting = latest_plan(database)
+    if waiting is not None and waiting["status"] == "draft":
+        with st.container(key="approval"):
+            days = waiting.get("days") or [waiting["day"]]
+            span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
+            reason = f" · revises plan #{waiting['replaces_plan_id']}" if waiting.get("replaces_plan_id") else ""
+            st.markdown(
+                f"**Plan #{waiting['id']} is waiting for you** · {len(waiting['blocks'])} block(s), {span}{reason}"
+            )
+            for because in waiting.get("because", []):
+                st.caption(f"Why: {safe(because)}")
+            approve, reject = st.columns(2)
+            approve.button("Approve plan", type="primary", key=f"chat-approve-{waiting['id']}", width="stretch",
+                           on_click=decide_plan, args=(waiting["id"], True))
+            reject.button("Reject", key=f"chat-reject-{waiting['id']}", width="stretch",
+                          on_click=decide_plan, args=(waiting["id"], False))
+
 # Side panel
 with side_col, st.container(key="card-side"):
-    tasks_tab, plan_tab, activity_tab = st.tabs(["Tasks", "Plan", "Activity"], key="panel", on_change="rerun")
+    tasks_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
+        ["Tasks", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
+    )
 
 with tasks_tab:
     view = st.segmented_control(
@@ -683,7 +795,7 @@ with tasks_tab:
                 colors = ("#EDF2FF", "#3B5BDB")
             if task["due"]:
                 day = date.fromisoformat(task["due"])
-                month, number = f"{day:%b}", str(day.day)
+                month, number = month_name(day), str(day.day)
             else:
                 month, number = "date", "?"
             chip.html(
@@ -693,7 +805,7 @@ with tasks_tab:
             if not task["due"]:
                 due = ":orange[No due date yet · set it in the menu]"
             elif task["completed"]:
-                due = f":gray[Was due {date.fromisoformat(task['due']):%a}]"
+                due = f":gray[Was due {day_name(date.fromisoformat(task['due']))}]"
             else:
                 # The chip on the left shows the date; the row says how far away it is.
                 when = relative_due(task["due"])
@@ -711,11 +823,14 @@ with tasks_tab:
                 effort = f" · ~{minutes} min" + (" (learned)" if basis.startswith("learned") else "")
             else:
                 effort = ""
-            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{effort}]")
+            by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
+            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 assignment = task["category"] == "assignment"
                 tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
                 with tabs[0]:
+                    if task.get("extracted_by") == "model":
+                        st.caption("Found by Gemini in this sentence of the email (checked by the app):")
                     st.caption(task["excerpt"])
                     if task["review"]:
                         st.warning(task["review"], icon=":material/flag:")
@@ -728,7 +843,8 @@ with tasks_tab:
                             st.link_button("Open link from email", task["link"], icon=":material/link:")
                     if link := source_link(task):
                         st.link_button(link[0], link[1], icon=":material/open_in_new:")
-                    new_due = st.date_input("Due date", value=task["due"], key=f"due-{key}")
+                    current = date.fromisoformat(task["due"]) if task["due"] else None
+                    new_due = date_field("Due date", current, f"due-{key}")
                     if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
                         if update_task_due(database, task, new_due):
                             log(f"Deadline updated · {task['title']} · {new_due}")
@@ -819,26 +935,131 @@ with tasks_tab:
                     if task["source_subject"] != "Manual entry":
                         st.caption("Future imports of this notice will use your correction.")
 
+def block_lines(blocks: list[dict], default_day: str) -> None:
+    """Study blocks grouped under a heading for each day."""
+    by_day: dict[str, list[dict]] = {}
+    for block in blocks:
+        by_day.setdefault(block.get("day", default_day), []).append(block)
+    for day, day_blocks in sorted(by_day.items()):
+        st.html(f"<p class='ss-day-head'>{short_day(day)}</p>")
+        for block in day_blocks:
+            when, what = st.columns([0.3, 0.7])
+            when.html(f"<span class='ss-time'>{block['start']}–{block['end']}</span>")
+            detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
+            estimate_note = f" · {safe(block['estimate'])}" if block.get("estimate") else ""
+            what.markdown(f"{safe(block['title'])}{detail}  \n:gray[due {short_day(block['due'])}{estimate_note}]")
+
+
+# Daily / weekly / monthly views: deadlines from Tasks and blocks from confirmed plans.
+with calendar_tab:
+    scale = st.segmented_control("Range", ["Day", "Week", "Month"], default="Week", key="cal-scale",
+                                 label_visibility="collapsed") or "Week"
+    focus = st.session_state.setdefault("cal-focus", DEMO_DATE)
+
+    def move(step: int) -> None:
+        """Previous / Next by one day, week, or month; 0 returns to today."""
+        current = st.session_state["cal-focus"]
+        if step == 0:
+            st.session_state["cal-focus"] = DEMO_DATE
+        elif scale == "Month":
+            month = current.month - 1 + step
+            st.session_state["cal-focus"] = date(current.year + month // 12, month % 12 + 1, 1)
+        else:
+            st.session_state["cal-focus"] = current + timedelta(days=step * (1 if scale == "Day" else 7))
+
+    back, now, forward = st.columns(3)
+    back.button("Previous", icon=":material/chevron_left:", key="cal-prev", on_click=move, args=(-1,), width="stretch")
+    now.button("Today", key="cal-today", on_click=move, args=(0,), width="stretch")
+    forward.button("Next", icon=":material/chevron_right:", key="cal-next", on_click=move, args=(1,), width="stretch")
+    confirmed = confirmed_plans(database)
+    blocks_on: dict[str, list[dict]] = {}
+    for session in confirmed:
+        for block in session["blocks"]:
+            blocks_on.setdefault(block.get("day", session["day"]), []).append(block)
+    due_on: dict[str, list[dict]] = {}
+    for task in all_tasks:
+        if task["due"]:
+            due_on.setdefault(task["due"], []).append(task)
+
+    def cell(day: date, *, out: bool = False, limit: int = 4) -> str:
+        key = day.isoformat()
+        items = [
+            f"<span class='ss-cal-due{' done' if t['completed'] else ''}' title='{html.escape(t['title'])}'>"
+            f"⚑ {html.escape(t['title'])}</span>" for t in due_on.get(key, [])
+        ] + [
+            f"<span class='ss-cal-block' title='{html.escape(b['title'])}'>{b['start']} {html.escape(b['title'])}</span>"
+            for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
+        ]
+        more = f"<span style='color:#475467'>+{len(items) - limit} more</span>" if len(items) > limit else ""
+        classes = "ss-cal-day" + (" today" if day == DEMO_DATE else "") + (" out" if out else "")
+        return f"<div class='{classes}'><span class='ss-cal-n'>{day.day}</span>{''.join(items[:limit])}{more}</div>"
+
+    if scale == "Day":
+        st.html(f"<p class='ss-plan-head'>{day_name(focus, False)}, {month_name(focus, False)} {focus.day}</p>")
+        due_today = due_on.get(focus.isoformat(), [])
+        st.caption("Due")
+        if not due_today:
+            st.caption(":gray[Nothing due.]")
+        for task in due_today:
+            mark = "~~" if task["completed"] else ""
+            st.markdown(f"{mark}{safe(task['title'])}{mark} :gray[· {source_label(task)}]")
+        st.caption("Study plan")
+        today_blocks = blocks_on.get(focus.isoformat(), [])
+        if today_blocks:
+            block_lines(today_blocks, focus.isoformat())
+        else:
+            st.caption(":gray[No confirmed study blocks. Ask in chat to plan this day.]")
+    elif scale == "Week":
+        monday = focus - timedelta(days=focus.weekday())
+        days = [monday + timedelta(days=i) for i in range(7)]
+        st.html(f"<p class='ss-plan-head'>Week of {month_name(monday)} {monday.day}</p>")
+        st.html(
+            "<div class='ss-week'>"
+            + "".join(f"<div class='ss-cal-dow'>{day_name(d)}</div>" for d in days)
+            + "".join(cell(d, limit=6) for d in days)
+            + "</div>"
+        )
+        minutes = sum(
+            (datetime.strptime(b["end"], "%H:%M") - datetime.strptime(b["start"], "%H:%M")).seconds // 60
+            for d in days for b in blocks_on.get(d.isoformat(), [])
+        )
+        st.caption(f"⚑ deadline · blue = confirmed study block · {minutes / 60:g} h of study planned this week")
+    else:
+        first = focus.replace(day=1)
+        grid_start = first - timedelta(days=first.weekday())
+        days = [grid_start + timedelta(days=i) for i in range(42)]
+        if days[35].month != first.month:
+            days = days[:35]
+        st.html(f"<p class='ss-plan-head'>{month_name(first, False)} {first.year}</p>")
+        st.html(
+            "<div class='ss-month'>"
+            + "".join(f"<div class='ss-cal-dow'>{day_name(d)}</div>" for d in days[:7])
+            + "".join(cell(d, out=d.month != first.month, limit=2) for d in days)
+            + "</div>"
+        )
+        month_due = [t for t in all_tasks if t["due"] and t["due"][:7] == first.isoformat()[:7]]
+        st.caption(f"{len(month_due)} deadline(s) in {month_name(first, False)} · {sum(t['completed'] for t in month_due)} done")
+
 with plan_tab:
     plan = latest_plan(database)
     if plan is None:
-        st.caption("No study plan yet. Ask in chat: “I have two hours this weekend. Make a study plan.”")
+        st.caption("No study plan yet. Ask in chat: “I have two hours on Saturday. Make a study plan.”")
     else:
         label, color = PLAN_STATUS.get(plan["status"], (plan["status"], "gray"))
-        st.badge(label, color=color)
-        st.html(f"<p class='ss-plan-head'>{short_day(plan['day'])} · from {plan['start']}</p>")
-        st.caption(f"{plan['minutes']} min · Eastern time")
+        st.badge(f"Plan #{plan['id']} · {label}", color=color)
+        days = plan.get("days") or [plan["day"]]
+        span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
+        st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
+        st.caption("Eastern time · earliest deadline first · steps and estimates from your tasks · protected time kept free")
+        for because in plan.get("because", []):
+            st.info(f"Why this revision: {because}", icon=":material/sync_problem:")
         with st.container(border=True):
             if not plan["blocks"]:
                 st.caption("No study blocks.")
-            for block in plan["blocks"]:
-                when, what = st.columns([0.3, 0.7])
-                when.html(f"<span class='ss-time'>{block['start']}–{block['end']}</span>")
-                detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
-                estimate_note = f" · {safe(block['estimate'])}" if block.get("estimate") else ""
-                what.markdown(f"{safe(block['title'])}{detail}  \n:gray[due {short_day(block['due'])}{estimate_note}]")
-        for window in plan.get("protected", []):
-            st.caption(f"🔒 {safe(window['label'])} {window['start']}–{window['end']} kept free")
+            block_lines(plan["blocks"], plan["day"])
+        windows = sorted({(w["label"], w["start"], w["end"]) for w in plan.get("protected", [])})
+        for label_, start_, end_ in windows:
+            st.caption(f"🔒 {safe(label_)} {start_}–{end_} kept free")
         if plan["conflicts"]:
             st.caption("Not scheduled")
             for conflict in plan["conflicts"]:
@@ -846,33 +1067,33 @@ with plan_tab:
 
         status = plan["status"]
         if status == "draft":
-            st.caption("Earliest deadline first · steps and estimates from your tasks · protected time kept free.")
-            if any(saved["day"] == plan["day"] for saved in confirmed_plans(database)):
-                st.caption("Confirming replaces the saved plan for this date.")
-            confirm, cancel = st.columns(2)
-            if confirm.button("Confirm plan", type="primary", key=f"confirm-{plan['id']}", width="stretch"):
-                log(f"Plan {resolve_plan(database, plan['id'], approve=True)}")
-                st.rerun()
-            if cancel.button("Cancel draft", key=f"cancel-{plan['id']}", width="stretch"):
-                log(f"Plan {resolve_plan(database, plan['id'], approve=False)}")
-                st.rerun()
+            if plan.get("replaces_plan_id"):
+                st.caption(f"Approving replaces plan #{plan['replaces_plan_id']}; it stays in force if you reject this.")
+            elif any(plan_days_overlap(saved, plan) for saved in confirmed_plans(database)):
+                st.caption("Approving replaces the confirmed plan for these days.")
+            approve, reject = st.columns(2)
+            approve.button("Approve plan", type="primary", key=f"approve-{plan['id']}", width="stretch",
+                           on_click=decide_plan, args=(plan["id"], True))
+            reject.button("Reject", key=f"reject-{plan['id']}", width="stretch",
+                          on_click=decide_plan, args=(plan["id"], False))
         elif status == "stale":
             st.warning(f"These tasks changed after the draft was made: {', '.join(plan['changed_tasks'])}.")
-            if st.button("Replan this session", type="primary", key=f"replan-{plan['id']}", width="stretch"):
+            if st.button("Replan", type="primary", key=f"replan-{plan['id']}", width="stretch"):
                 revised = replan_stale(database, plan["id"])
-                log(f"Replan · {revised['status'].replace('_', ' ')}")
+                log(f"Replan · build_plan → {revised['status'].replace('_', ' ')}", "build_plan")
                 if revised["status"] in ("draft", "plan_changed"):
                     st.rerun()
-                st.info(describe_plan(revised, "Replan this session"))
+                st.info(describe_plan(revised))
 
     saved = confirmed_plans(database)
     if saved:
         with st.expander(f"Confirmed sessions ({len(saved)})"):
             for session in reversed(saved):
-                st.markdown(f"**{short_day(session['day'])}**")
-                for block in session["blocks"]:
+                st.markdown(f"**Plan #{session['id']}**")
+                for block in sorted(session["blocks"], key=lambda b: (b.get("day", session["day"]), b["start"])):
                     detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
-                    st.markdown(f":gray[{block['start']}–{block['end']}] {safe(block['title'])}{detail}")
+                    when = short_day(block.get("day", session["day"]))
+                    st.markdown(f":gray[{when} {block['start']}–{block['end']}] {safe(block['title'])}{detail}")
 
     # Study preferences: the planner applies these instead of asking.
     with st.expander("Study preferences"):
@@ -915,13 +1136,31 @@ with plan_tab:
                     log(f"Preferences saved · {len(rows)} protected time(s)")
                     st.rerun()
 
+# The activity panel: each tool call, what was extracted or saved, and what waits for the student.
 with activity_tab:
-    if not activity:
-        st.caption("Imports, tool calls, checks, and plan decisions appear here.")
-    with st.container(height=420 if len(activity) > 10 else "content", border=False):
-        for stamp, text in activity:
-            st.markdown(f":gray[{stamp}]  {safe(text)}")
-    trace = st.session_state.get("latest_tool_trace", [])
-    if trace:
-        with st.expander("Latest tool trace"):
-            st.code("\n".join(f"{tool} · {status}" for tool, status in trace), language=None)
+    waiting = latest_plan(database)
+    pending = []
+    if waiting is not None and waiting["status"] == "draft":
+        pending.append(f"Plan #{waiting['id']} waits for your approval (chat or Plan tab).")
+    if st.session_state.get("pending_title"):
+        pending.append(f"The assistant asked for the due date of “{st.session_state['pending_title']}”.")
+    if st.session_state.get("pending_plan"):
+        pending.append("The assistant asked how much time you have.")
+    flagged = [t for t in open_tasks if t["review"]]
+    if flagged:
+        pending.append(f"{len(flagged)} saved task(s) flagged for you to check (Tasks → Check).")
+    if pending:
+        st.markdown("**Waiting for you**")
+        for line in pending:
+            st.markdown(f"- {safe(line)}")
+    entries = recent_activity(database)
+    if not entries:
+        st.caption("Syncs, tool calls (list_gmail_messages, extract_action_items, upsert_task, retrieve_context, "
+                   "build_plan), checks, and your decisions appear here.")
+    with st.container(height=460 if len(entries) > 12 else "content", border=False):
+        for entry in entries:
+            text = html.escape(entry["text"])
+            if entry["kind"] in TOOL_NAMES:
+                text = re.sub(r"^(\w+)\(", r"<code>\1</code>(", text)
+            css = {"turn": "ss-act ss-act-turn", "approval": "ss-act ss-act-wait", "question": "ss-act ss-act-wait"}
+            st.html(f"<div class='{css.get(entry['kind'], 'ss-act')}'><span style='color:#667085'>{entry['at']}</span> · {text}</div>")
