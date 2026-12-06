@@ -193,6 +193,10 @@ ERRORS = {
     "no_key": "A Gemini free-tier API key is required to use chat.",
 }
 DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE})[.!]?"
+# "make me a study plan", "plan my weekend", "I need a schedule": a request for a new plan, not a question about one.
+PLAN_REQUEST = (r"\b(?:study\s+plan|plan\s+(?:my|study|out|for|this|next|the)\b|"
+                r"(?:make|build|create|draft|need|want)\b[^.?!]{0,30}\b(?:plan|schedule)\b)")
+PLAN_QUESTION = r"\s*(?:what|is|are|show|when|did|does|where|which)\b"
 
 
 def run_turn(
@@ -252,6 +256,12 @@ def run_turn(
         for candidate_id, candidate in list(workflow.candidates.items()):
             if candidate["kind"] == "chat" and candidate_id not in workflow.outcomes:
                 workflow.upsert_task(candidate_id)
+    if (workflow.plan is None and workflow.planning_context_read and re.search(PLAN_REQUEST, message, re.I)
+            and not re.match(PLAN_QUESTION, message, re.I)):
+        # The model read the tasks for a plan but stopped before build_plan: call it, so the student gets
+        # the draft or the "how much time?" question instead of only a task list.
+        workflow.driver = "app"
+        workflow.build_plan((parse_availability(message) or {}).get("day") or "weekend", "")
     if workflow.listed or workflow.personal:  # The student asked to check mail in chat: finish whatever the model skipped.
         finish_sync(workflow)
         turn.report = sync_report(workflow)
