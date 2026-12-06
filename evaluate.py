@@ -1,4 +1,5 @@
-"""Evaluate extraction, the live agent path (--live), and the offline test suite (--tests)."""
+"""Evaluate extraction, the live agent path (--live), the Gemini extraction and school-mail screen (--llm),
+and the offline test suite (--tests)."""
 
 import argparse
 import json
@@ -18,26 +19,52 @@ def ratio(hits: int, total: int) -> float | None:
     return round(hits / total, 4) if total else None
 
 
-def grade() -> dict:
-    """Compare extracted tasks with the labels: task found, date, link, category, and review flag."""
+def find_label_match(label_title: str, by_key: dict[str, dict]) -> tuple[str | None, bool]:
+    """The predicted task for a label: the same normalized title, or else (loose) a title that contains the
+    label's, or that the label contains, or that shares at least half the label's words. A model names
+    tasks in its own words ("Homework 3 submission" for "Homework 3"); the rule parser copies them."""
+    key = title_key(label_title)
+    if key in by_key:
+        return key, False
+    words = set(key.split())
+    numbers = {word for word in words if any(ch.isdigit() for ch in word)}
+    for other in by_key:
+        other_words = set(other.split())
+        if not numbers <= other_words:  # "Homework 3" is never "Homework 4".
+            continue
+        if key in other or other in key or (words and len(words & other_words) * 2 >= len(words)):
+            return other, True
+    return None, False
+
+
+def grade(predictions: dict[int, list[dict]] | None = None) -> dict:
+    """Compare extracted tasks with the labels: task found, date, link, category, and review flag.
+
+    predictions: {case number: tasks} from another extractor (the Gemini path); by default the rule parser.
+    """
     cases = json.loads(BENCHMARK.read_text(encoding="utf-8"))
     counts = dict.fromkeys(
         ["labeled", "predicted", "matched", "dates", "dates_ok", "links", "links_ok", "category_ok",
-         "flags", "flags_caught", "unflagged", "false_flags"], 0,
+         "flags", "flags_caught", "unflagged", "false_flags", "loose"], 0,
     )
     misses = []
     for number, case in enumerate(cases, start=1):
-        predicted = extract_tasks(f"case-{number}", case["subject"], case["text"])
+        if predictions is None:
+            predicted = extract_tasks(f"case-{number}", case["subject"], case["text"])
+        else:
+            predicted = predictions.get(number, [])
         by_key = {title_key(task["title"]): task for task in predicted}
         counts["labeled"] += len(case["tasks"])
         counts["predicted"] += len(predicted)
         problems = []
         for label in case["tasks"]:
-            task = by_key.pop(title_key(label["title"]), None)
-            if task is None:
+            key, loose = find_label_match(label["title"], by_key)
+            if key is None:
                 problems.append(f"missed {label['title']!r}")
                 continue
+            task = by_key.pop(key)
             counts["matched"] += 1
+            counts["loose"] += loose
             if label["due"] is not None:
                 counts["dates"] += 1
                 counts["dates_ok"] += task["due"] == label["due"]
@@ -67,6 +94,7 @@ def grade() -> dict:
         "labeled_tasks": counts["labeled"],
         "predicted_tasks": counts["predicted"],
         "matched_tasks": counts["matched"],
+        "loose_title_matches": counts["loose"],
         "precision": ratio(counts["matched"], counts["predicted"]),
         "recall": ratio(counts["matched"], counts["labeled"]),
         "explicit_date_accuracy": ratio(counts["dates_ok"], counts["dates"]),
@@ -88,11 +116,23 @@ if __name__ == "__main__":
         "--live", action="store_true",
         help="Run the end-to-end agent cases against Gemini and save evaluation/agent_results.json.",
     )
+    cli.add_argument(
+        "--llm", action="store_true",
+        help="Run the 50-email benchmark through Gemini extraction and the school-mail screen set through "
+             "Gemini (about 10 requests); saves evaluation/llm_results.json.",
+    )
     cli.add_argument("--trials", type=int, default=2, help="Trials per agent case (default 2).")
     cli.add_argument("--delay", type=float, default=4.0, help="Seconds between live calls (free-tier pacing).")
     cli.add_argument("--cases", nargs="*", help="Run only these agent case IDs.")
     args = cli.parse_args()
     print(json.dumps(grade(), indent=2))
+    if args.llm:
+        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+            raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --llm.")
+        from evaluation.llm_eval import evaluate_llm
+
+        report = evaluate_llm(delay=args.delay)
+        print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
     if args.live:
         if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
             raise SystemExit("Set GEMINI_API_KEY from a free-tier Gemini project to run --live.")
