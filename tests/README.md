@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (150 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite (155 tests). Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
@@ -14,7 +14,7 @@ python -m unittest discover    # this suite only, from the repository root
 | File | Covers |
 | --- | --- |
 | `test_secretary.py` | The sync workflow in order (list → extract → upsert), the app finishing steps the model skipped, the same tools without a model, lookups for the right week only, chat creation that waits for one clear date, forged candidate ids refused, chat titles without the add verb or date, tool calls kept when a later request fails, a lookup or a missing mailbox still answered when the model stops after the tool, and the activity log. |
-| `test_llm_extractor.py` | Model extraction verified against the email (formats the rules miss, invented tasks and wrong dates rejected, relative and zone-shifted dates flagged, injected links flagged, batching), the rule fallback when the model fails, the extractor running inside an agent-driven sync, and the planning model never seeing an email body. |
+| `test_llm_extractor.py` | Model extraction verified against the email (formats the rules miss, invented tasks and wrong dates rejected, relative and zone-shifted dates flagged, ISO timestamps read by code, impossible or zoneless dates left for the student, a named task without a usable date kept, the email's one link given only to a lone task, injected links flagged, batching), the rule fallback when the model fails, the extractor running inside an agent-driven sync, and the planning model never seeing an email body. |
 | `test_planning.py` | No draft without a time budget from the student (a budget the model invents is ignored), `build_plan` waiting for `retrieve_context`, invalid budgets naming the failed check, replies in English, spoken budgets ("two hours", "half an hour"), week plans placing work before each deadline, stale drafts, rejected drafts staying rejected, and conflicts: a moved or new deadline producing a revision with reasons while the confirmed plan stays until approved. |
 | `test_release.py` | Public schedule parsing and the snapshot fallback when offline, completed tasks left out of lookups, benchmark targets (the proposal's recall, precision, date, and link accuracy), no writes from in-chat approval or unrequested creation, and one confirmed plan per day. |
 | `test_agent_eval.py` | The live-eval graders replayed with scripted models, blocked unrequested writes, the output check replacing or blocking unsupported dates, and false-premise answers (no saved task that day, another task that day, a date outside the period looked up). |

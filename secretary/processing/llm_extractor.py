@@ -17,6 +17,7 @@ produce a task that still has to quote the email; they cannot call tools or conf
 import json
 import os
 import re
+from collections import Counter
 from datetime import date, timedelta
 from typing import Literal
 
@@ -30,7 +31,7 @@ from secretary.config import (
     GEMINI_BACKUP_MODEL,
     GEMINI_MODEL,
 )
-from secretary.processing.dates import MONTHS, ZONES, infer_year, short_date
+from secretary.processing.dates import MONTHS, ZONES, infer_year, parse_deadline, short_date
 from secretary.processing.email_parser import URL, gmail_link, link_problem
 
 
@@ -57,7 +58,10 @@ INSTRUCTIONS = (
     "date; the category (assignment = coursework to do, payment, appointment = a meeting, exam or session at "
     "a time, deadline = registration, forms and other administrative cut-offs); and evidence: the sentence or "
     "table row containing the title and the date, copied character for character. Set change to true when "
-    "the email moves an earlier deadline. Return an empty list when an email has no deadline."
+    "the email moves an earlier deadline. If an email names a task but gives no usable date (no date, 'TBD', "
+    "an impossible date, or wording that names no single day, such as 'this week' or 'next week'), still "
+    "return the task with due null; the student will be asked for the date. Return an empty list when an "
+    "email names no assignment, exam, payment, appointment, form, or other obligation."
 )
 
 
@@ -134,6 +138,22 @@ def stated_dates(text: str) -> set[tuple[int, int]]:
     return {(m, d) for m, d in found if 1 <= m <= 12 and 1 <= d <= 31}
 
 
+# An ISO date or timestamp written in the email ("2026-12-07T02:30:00Z"). Code reads it exactly, time zone
+# included, so the model's date is never needed for it.
+ISO_WRITTEN = r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?![\w:])"
+
+
+def stated_days(text: str) -> set[date]:
+    """The real dates among the stated (month, day) pairs; an impossible one such as Feb 30 is left out."""
+    days = set()
+    for month, day in stated_dates(text):
+        try:
+            days.add(infer_year(month, day))
+        except ValueError:
+            continue
+    return days
+
+
 OTHER_ZONES = sorted((name for name, zone in ZONES.items() if zone != "America/New_York"), key=len, reverse=True)
 
 
@@ -143,9 +163,12 @@ def other_zone(text: str) -> bool:
 
 
 def verify(
-    task: ProposedTask, message: tuple[str, str, str], index: int, *, gmail: bool = True
+    task: ProposedTask, message: tuple[str, str, str], index: int, *, gmail: bool = True, alone: bool = True
 ) -> tuple[dict | None, str | None]:
-    """Turn a proposed task into a record, or reject it with the reason."""
+    """Turn a proposed task into a record, or reject it with the reason.
+
+    alone: the only task proposed for this email. Only then may it take the email's one link when its own
+    sentence has none (an email with a lab and a survey must not give the survey's link to the lab)."""
     message_id, subject, body = message
     evidence = " ".join(task.evidence.split())
     if not evidence or len(evidence) > 500:
@@ -156,11 +179,15 @@ def verify(
     if not title or not title_in(title, f"{evidence} {subject}"):
         return None, f"{task.title!r}: title is not in the evidence"
     due, review = task.due, None
-    if due is not None and abs((due - DEMO_DATE).days) > 366:
+    written = re.findall(ISO_WRITTEN, evidence)
+    if len(written) == 1:  # An ISO date in the email: code reads it, time zone included, whatever the model said.
+        due, why = parse_deadline(written[0])
+        review = f"{why}; set it yourself" if why else None
+    elif due is not None and abs((due - DEMO_DATE).days) > 366:
         due, review = None, "Unclear date: the AI's date is more than a year away; set it yourself"
     elif due is not None:
         stated = stated_dates(evidence)
-        gaps = {abs((due - infer_year(m, d)).days) for m, d in stated}
+        gaps = {abs((due - day).days) for day in stated_days(evidence)}
         if stated and 0 in gaps:
             pass
         elif stated and 1 in gaps and other_zone(evidence):  # Converting to Eastern can move the date by a day.
@@ -170,15 +197,16 @@ def verify(
         else:
             review = f"Relative date: the AI read the wording as {short_date(due)}; check it"
     else:
-        stated = stated_dates(evidence)
-        if len(stated) == 1:  # The model left it out, but the email states one date: take it from the text.
-            month, day = next(iter(stated))
-            due = infer_year(month, day)
+        stated, days = stated_dates(evidence), stated_days(evidence)
+        if len(stated) == 1 and len(days) == 1:  # The model left it out, but the email states one date: take it.
+            due = next(iter(days))
+        elif stated and not days:
+            review = "Invalid date: the email's date does not exist; set it yourself"
         else:
             review = "Unclear date: no exact date in the email; set it yourself"
     links = re.findall(URL, evidence)
     message_links = re.findall(URL, body)
-    link = links[0] if links else (message_links[0] if len(message_links) == 1 else None)
+    link = links[0] if links else (message_links[0] if alone and len(message_links) == 1 else None)
     problem = link_problem(link, task.category)
     return {
         # Gmail tasks link to the original email; sample emails keep the rule parser's id scheme.
@@ -228,11 +256,14 @@ def extract_with_model(
     results = {message[0]: {"records": [], "rejected": []} for message in messages}
     by_id = {message[0]: message for message in messages}
     for start in range(0, len(messages), EXTRACT_BATCH):
-        for task in ask_model(messages[start:start + EXTRACT_BATCH], model, corrections):
+        proposed = ask_model(messages[start:start + EXTRACT_BATCH], model, corrections)
+        per_email = Counter(task.message_id for task in proposed)
+        for task in proposed:
             entry = results.get(task.message_id)
             if entry is None:
                 continue  # An id that was not in this batch.
-            record, reason = verify(task, by_id[task.message_id], len(entry["records"]), gmail=gmail)
+            record, reason = verify(task, by_id[task.message_id], len(entry["records"]), gmail=gmail,
+                                    alone=per_email[task.message_id] == 1)
             if record is None:
                 entry["rejected"].append(reason)
             elif not any(r["title"].casefold() == record["title"].casefold() for r in entry["records"]):
