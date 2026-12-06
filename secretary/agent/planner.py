@@ -52,9 +52,13 @@ ATTACHED_MINUTES = r"(\d{2})(?:m\b|mins?\b|\b)"
 MERIDIEM = r"(a\.?\s?m\b\.?|p\.?\s?m\b\.?)"
 TIME_OF_DAY = r"(\d{1,2})(?::([0-5]\d))?\s*" + MERIDIEM + "?"
 TIME_RANGE = re.compile(
-    r"(?<![\d:.])" + TIME_OF_DAY + r"\s*(?:to|-|–|until|till)\s*" + TIME_OF_DAY + r"(?![\d:])", re.I
+    r"(?<![\d:.])(?:between\s+)?" + TIME_OF_DAY + r"\s*(?:to|-|–|until|till|and)\s*" + TIME_OF_DAY + r"(?![\d:])",
+    re.I,
 )
 ONE_TIME = re.compile(r"(?<![\d:.])" + TIME_OF_DAY + r"(?![\d:])", re.I)
+# A time the session must end by: "done before 5pm", "I must leave by 6pm", "no later than 21:00".
+# "Not before 10am" is a start time, so a negated "before" is not one.
+END_TIME = re.compile(r"\b(?<!not )(?:before|by|until|till|til|no later than)\s+(?:" + TIME_OF_DAY + r"(?![\d:])|(noon))", re.I)
 
 
 def clock_minutes(hour: str, minute: str | None, meridiem: str | None) -> int | None:
@@ -67,10 +71,13 @@ def clock_minutes(hour: str, minute: str | None, meridiem: str | None) -> int | 
     return hour * 60 + minute if hour <= 23 else None
 
 
-def read_clock(text: str) -> tuple[int | None, int | None]:
-    """(start, session length), both in minutes, from a time of day ("from 9am") or a range ("10:00 to
-    12:00", "2-4pm"). Numbers without a colon or am/pm on either side are not read as times."""
+def read_clock(text: str) -> tuple[int | None, int | None, int | None]:
+    """(start, session length, end), in minutes, from a time of day ("from 9am"), a range ("10:00 to
+    12:00", "2-4pm", "between 1 and 3pm"), or a time to finish by ("done before 5pm"). Numbers without a
+    colon or am/pm on either side are not read as times."""
     for match in TIME_RANGE.finditer(text):
+        if " and" in match[0].lower() and not match[0].lower().startswith("between"):
+            continue  # "and" joins a range only after "between": "2 hours and 30 minutes" is not one.
         hour1, minute1, meridiem1, hour2, minute2, meridiem2 = match.groups()
         if not (minute1 or meridiem1 or minute2 or meridiem2):
             continue
@@ -79,14 +86,23 @@ def read_clock(text: str) -> tuple[int | None, int | None]:
         if start is not None and end is not None and start >= end and meridiem2 and not meridiem1:
             start = clock_minutes(hour1, minute1, None)  # "11 to 1pm": the start is 11:00
         if start is not None and end is not None and end > start:
-            return start, end - start
+            return start, end - start, None
+    finish, finish_span = None, None
+    if match := END_TIME.search(text):
+        hour, minute, meridiem, noon = match.groups()
+        finish = 12 * 60 if noon else clock_minutes(hour, minute, meridiem) if (minute or meridiem) else None
+        if finish is not None:
+            finish_span = match.span()
     for match in ONE_TIME.finditer(text):
+        if finish_span and finish_span[0] <= match.start() < finish_span[1]:
+            continue  # The time to finish by is not a start time.
         hour, minute, meridiem = match.groups()
         if (minute or meridiem) and (value := clock_minutes(hour, minute, meridiem)) is not None:
-            return value, None
-    if re.search(r"\bnoon\b", text):
-        return 12 * 60, None
-    return None, None
+            return value, None, finish
+    noon = re.search(r"\bnoon\b", text)
+    if noon and not (finish_span and finish_span[0] <= noon.start() < finish_span[1]):
+        return 12 * 60, None, finish
+    return None, None, finish
 
 
 def parse_availability(text: str) -> dict | None:
@@ -100,7 +116,8 @@ def parse_availability(text: str) -> dict | None:
         ((minutes, start) for pattern, minutes, start in PARTS_OF_DAY if re.search(pattern, lowered)), None
     )
     start = part_of_day[1] if part_of_day else None
-    clock_start, clock_span = read_clock(lowered)
+    clock_start, clock_span, finish = read_clock(lowered)
+    stated = True  # Whether the student gave an amount of time rather than a part of the day.
     if re.search(r"\bhalf an hour\b", lowered):
         minutes = 30
     elif match := re.search(HOURS, lowered):
@@ -115,9 +132,21 @@ def parse_availability(text: str) -> dict | None:
     elif clock_span:
         minutes = clock_span
     elif part_of_day:
-        minutes = part_of_day[0]
+        minutes, stated = part_of_day[0], False
+    elif finish is not None and clock_start is not None and finish > clock_start:
+        minutes = finish - clock_start  # "from 1pm, done by 5pm"
     else:
         return None
+    if finish is not None:
+        # The session ends by this time: start early enough, or shorten a part of the day to fit.
+        begin = clock_start if clock_start is not None else None
+        if begin is None and not stated and start is not None:
+            begin = int(start[:2]) * 60 + int(start[3:])
+        if begin is not None and finish > begin:
+            minutes = min(minutes, finish - begin)
+            clock_start = begin
+        elif begin is None and finish - minutes >= 0:
+            clock_start = finish - minutes
     if clock_start is not None:
         start = f"{clock_start // 60:02d}:{clock_start % 60:02d}"
     saturday = re.search(r"\bsat(?:urday)?\b", lowered)

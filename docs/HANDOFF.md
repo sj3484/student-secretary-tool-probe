@@ -55,7 +55,7 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 
 ## Next steps, in order
 
-1. **Walk through `docs/DEMO.md` with the real model** and screen-record it the night before as a fallback. The free tier is rate-limited: one sample sync is about 5 requests, so leave a minute between runs.
+1. **Walk through `docs/DEMO.md` with the real model** and screen-record it the night before as a fallback. The free tier is rate-limited: one sample sync is about 4 requests, so leave a minute between runs.
 2. **Design document**: check that both Mermaid diagrams render on GitHub; export a PDF from the Markdown if one is required.
 3. **Held-out extraction test**: have a teammate who has not read `secretary/processing/` write 15–20 new emails, run both the model and the rule extractor on them, and report the scores separately.
 4. **Gmail**: on each computer, create a Desktop OAuth client once, save it as `.local/gmail_client.json`, and add every signing-in address as a test user. The test mailbox `4995student@gmail.com` holds three `Student Secretary Test - …` emails. Another email with a look-alike payment link would show the Check badge (ask before sending it).
@@ -70,6 +70,6 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 
 - The demo date is fixed at 12/4; relative dates resolve against it.
 - Bodies of matching emails are sent to Gemini for extraction (the planning agent never sees them); a date the model infers from wording is saved but flagged Check.
-- One sample sync takes about 5 model requests, so the free tier often returns 429; the app then finishes the sync itself.
+- One sample sync takes about 4 model requests, so the free tier often returns 429; the app then finishes the sync itself.
 - The output check recognizes ISO, month-name, and slash dates; "the sixth" is not checked.
 - The Gmail OAuth app is in testing mode: only listed test users can sign in, and sign-in happens on the computer running the app.
