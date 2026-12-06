@@ -15,6 +15,44 @@ class SecretaryTest(unittest.TestCase):
     def setUp(self):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
 
+    def test_a_question_does_not_start_an_email_sync(self):
+        # The model lists mail while answering a question; the app must not import anything.
+        model = scripted(
+            [("retrieve_context", {"period": "this_week"})],
+            [("list_gmail_messages", {"query": "", "limit": 10})],
+            text="Nothing is due this week.",
+        )
+        turn = run_turn("What is due this week?", self.database, mailbox=Mailbox("sample"), model=model,
+                        extract_model=None)
+        self.assertEqual(list_tasks(self.database), [])
+        self.assertIsNone(turn.report)
+        self.assertNotIn("tasks added", turn.text)
+        refused = [e for e in turn.events if e["tool"] == "list_gmail_messages"]
+        self.assertEqual(refused[0]["result"], "refused · the student did not ask to check email")
+
+    def test_false_premise_question_does_not_read_mail(self):
+        import_sample_inbox(self.database)
+        before = list_tasks(self.database)
+        model = scripted(
+            [("retrieve_context", {"period": "all"})],
+            [("list_gmail_messages", {"query": "chemistry quiz", "limit": 10})],
+            text="No connected mailbox was found to verify the chemistry quiz date.",
+        )
+        turn = run_turn("My chemistry quiz is due 2026-12-11, right?", self.database, mailbox=Mailbox("sample"),
+                        model=model, extract_model=None)
+        self.assertEqual(list_tasks(self.database), before)
+        self.assertTrue(turn.text.startswith("None of your saved open tasks is due on the date you gave"))
+
+    def test_asking_to_check_email_in_chat_still_syncs(self):
+        for message in ("Check my email for new deadlines.", "Sync my inbox", "Any new emails?",
+                        "Can you read my Gmail and save the deadlines?"):
+            with self.subTest(message=message):
+                database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+                turn = run_turn(message, database, mailbox=Mailbox("sample"),
+                                model=scripted(*sync_steps(SAMPLE_IDS)), extract_model=None)
+                self.assertEqual(len(list_tasks(database)), 3)
+                self.assertIsNotNone(turn.report)
+
     def test_import_is_repeatable_and_preserves_uncertain_dates(self):
         self.assertEqual(import_sample_inbox(self.database), 3)
         self.assertEqual(import_sample_inbox(self.database), 0)

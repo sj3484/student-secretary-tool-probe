@@ -133,7 +133,8 @@ def build_agent(model) -> Agent:
 
     @agent.tool
     def list_gmail_messages(ctx: RunContext[Workflow], query: str = "", limit: int = 10) -> dict:
-        """List authorized course emails: source_id, subject, and link for each."""
+        """List authorized course emails: source_id, subject, and link for each. Only when the student
+        asks to check or sync email; otherwise it returns not_requested."""
         ctx.deps.calls.append(("list_gmail_messages", {"query": query, "limit": limit}))
         return ctx.deps.list_gmail_messages(query, limit)
 
