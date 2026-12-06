@@ -135,16 +135,8 @@ CATEGORIES = ("assignment", "payment", "appointment", "deadline")
 RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules"}
 
 
-def import_records(path: Path, records: list[dict], *, refresh_dates: bool = False) -> int:
-    on_conflict = "DO NOTHING"
-    if refresh_dates:
-        on_conflict = """
-            DO UPDATE SET
-              due = CASE WHEN tasks.due IS tasks.source_due THEN excluded.due ELSE tasks.due END,
-              source_due = excluded.source_due,
-              excerpt = excluded.excerpt
-            WHERE tasks.source_due IS NOT excluded.source_due OR tasks.excerpt != excluded.excerpt
-        """
+def import_records(path: Path, records: list[dict]) -> int:
+    """Insert new tasks. A row already saved under the same source_id is left as it is."""
     with closing(open_tasks(path)) as connection, connection:
         connection.executemany(
             """
@@ -152,8 +144,8 @@ def import_records(path: Path, records: list[dict], *, refresh_dates: bool = Fal
                                category, link, review, source_title, extracted_by)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
                     :category, :link, :review, :source_title, :extracted_by)
-            ON CONFLICT(source_id)
-            """ + on_conflict,
+            ON CONFLICT(source_id) DO NOTHING
+            """,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
         )
         return connection.total_changes

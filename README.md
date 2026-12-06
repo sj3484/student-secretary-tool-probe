@@ -48,12 +48,12 @@ Each layer imports only from the layers before it.
 
 | Layer | Folder | What it does | Main files |
 | --- | --- | --- | --- |
-| ① Get data | `secretary/sources/` | Fetch raw data. No parsing, no database. | `course_schedule.py` (course page + offline snapshot), `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails) |
-| ② Process data | `secretary/processing/` | Turn raw text into task records. | `llm_extractor.py` (model extraction with evidence checks), `email_parser.py` (rules), `schedule_parser.py`, `dates.py`, `dedupe.py` |
+| ① Get data | `secretary/sources/` | Fetch raw data. No parsing, no database. | `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails) |
+| ② Process data | `secretary/processing/` | Turn raw text into task records. | `llm_extractor.py` (model extraction with evidence checks), `email_parser.py` (rules), `dates.py`, `dedupe.py` |
 | ③ Store data | `secretary/storage/` | The only code that writes SQLite: tasks, plans with snapshots, steps, preferences, corrections, seen emails, activity. | `task_store.py` |
 | ④ Agent | `secretary/agent/` | The five tools, the agent loop, the scheduler, and output checks. | `tools.py`, `secretary_agent.py`, `planner.py`, `guardrails.py` |
 | ⑤ UI | `secretary/ui/` | Streamlit: chat with approval bar; Tasks, Calendar (Day/Week/Month), Plan, and Activity tabs. | `app.py` |
-| Glue | `secretary/pipeline.py`, `secretary/config.py` | Course schedule import, sample inbox import, sync window; settings. | |
+| Glue | `secretary/pipeline.py`, `secretary/config.py` | Merge-and-save, sample inbox import, sync window; settings. | |
 
 ```text
 app.py          Launcher: python -m streamlit run app.py  →  secretary/ui/app.py
@@ -146,7 +146,7 @@ preferences** in the Plan tab, the rest are in `secretary/config.py`.
 | Task with no due date | Listed as not scheduled |
 
 Each task's menu shows the supporting excerpt, the review reason, a link to its
-source (the original email, or the course schedule), a date editor, **Time**
+source (the original email), a date editor, **Time**
 and **Steps** (or **Suggest steps**), **Save correction** (later extractions of
 the same notice reuse the fix), and **Delete task**.
 

@@ -3,16 +3,11 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.error import URLError
-
-from secretary.pipeline import read_course_schedule
-from secretary.processing.schedule_parser import parse_course_schedule
 from evaluate import grade
 from secretary.agent.secretary_agent import run_turn
 from secretary.pipeline import import_sample_inbox
 from secretary.storage.task_store import (
     confirmed_plans,
-    import_records,
     list_tasks,
     resolve_plan,
     set_task_completion,
@@ -22,30 +17,6 @@ from tests.helpers import scripted
 
 
 class ReleaseTest(unittest.TestCase):
-    def test_public_schedule_parser_and_replay(self):
-        entries = "".join(
-            f'<tr><td>1</td><td>{day}</td><td>Class</td><td><span class="hw-due">{task} Due</span></td></tr>'
-            for day, task in (("Oct 5", "HW 1"), ("Nov 2", "HW 3"), ("Nov 16", "Project Proposal"), ("Dec 14", "Final Project"))
-        )
-        records = parse_course_schedule(f"<table>{entries}</table>")
-        self.assertEqual(records[-1]["due"], "2026-12-14")
-        with TemporaryDirectory() as directory:
-            database = Path(directory) / "tasks.sqlite3"
-            self.assertEqual(import_records(database, records, refresh_dates=True), 4)
-            self.assertEqual(import_records(database, records, refresh_dates=True), 0)
-            original = list_tasks(database)[0]
-            update_task_due(database, original, date(2026, 12, 15))
-            records[0]["due"] = "2026-10-06"
-            self.assertEqual(import_records(database, records, refresh_dates=True), 1)
-            edited = next(row for row in list_tasks(database) if row["source_id"] == original["source_id"])
-            self.assertEqual(edited["due"], "2026-12-15")
-
-    def test_network_failure_uses_snapshot(self):
-        with patch("secretary.sources.course_schedule.urlopen", side_effect=URLError("offline")):
-            tasks, mode = read_course_schedule()
-        self.assertEqual(mode, "snapshot")
-        self.assertIn("Final Project", [task["title"] for task in tasks])
-
     def test_completed_task_does_not_appear_in_open_memory(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"

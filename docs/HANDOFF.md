@@ -63,7 +63,7 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 ## Against the proposal
 
 - **Done**: the five tools and the multi-step workflow; read-only Gmail; extraction with a source excerpt and a confidence (high / needs review, with the reason); date and duplicate checks; retrieval before answering; reading tasks and preferences before planning; explaining conflicts and waiting for approval; turns that end in approve/reject or a clarifying question; chat plus daily/weekly/monthly views, steps, and an Activity panel (tool calls, what was extracted and saved, what is waiting for approval); the section 6 scenarios (duplicates, vague or changed dates, time zones, missing or suspicious payment links, plan conflicts, unavailable connections).
-- **Done differently**: a public course schedule plus snapshot instead of Canvas; `upsert_task` takes a candidate id instead of the candidate's fields; confidence is two levels with a reason, not a number; learning from corrections is a correction table plus examples given to the extraction model.
+- **Done differently**: no Canvas or course-page import; email (Gmail or the sample inbox) is the only data source (the course-schedule scraper was removed on 12/6); `upsert_task` takes a candidate id instead of the candidate's fields; confidence is two levels with a reason, not a number; learning from corrections is a correction table plus examples given to the extraction model.
 - **Not done**: Google Calendar export (a stretch goal).
 
 ## Known limitations (say these in the presentation)

@@ -40,7 +40,7 @@ from secretary.agent.guardrails import (
 )
 from secretary.agent.planner import describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, sync_report
-from secretary.config import DEMO_DATE, GEMINI_BACKUP_MODEL, GEMINI_MODEL
+from secretary.config import DEMO_DATE, GEMINI_BACKUP_MODEL, GEMINI_MODEL, MAX_CHAT_CHARS
 from secretary.processing.llm_extractor import default_model, extract_mode, fallback_errors
 from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
 
@@ -208,8 +208,8 @@ def run_turn(
 ) -> Turn:
     """One chat turn. `mailbox` is the connected inbox, if any, so "check my email" can sync."""
     message = message.strip()
-    if not message or len(message) > 500:
-        return Turn("Enter a message of 1–500 characters.")
+    if not message or len(message) > MAX_CHAT_CHARS:
+        return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
 

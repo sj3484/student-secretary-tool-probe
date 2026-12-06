@@ -3,8 +3,7 @@
 Started through app.py at the repository root. A sync (Gmail or the sample inbox) and every chat
 message go through the agent workflow in secretary.agent. The dashboard shows tasks with their steps,
 daily / weekly / monthly views, the study plan with Approve and Reject, and an activity panel that
-logs each tool call and anything waiting for the student. The course schedule (the proposal's
-Canvas fallback) is imported directly through secretary.pipeline.
+logs each tool call and anything waiting for the student.
 """
 
 import html
@@ -20,8 +19,8 @@ import streamlit as st
 from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
-from secretary.config import DEFAULT_DATABASE, DEMO_DATE
-from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window, import_course_schedule
+from secretary.config import DEFAULT_DATABASE, DEMO_DATE, MAX_CHAT_CHARS
+from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
@@ -227,9 +226,9 @@ def source_label(task: dict) -> str:
         return "Added in chat"
     if task["source_id"].startswith("gmail:"):
         return "Gmail"
-    if task["source_url"]:
-        return "Course schedule"
-    return "Email"
+    if task["source_id"].startswith("sample-"):
+        return "Sample email"
+    return "Earlier import"  # e.g. a course-schedule row saved before that source was removed
 
 
 def relative_due(value: str) -> str:
@@ -556,22 +555,28 @@ with today.container(horizontal=True, horizontal_alignment="right"):
         f"{short_date(DEMO_DATE)}, {DEMO_DATE.year}</span>"
     )
 
-# Data sources: Gmail (each student signs in with their own Google account, read-only),
-# the public course schedule, and the synthetic sample emails.
+# Data source: Gmail (each student signs in with their own Google account, read-only). The synthetic
+# sample inbox syncs from the same card, the same way, without a sign-in.
 with st.container(key="card-sources"):
     st.html("<p class='ss-card-title'>Data sources</p>")
-    gmail_col, course_col, sample_col = st.columns([1.6, 1, 1])
     account = gmail_account()
-    with gmail_col, st.container(key="tile-gmail"):
+    with st.container(key="tile-gmail"):
         if account is None:
             st.html(
                 "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF0F0'>✉️</span>Gmail</div>"
                 "<p class='ss-tile-text'>Not signed in. Sign in with your Google account to import deadlines "
-                "from course emails. Read-only: the app can never send or delete mail.</p>"
+                "from course emails, or sync the sample inbox to try it without signing in. "
+                "Read-only: the app can never send or delete mail.</p>"
             )
-            if st.button("Sign in with Google", icon=":material/login:", type="primary"):
-                sign_in_gmail()
-                st.rerun()
+            with st.container(horizontal=True):
+                if st.button("Sign in with Google", icon=":material/login:", type="primary"):
+                    sign_in_gmail()
+                    st.rerun()
+                if st.button(
+                    "Sync sample inbox", icon=":material/mail:",
+                    help="Three synthetic course emails, synced the same way as Gmail. No sign-in needed.",
+                ):
+                    run_sample_sync()
         else:
             initial = html.escape(account[:1].upper())
             avatar, who = st.columns([0.12, 0.88], vertical_alignment="center", gap="small")
@@ -592,6 +597,11 @@ with st.container(key="card-sources"):
                     )
                     if st.button("Read from this date", key="gmail-since-go", type="primary", disabled=since_day is None):
                         run_gmail_check(account, int(datetime.combine(since_day, datetime.min.time()).timestamp()))
+                if st.button(
+                    "Sync sample inbox", icon=":material/mail:",
+                    help="Three synthetic course emails, synced the same way as Gmail.",
+                ):
+                    run_sample_sync()
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
                     st.rerun()
@@ -609,32 +619,8 @@ with st.container(key="card-sources"):
                 + f" · filter: `{gmail_query()}`"
             )
             show_report(st.session_state.get("gmail_report"), account)
-        saved_slots = {"Gmail": st.empty()}
-    with course_col, st.container(key="tile-course"):
-        st.html(
-            "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#EDF2FF'>🎓</span>Course schedule</div>"
-            "<p class='ss-tile-text'>COMS 4995-15 homework and project deadlines from the public schedule.</p>"
-        )
-        if st.button("Import course schedule", icon=":material/school:"):
-            try:
-                with st.spinner("Reading the public course schedule…"):
-                    count, mode = import_course_schedule(database)
-                source = "live course schedule" if mode == "live" else "bundled course snapshot"
-                log(f"Course schedule import · {source} · {count} row(s) added or updated", "import")
-                st.toast(f"Imported from the {source}.", icon=":material/check:")
-            except (OSError, ValueError):
-                log("Course schedule import failed · saved tasks are still available", "error")
-                st.toast("The course schedule could not be read.", icon=":material/error:")
-        saved_slots["Course schedule"] = st.empty()
-    with sample_col, st.container(key="tile-sample"):
-        st.html(
-            "<div class='ss-tile-head'><span class='ss-tile-icon' style='background:#FFF9DB'>📨</span>Sample emails</div>"
-            "<p class='ss-tile-text'>Three synthetic course emails. The agent syncs them like Gmail.</p>"
-        )
-        if st.button("Sync sample inbox", icon=":material/mail:"):
-            run_sample_sync()
         show_report(st.session_state.get("sample_report"), None)
-        saved_slots["Email"] = st.empty()
+        saved_slots = {"Gmail": st.empty(), "Sample email": st.empty()}
     if st.session_state.get("gmail_setup_missing"):
         st.warning(
             "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
@@ -652,7 +638,7 @@ all_steps = list_steps(database)
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
     if saved:
-        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved</p>")
+        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {'the sample inbox' if label == 'Sample email' else label}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
@@ -705,7 +691,7 @@ with chat_col, st.container(key="card-chat"):
         if st.session_state.get("pending_title")
         else "Ask about deadlines, add a task, or plan study time"
     )
-    typed = st.chat_input(placeholder, max_chars=500)
+    typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS)
     question = (typed or st.session_state.pop("queued", None) or "").strip()
     if not messages and not question:
         suggestions.pills(
@@ -718,7 +704,7 @@ with chat_col, st.container(key="card-chat"):
             st.html(
                 "<div class='ss-empty'><h4>Hi! I keep track of your course deadlines.</h4>"
                 "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Bring in your deadlines</b> · "
-                "sync Gmail or the sample inbox, or import the course schedule. The agent lists the emails, "
+                "sync Gmail or the sample inbox. The agent lists the emails, "
                 "extracts each task with its source sentence, and saves it without duplicates.</span></div>"
                 "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask me</b> what is due, "
                 "or add a task with its due date.</span></div>"
@@ -772,7 +758,7 @@ with tasks_tab:
     )
     tasks = list_tasks(database, PERIODS[view or "All"])
     if not tasks:
-        st.caption("No tasks yet. Import the course schedule, load the sample emails, or add one in chat.")
+        st.caption("No tasks yet. Sync Gmail or the sample inbox, or add one in chat.")
     else:
         done = sum(task["completed"] for task in tasks)
         st.progress(done / len(tasks), text=f"{done} of {len(tasks)} complete")
