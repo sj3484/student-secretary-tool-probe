@@ -156,6 +156,36 @@ it (`secretary/README.md` lists every file).
 (`gemini-3.5-flash-lite`, falling back to `gemini-3.1-flash-lite` when the
 first is unavailable), Google OAuth client libraries for Gmail.
 
+**Model choice.** The course allows Gemini Flash or any model on OpenRouter and
+expects the agent to work on a free model. We use Gemini Flash-Lite on the free
+tier for both the chat agent and the email extractor, for four reasons:
+
+- **The model's job is narrow.** In chat it picks the next of five typed tools
+  and fills a few arguments (a period, a horizon, a candidate id, the student's
+  own words). In extraction it has no tools and returns task fields with a
+  verbatim evidence sentence, at temperature 0. Scheduling, date arithmetic,
+  duplicate checks, and approval are deterministic code (sections 4.3–4.6), so
+  the model never reasons about calendars or numbers. In the live evaluation
+  tool selection was correct in every graded trial of both runs, and the
+  failures we saw were mostly provider rate limits rather than wrong decisions
+  (section 6.2).
+- **Turns are short and frequent.** A trial took 1.5–2 model requests on
+  average and a sample-inbox sync about 5, with a median of 1.7–2.6 s per
+  trial. Latency and quota per request matter more here than peak capability.
+- **Anyone can run it.** A free Gemini Developer API key is enough, for users
+  and for graders. Pydantic AI's Google provider gives typed tool arguments and
+  request and tool-call limits without extra glue code.
+- **A fallback for outages.** `FallbackModel` switches to 3.1 Flash-Lite when
+  3.5 Flash-Lite is unavailable; both use the same instructions and tools.
+
+The tradeoff is the free tier's rate limits: most failed trials were HTTP 429
+(sections 6.2 and 8). A paid tier of the same model would remove these without
+code changes. An OpenRouter model would need a different Pydantic AI provider
+and a new evaluation run, which we have not done. Free-tier data terms also
+apply to the email bodies sent for extraction; `STUDENT_SECRETARY_EXTRACT=rules`
+keeps them on the computer (threat T7), and without any key the sync buttons
+still work with the rule extractor.
+
 ## 4. Components
 
 Each subsection says what was built, why, the alternatives we considered, and
