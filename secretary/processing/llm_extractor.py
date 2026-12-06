@@ -234,7 +234,9 @@ def examples(corrections: dict[str, dict] | None) -> str:
     if not corrections:
         return ""
     lines = [
-        f"- a task the extractor called {key!r} is named {fix['title']!r}" + (f" ({fix['category']})" if fix["category"] else "")
+        f"- a task the extractor called {key.split(' @ ')[0]!r}"
+        + (f" from {key.split(' @ ')[1]}" if " @ " in key else "")
+        + f" is named {fix['title']!r}" + (f" ({fix['category']})" if fix["category"] else "")
         for key, fix in list(corrections.items())[:10]
     ]
     return " The student corrected earlier extractions; name and categorize the same tasks the same way:\n" + "\n".join(lines)
