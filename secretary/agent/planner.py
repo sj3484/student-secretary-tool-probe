@@ -41,39 +41,88 @@ ENGLISH_NUMBER = {"an": 1, "a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "f
                   "eight": 8, "nine": 9, "ten": 10, "a couple of": 2, "couple of": 2, "a few": 3}
 HOURS = (
     r"(\d+(?:\.\d+)?|\b(?:a couple of|couple of|a few|an|a|one|two|three|four|five|six|"
-    r"seven|eight|nine|ten))\s*(?:hours?|hrs?|h\b)(\s+and a half)?"
+    r"seven|eight|nine|ten))\s*(?:hours?|hrs?|h(?=\d|\b))(\s+and a half)?"
 )
 MINUTES = r"(\d+)\s*(?:minutes?|mins?)"
+# Minutes added to an hour amount: "2 hours and 30 minutes", "2 hrs 15 mins", "1h30".
+EXTRA_MINUTES = r"\s*(?:and\s+)?(\d{1,2})\s*(?:minutes?|mins?)\b"
+ATTACHED_MINUTES = r"(\d{2})(?:m\b|mins?\b|\b)"
+
+# A time of day: "10:00", "9am", "9 a.m.", "9:30 pm". A bare number ("2") is not one.
+MERIDIEM = r"(a\.?\s?m\b\.?|p\.?\s?m\b\.?)"
+TIME_OF_DAY = r"(\d{1,2})(?::([0-5]\d))?\s*" + MERIDIEM + "?"
+TIME_RANGE = re.compile(
+    r"(?<![\d:.])" + TIME_OF_DAY + r"\s*(?:to|-|–|until|till)\s*" + TIME_OF_DAY + r"(?![\d:])", re.I
+)
+ONE_TIME = re.compile(r"(?<![\d:.])" + TIME_OF_DAY + r"(?![\d:])", re.I)
+
+
+def clock_minutes(hour: str, minute: str | None, meridiem: str | None) -> int | None:
+    """Minutes after midnight for 9, 9:30, 9am, or 9:30 p.m.; None when it is not a time of day."""
+    hour, minute = int(hour), int(minute or 0)
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem.lower().startswith("p") else 0)
+    return hour * 60 + minute if hour <= 23 else None
+
+
+def read_clock(text: str) -> tuple[int | None, int | None]:
+    """(start, session length), both in minutes, from a time of day ("from 9am") or a range ("10:00 to
+    12:00", "2-4pm"). Numbers without a colon or am/pm on either side are not read as times."""
+    for match in TIME_RANGE.finditer(text):
+        hour1, minute1, meridiem1, hour2, minute2, meridiem2 = match.groups()
+        if not (minute1 or meridiem1 or minute2 or meridiem2):
+            continue
+        start = clock_minutes(hour1, minute1, meridiem1 or meridiem2)  # "2-4pm": the start is pm too
+        end = clock_minutes(hour2, minute2, meridiem2 or meridiem1)
+        if start is not None and end is not None and start >= end and meridiem2 and not meridiem1:
+            start = clock_minutes(hour1, minute1, None)  # "11 to 1pm": the start is 11:00
+        if start is not None and end is not None and end > start:
+            return start, end - start
+    for match in ONE_TIME.finditer(text):
+        hour, minute, meridiem = match.groups()
+        if (minute or meridiem) and (value := clock_minutes(hour, minute, meridiem)) is not None:
+            return value, None
+    if re.search(r"\bnoon\b", text):
+        return 12 * 60, None
+    return None, None
 
 
 def parse_availability(text: str) -> dict | None:
-    """Read a time budget such as "2 hours", "90 minutes", "all day", or "Sunday afternoon" from the student's own words.
+    """Read a time budget such as "2 hours", "90 minutes", "all day", "Sunday afternoon", "from 9am", or
+    "10:00 to 12:00" from the student's own words.
 
-    Returns propose_plan arguments, or None when the text gives no amount of time.
+    Returns build_plan arguments, or None when the text gives no amount of time.
     """
     lowered = text.lower()
     part_of_day = next(
         ((minutes, start) for pattern, minutes, start in PARTS_OF_DAY if re.search(pattern, lowered)), None
     )
     start = part_of_day[1] if part_of_day else None
+    clock_start, clock_span = read_clock(lowered)
     if re.search(r"\bhalf an hour\b", lowered):
         minutes = 30
     elif match := re.search(HOURS, lowered):
         amount = ENGLISH_NUMBER.get(match[1]) or float(match[1])
         minutes = round((amount + (0.5 if match[2] else 0)) * 60)
+        rest = lowered[match.end():]
+        extra = re.match(EXTRA_MINUTES, rest) or (re.match(ATTACHED_MINUTES, rest) if match[0].endswith("h") else None)
+        if extra and not match[2]:
+            minutes += int(extra[1])
     elif match := re.search(MINUTES, lowered):
         minutes = int(match[1])
+    elif clock_span:
+        minutes = clock_span
     elif part_of_day:
         minutes = part_of_day[0]
     else:
         return None
-    if clock := re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", lowered):
-        start = f"{int(clock[1]):02d}:{clock[2]}"
-    day = None
-    if re.search(r"\bsun(?:day)?\b", lowered):
-        day = "sunday"
-    elif re.search(r"\bsat(?:urday)?\b", lowered):
-        day = "saturday"
+    if clock_start is not None:
+        start = f"{clock_start // 60:02d}:{clock_start % 60:02d}"
+    saturday = re.search(r"\bsat(?:urday)?\b", lowered)
+    sunday = re.search(r"\bsun(?:day)?\b", lowered)
+    day = "weekend" if saturday and sunday else "sunday" if sunday else "saturday" if saturday else None
     return {"available_minutes": minutes, "day": day, "start_time": start}
 
 
@@ -164,17 +213,33 @@ def free_intervals(start: datetime, end: datetime, windows: list[dict]) -> list[
     return free
 
 
-def place(free: list[list[datetime]], minutes: int) -> tuple[list[tuple[datetime, datetime]], int]:
-    """Take time for one unit from the front of the free intervals. Returns (pieces, minutes left over)."""
+def place(
+    free: list[list[datetime]], minutes: int, smallest: int | None = None
+) -> tuple[list[tuple[datetime, datetime]], int]:
+    """Take time for one unit from the front of the free intervals. Returns (pieces, minutes left over).
+
+    `smallest` is the shortest piece allowed: the whole unit when it is shorter than MIN_BLOCK_MINUTES,
+    otherwise MIN_BLOCK_MINUTES. A split leaves at least that much for the next piece, so a 40-minute
+    unit is never cut into 35 + 5; a remainder too short to be its own piece stays unscheduled.
+    """
+    smallest = smallest or min(MIN_BLOCK_MINUTES, minutes)
     pieces = []
     remaining = minutes
-    while remaining > 0 and free:
+    while remaining >= smallest and free:
         low, high = free[0]
         available = int((high - low).total_seconds() // 60)
-        if available < min(MIN_BLOCK_MINUTES, remaining):
+        if available < smallest:
             free.pop(0)  # Too short to use; the gap stays free.
             continue
         take = min(available, remaining)
+        if take < remaining and remaining - take < smallest:
+            take = remaining - smallest  # Leave a usable piece for later.
+            if take < smallest:
+                later = any((h - l).total_seconds() // 60 >= remaining for l, h in free[1:])
+                if later:
+                    free.pop(0)  # The unit fits whole further on; this gap stays free.
+                    continue
+                take = available  # Nothing better is left: schedule what fits.
         pieces.append((low, low + timedelta(minutes=take)))
         remaining -= take
         free[0][0] = low + timedelta(minutes=take)
@@ -247,6 +312,7 @@ def make_plan(
         return invalid(
             f"{days[0]} is before today ({DEMO_DATE}); choose today or later.",
         )
+    start_assumed = not start_time
     start_time = (start_time or preferences["default_start"]).strip()
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
         return invalid(
@@ -297,8 +363,9 @@ def make_plan(
         for step, minutes, basis in units:
             label = f"{task['title']} · {step}" if step else task["title"]
             pieces, left = [], minutes
+            smallest = min(MIN_BLOCK_MINUTES, minutes)
             for day in usable:
-                placed, left = place(free_by_day[day], left)
+                placed, left = place(free_by_day[day], left, smallest)
                 pieces += placed
                 if not left:
                     break
@@ -338,6 +405,8 @@ def make_plan(
     }
     if requested_minutes > available_minutes:
         proposal["capped_from"] = requested_minutes
+    if start_assumed:
+        proposal["start_assumed"] = True
     if replaces is not None:
         proposal["replaces_plan_id"] = replaces
     if because:
@@ -436,6 +505,8 @@ def describe_plan(result: dict) -> str:
         if because:
             text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
                     "The current plan stays in place until you approve. ") + text
+        if result.get("start_assumed"):
+            text += f" You didn't give a start time, so it starts at {result['start']}; tell me another time to change it."
         if result.get("capped_from"):
             text += f" Study time is capped at {hours} hours a day, so the session is {hours} hours."
         if protected:

@@ -374,6 +374,8 @@ class Workflow:
                 horizon = str(horizon or day or "weekend")
                 if day and horizon.strip().lower() in ("weekend", "this weekend"):
                     horizon = day  # "Saturday afternoon" plans Saturday, not both days.
+                elif day == "weekend" and horizon.strip().lower() in ("saturday", "sunday"):
+                    horizon = day  # "Saturday and Sunday" plans both days, whichever one the model passed.
                 result = make_plan(self.database, horizon, budget["available_minutes"], budget["start_time"])
                 args = f"{horizon}, {availability or self.message!r}"
             self.plan = result
