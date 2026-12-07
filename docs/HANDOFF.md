@@ -28,6 +28,12 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
   - Three live transcripts (successful, ambiguous, safety including a plan conflict) in `evaluation/transcripts.json` and design document section 7.
 - Docs describe the new workflow: `docs/DESIGN.md`, `README.md`, `docs/DEMO.md`, and each folder's README.
 
+## Planning for a requested day
+
+- A planning request can name today, tomorrow, any weekday (Monday–Sunday, including short forms), or a specific date (ISO, month name, or month/day). The student's stated day overrides a model tool argument defaulting to weekend.
+- When time is missing, the question names that day. The UI retains the resolved date and any stated start time, so a reply such as "2 hours" continues the same request. A new day in the reply overrides it.
+- The fallback after a model stops at task lookup uses the same date handling. Plans remain drafts until approved. This fix uses the existing project date provider and adds no database columns or tables.
+
 ## Architecture at a glance
 
 - **UI** `secretary/ui/app.py`: chat with the approval bar; Tasks, Calendar, Plan, and Activity tabs.

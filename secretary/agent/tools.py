@@ -39,6 +39,9 @@ from secretary.agent.planner import (
     estimate,
     make_plan,
     parse_availability,
+    requested_horizon,
+    horizon_days,
+    read_clock,
     plan_conflicts,
     revise_plan,
 )
@@ -469,31 +472,33 @@ class Workflow:
             # The budget comes from the student's own words: the whole message first (the model may quote only
             # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
             # model quoted from it.
+            requested = requested_horizon(self.message)
+            horizon = requested or horizon or "weekend"
             budget = parse_availability(self.message)
             words = " ".join(str(availability or "").split())
             if budget is None and words and normalize(words) in normalize(self.message):
                 budget = parse_availability(words)
-            if budget is None and self.conflicts:
+            if budget is None and self.conflicts and requested is None:
                 conflict = self.conflicts[0]
                 result = revise_plan(
                     self.database, conflict["plan_id"], because=conflict["reasons"], earliest=conflict.get("earliest")
                 )
                 args = f"revise plan #{conflict['plan_id']}"
             elif budget is None:
-                result = {"status": "needs_availability"}
+                result = {"status": "needs_availability", "horizon": horizon}
                 args = f"{horizon}, {availability!r}"
             else:
-                day = budget.get("day")
-                horizon = str(horizon or day or "weekend")
-                if day and horizon.strip().lower() in ("weekend", "this weekend"):
-                    horizon = day  # "Saturday afternoon" plans Saturday, not both days.
-                elif day == "weekend" and horizon.strip().lower() in ("saturday", "sunday"):
-                    horizon = day  # "Saturday and Sunday" plans both days, whichever one the model passed.
                 result = make_plan(self.database, horizon, budget["available_minutes"], budget["start_time"])
                 args = f"{horizon}, {availability or self.message!r}"
             self.plan = result
             if result["status"] in ("needs_availability", "invalid_availability"):
                 self.clarify = {"kind": "availability"}
+                if horizon not in ("weekend", "this weekend"):
+                    days = horizon_days(horizon)
+                    self.clarify["horizon"] = days[0].isoformat() if days and len(days) == 1 else horizon
+                start, _, _ = read_clock(self.message.casefold())
+                if start is not None:
+                    self.clarify["start_time"] = f"{start // 60:02d}:{start % 60:02d}"
             if result["status"] == "draft":
                 summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len({b.get('day', result['day']) for b in result['blocks']})} day(s) · waiting for approval"
             else:

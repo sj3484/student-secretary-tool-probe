@@ -105,7 +105,7 @@ class PlanningTest(unittest.TestCase):
     def test_invalid_time_budget_says_which_check_failed(self):
         cases = [
             ("I have 10 minutes", "saturday", "10 minutes is shorter than the 30-minute minimum."),
-            ("I have 1 hour on Dec 6", "Dec 6", "'Dec 6' is not a plan horizon"),
+            ("I have 1 hour on Dec 32", "Dec 32", "'2026-12-32' is not a plan horizon"),
             ("I have 1 hour", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
             ("I have 2 hours from 23:00", "saturday", "23:00 plus 120 minutes runs past midnight"),
         ]
