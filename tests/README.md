@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (213 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite (351 tests). Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
@@ -28,5 +28,19 @@ python -m unittest discover    # this suite only, from the repository root
 | `test_gmail_check.py` | Syncing Gmail (`sync_gmail_session`): a seven-day default window without a long-gap question; automatic sync once per connected session; processed emails skipped, completed tasks kept done, pending tasks not duplicated; at most 20 emails per sync even across repeated model list calls; the manual start-date option and continuation of its range through the button or chat; per-email results and the configurable search. |
 | `test_personalization.py` | Protected times kept free (a block split around lunch, windows only on their days), preferences validated, used, and making a draft stale; tasks partly scheduled when they do not fit, with legacy steps ignored; estimates learned from finished tasks and overridden by the student's own; a renamed task absorbing later notices; the task-menu time editor and the preferences form on the page. |
 | `test_task_actions.py` | Gmail tasks link to the original email, deleted tasks leave every view and stay deleted after re-import (a chat task added again comes back, a planned task makes the draft stale), the due-soon/overdue reminder, and the two-step delete on the page. |
+| `test_model_fallback.py` | A temporary gemini-3.5 failure retried on the backup gemini-3.1, a rejected request not retried, and chat reporting a double failure instead of crashing. |
+| `test_clock.py` | Real America/New_York time by default, a fixed demo day on request, and plans that never use time already passed. |
+| `test_duplicate_writes.py` | Retries, aliases, and concurrent extraction never writing the same task twice. |
+| `test_chat_submission.py` | A submitted message surviving a change of the chat input hint after a question. |
+| `test_chat_gaps.py` | Team testing of 2026-12-07: relative due dates, tasks added without a date, and requests chat cannot carry out (delete, rename, move, mark done). |
+| `test_chat_round3.py` | The ten chat cases from round-3 team testing, one or more tests each. |
+| `test_corner_cases.py` | Corner cases found by probing the 2026-12-07 fixes. |
+| `test_edge_phrasings.py` | Edge phrasings from the 2026-12-07 cross-validation (PR #29): past dates, dates more than a year ahead, and other wording. |
+| `test_extraction_gaps.py` | Cancellation notices not saved as tasks, emails retried after a model failure, and more date formats read by the rules. |
+| `test_plan_any_day.py` | Requested planning dates kept through model defaults and availability follow-ups. |
+| `test_plan_weekdays.py` | Study plans on any day, not only the weekend. |
+| `test_plan_overlap.py` | A new plan sharing days with a confirmed one says so before approval, and approving it changes only the shared days. |
+| `test_course_identity.py` | Course + title as a task's identity: the same HW3 of two courses is two tasks, and an unknown course is asked about, never guessed. |
+| `test_course_required.py` | Every task needs a course number and a due date; without either it waits under Needs details until the student fills it in. |
 | `test_gmail_probe.py` | The Gmail probe reads only the matching synthetic message. |
 | `test_date_interaction.py` | Both deadline-clarification flows in `experiments/date_interaction.py`, via Streamlit AppTest. |
