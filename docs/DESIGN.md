@@ -458,7 +458,9 @@ outage never locks the student out of their deadlines.
   read and what happened to it (added, updated, known, no deadline,
   rejected).
 - **Summary tiles and reminder banner**: due this week, overdue, needing a
-  date, done; tasks due today or tomorrow, overdue, or flagged.
+  date, done; tasks due today or tomorrow, or overdue. Review notes (a changed
+  date, a possible duplicate, an unclear date, a link warning) are not flagged
+  on the task list or in the banner; each is shown in the task's menu.
 - **Chat** with suggested prompts; under each reply, the tools called and by
   whom (agent or app). When a draft is waiting, an **approval bar** under the
   chat shows the reasons and **Approve plan** / **Reject**.

@@ -193,12 +193,14 @@ class SecretaryTest(unittest.TestCase):
             [("upsert_task", {"candidate_id": "c1"})],
         )
         first = run_turn("Add a databases homework, due sometime next week", self.database, model=add)
-        self.assertEqual(first.outcomes[0]["status"], "needs_date")
+        # Saved under "Needs a date" and the student is asked for the date.
+        self.assertEqual((first.outcomes[0]["status"], first.outcomes[0]["due"]), ("created", None))
         self.assertEqual(first.clarify, {"kind": "due_date", "title": "Databases homework"})
-        self.assertEqual(list_tasks(self.database), [])
+        self.assertIn("Needs a date", first.text)
+        self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Databases homework", None)])
 
         second = run_turn("Dec 11", self.database, pending_title="Databases homework", model=None)
-        self.assertEqual(second.outcomes[0]["status"], "created")
+        self.assertEqual(second.outcomes[0]["status"], "updated")
         self.assertEqual(second.trace, [("extract_action_items", "app"), ("upsert_task", "app")])
         self.assertEqual(list_tasks(self.database, "next_week")[0]["due"], "2026-12-11")
         self.assertEqual(list_tasks(self.database)[0]["source_subject"], "Manual entry")

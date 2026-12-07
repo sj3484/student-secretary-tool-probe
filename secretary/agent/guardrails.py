@@ -53,6 +53,48 @@ def task_creation_requested(text: str) -> bool:
     return bool(TASK_REQUEST.match(message) and not TASK_NEGATION.search(message))
 
 
+# Changes to saved tasks that chat cannot make; the student makes them in the Tasks tab.
+CHANGE_PREFIX = (
+    r"^(?:please[\s,]+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?|"
+    r"i(?:['’]d|\s+would)\s+like\s+(?:you\s+)?to\s+|i\s+(?:want|need)\s+(?:you\s+)?to\s+|help\s+me\s+)?"
+)
+CHANGE_VERBS = {
+    "delete": "open the task's ⋯ menu in the Tasks tab and choose Delete task",
+    "remove": "open the task's ⋯ menu in the Tasks tab and choose Delete task",
+    "erase": "open the task's ⋯ menu in the Tasks tab and choose Delete task",
+    "rename": "open the task's ⋯ menu in the Tasks tab and use Correct",
+    "edit": "open the task's ⋯ menu in the Tasks tab: Details sets the due date, Correct fixes the title",
+    "modify": "open the task's ⋯ menu in the Tasks tab: Details sets the due date, Correct fixes the title",
+    "change": "open the task's ⋯ menu in the Tasks tab: Details sets the due date, Correct fixes the title",
+    "update": "open the task's ⋯ menu in the Tasks tab: Details sets the due date, Correct fixes the title",
+    "move": "open the task's ⋯ menu in the Tasks tab and set a new due date",
+    "postpone": "open the task's ⋯ menu in the Tasks tab and set a new due date",
+    "switch": "open the task's ⋯ menu in the Tasks tab and set a new due date or title",
+    "swap": "open the task's ⋯ menu in the Tasks tab and set a new due date or title",
+    "mark": "tick the checkbox next to the task in the Tasks tab",
+    "complete": "tick the checkbox next to the task in the Tasks tab",
+    "finish": "tick the checkbox next to the task in the Tasks tab",
+    "merge": "open the task's ⋯ menu in the Tasks tab and answer Same task or Different task",
+    "undo": "make the change again in the Tasks tab",
+}
+CHANGE_REQUEST = re.compile(CHANGE_PREFIX + r"(" + "|".join(CHANGE_VERBS) + r")\b", re.I)
+CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
+
+
+def unsupported_change(text: str) -> str | None:
+    """The reply to a request to change saved tasks in a way chat does not support, or None.
+
+    Plan changes ("move my study block") and email requests go to the agent as before."""
+    message = " ".join(text.split())
+    match = CHANGE_REQUEST.match(message)
+    if not match or re.search(r"\b(?:plans?|study|sessions?|blocks?|e-?mails?|inbox|gmail)\b", message, re.I):
+        return None
+    verb = match[1].lower()
+    action = {"mark": "mark tasks done", "complete": "mark tasks done", "finish": "mark tasks done",
+              "undo": "undo changes", "switch": "change tasks", "swap": "change tasks"}.get(verb, f"{verb} tasks")
+    return f"Chat can't {action} yet. To do it yourself, {CHANGE_VERBS[verb]}. {CAPABILITIES}"
+
+
 def email_sync_requested(text: str) -> bool:
     """Return whether the student clearly asked the app to read email now.
 
@@ -105,9 +147,25 @@ def email_sync_requested(text: str) -> bool:
     return bool(re.search("|".join((direct, modal_you, first_person_request)), message, re.I))
 
 
+# Due dates a student types that the other patterns miss: today, tonight, tomorrow, the day after
+# tomorrow, and a dotted month.day after "due/by/on" ("due 12.9"; a bare "3.5" may be a version or a score).
+RELATIVE_DAY = r"\b(?:(?:the\s+)?day\s+after\s+tomorrow|tomorrow|tonight|today)\b(?!['’]s)"
+DOT_DATE = r"(?:\b(?:due|by|on|before)\s+|^\s*)(\d{1,2})\.(\d{1,2})(?![\d.])"
+RELATIVE_OFFSETS = {"today": 0, "tonight": 0, "tomorrow": 1}
+
+
 def explicit_due_date(text: str) -> date | None:
-    """Resolve one clear date from the student's own message: 2026-12-11, Dec 11, 12/11, or (next) Friday."""
+    """Resolve one clear date from the student's own message: 2026-12-11, Dec 11, 12/11, due 12.11,
+    (next) Friday, today, tonight, tomorrow, or the day after tomorrow."""
     dates = named_dates(text)
+    for word in re.findall(RELATIVE_DAY, text, re.I):
+        word = word.lower()
+        dates.add(current_date() + timedelta(days=RELATIVE_OFFSETS.get(word, 2)))
+    for month, day in re.findall(DOT_DATE, text, re.I):
+        try:
+            dates.add(date(current_date().year, int(month), int(day)))
+        except ValueError:
+            dates.add(None)
     return dates.pop() if len(dates) == 1 and None not in dates else None
 
 

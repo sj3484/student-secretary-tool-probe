@@ -241,7 +241,9 @@ class ScreenTest(unittest.TestCase):
         save_merged(self.database, message_records(
             "m1", "Bursar", "Your balance is due December 18. Pay at https://columbia-bursar.net/pay."))
         at = self.page()
-        self.assertIn("Check before acting", self.text(at))
+        # The warning is shown in the task's menu (rows and the banner carry no flag).
+        self.assertTrue(any("Link imitates a school site (columbia-bursar.net)" in w.value for w in at.warning))
+        self.assertFalse(any("orange-badge[Check]" in m.value for m in at.markdown))
         self.assertNotIn("Open link from email", [b.label for b in at.get("link_button")])
         self.assertIn("https://columbia-bursar.net/pay", [c.value for c in at.code])
 

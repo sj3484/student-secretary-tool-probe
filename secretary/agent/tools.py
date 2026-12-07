@@ -30,6 +30,8 @@ from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
     SLASH_DATE,
+    DOT_DATE,
+    RELATIVE_DAY,
     WEEKDAY_DATE,
     email_sync_requested,
     explicit_due_date,
@@ -338,11 +340,17 @@ class Workflow:
             return outcome
 
     def save_chat(self, record: dict) -> dict:
-        if record["due"] is None:
-            self.clarify = {"kind": "due_date", "title": record["title"]}
-            return {"status": "needs_date", "title": record["title"]}
         key = title_key(record["title"])
         same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
+        if record["due"] is None:
+            # Saved under "Needs a date"; a bare date in the next message fills it in.
+            if same:
+                return {"status": "already_exists", "title": same[0]["title"], "due": same[0]["due"]}
+            self.clarify = {"kind": "due_date", "title": record["title"]}
+            try:
+                return save_manual_task(self.database, record["title"], None)
+            except ValueError:
+                return {"status": "needs_title"}
         if same and same[0]["due"] is None:  # A task waiting for a date gets this one.
             update_task_due(self.database, same[0], date.fromisoformat(record["due"]))
             return {"status": "updated", "title": same[0]["title"], "due": record["due"]}
@@ -507,7 +515,8 @@ class Workflow:
             return result
 
 
-DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE))
+# A dotted date is removed with its "due"; a relative day only at the end, so "Tonight's reading" keeps its name.
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
 
 
 def chat_title(text: str) -> str:

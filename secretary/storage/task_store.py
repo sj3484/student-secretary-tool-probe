@@ -169,19 +169,20 @@ def import_records(path: Path, records: list[dict]) -> int:
         return connection.total_changes
 
 
-def save_manual_task(path: Path, title: str, due: date) -> dict:
-    """Insert one chat task. A retry with the same title and date is safe."""
+def save_manual_task(path: Path, title: str, due: date | None) -> dict:
+    """Insert one chat task; without a date it waits under "Needs a date". A retry with the same
+    title and date is safe."""
     title = " ".join(title.split())
     if not 1 <= len(title) <= 160:
         raise ValueError("Task title must have 1 to 160 characters.")
 
-    deadline = due.isoformat()
-    source_id = f"manual:{deadline}:{title.casefold()}"
+    deadline = due.isoformat() if due else None
+    source_id = f"manual:{deadline or 'undated'}:{title.casefold()}"
     with closing(open_tasks(path)) as connection, connection:
         # Serialise the duplicate check with the insert across chat turns/sessions.
         connection.execute("BEGIN IMMEDIATE")
         existing = next((row for row in connection.execute(
-            "SELECT title, due FROM tasks WHERE due = ? AND deleted = 0", (deadline,)
+            "SELECT title, due FROM tasks WHERE due IS ? AND deleted = 0", (deadline,)
         ) if title_key(row["title"]) == title_key(title)), None)
         if existing is not None:
             return {"status": "already_exists", **dict(existing)}

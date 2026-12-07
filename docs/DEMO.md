@@ -43,7 +43,7 @@ Checklist for the night before:
    **Homework 3** in the Tasks tab: "next week" names no single day, so the
    task is saved without a date, under **Needs a date**, with the excerpt it
    came from. The app asks the student instead of guessing. (If the model does
-   propose a day, the task carries a **Check** badge instead.)
+   propose a day, its menu shows a note to check it instead.)
 2. **Question.** Ask **What is due this week?** The reply lists only what
    `retrieve_context` returned; the meta line under it shows the tool and
    "answer rendered from saved data". Ask **How do I add a chemistry quiz due
@@ -70,8 +70,8 @@ Checklist for the night before:
    sync** list: each new email shows its result, including **No deadline
    found**. Sync again to show "No new emails". Open a Gmail task's menu and
    click **Open email in Gmail**. If the test mailbox holds a payment notice
-   with a look-alike link, show the **Check** badge and that the link is text,
-   not a button.
+   with a look-alike link, open its menu to show the warning and that the link
+   is text, not a button.
 7. **Personalization** (if time permits; only the first and last steps call
    the model). Ask **Add a databases final project due 2026-12-14.** Check off
    **Linear Algebra Problem Set** and **Databases Reading** and record their

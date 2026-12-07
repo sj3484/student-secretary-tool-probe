@@ -30,11 +30,14 @@ from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
     SLASH_DATE,
+    DOT_DATE,
+    RELATIVE_DAY,
     WEEKDAY_DATE,
     STATE_CLAIM,
     explicit_due_date,
     mentioned_dates,
     render_lookup,
+    unsupported_change,
 )
 from secretary.agent.planner import describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
@@ -192,7 +195,7 @@ ERRORS = {
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
     "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
-DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE})[.!]?"
+DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|{RELATIVE_DAY}|\d{{1,2}}\.\d{{1,2}})[.!]?"
 
 
 def run_turn(
@@ -214,6 +217,9 @@ def run_turn(
         return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
+    # Rule: chat cannot delete, rename, move, or complete saved tasks; say so instead of listing tasks.
+    if not pending_plan and not planning_requested(message) and (refusal := unsupported_change(message)):
+        return Turn(refusal)
 
     workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
     workflow.planning_authorized = planning_requested(message)
@@ -332,6 +338,11 @@ def describe_creation(outcome: dict) -> str:
         return "Enter a short task title."
     if status == "exists_with_other_date":
         return f"{title} is already saved, due {outcome['due']}. If the date changed, edit it in Tasks."
+    if outcome.get("due") is None and status == "created":
+        return (f"Added {title} under Needs a date. What is its due date? Reply with a date "
+                "such as tomorrow or Friday, or set it later in Tasks.")
+    if outcome.get("due") is None:
+        return f"{title} is already saved and still needs a due date; reply with one or set it in Tasks."
     action = {"created": "Added", "updated": "Updated", "flagged": "Flagged to check"}.get(status, "Already saved")
     return f"{action}: {title}, due {outcome['due']}."
 
