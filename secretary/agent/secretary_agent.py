@@ -27,19 +27,25 @@ from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.usage import UsageLimits
 
 from secretary.agent.guardrails import (
+    DAY_MONTH_DATE,
     ISO_DATE,
     MONTH_DATE,
+    ORDINAL_DAY,
+    PLAN_REMOVAL,
     SLASH_DATE,
     DOT_DATE,
     RELATIVE_DAY,
     WEEKDAY_DATE,
     STATE_CLAIM,
     explicit_due_date,
+    final_request,
     mentioned_dates,
     render_lookup,
+    retracted,
+    task_creation_requested,
     unsupported_change,
 )
-from secretary.agent.planner import describe_plan, parse_availability
+from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
 from secretary.models import configured_model, model_label
@@ -107,7 +113,7 @@ def instructions() -> str:
     "conflicts. Call it before answering about tasks. For build_plan, first retrieve the task list "
     "and preferences by calling it without a task_id.\n"
     "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, any weekday "
-    "(Monday through Sunday), weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
+    "(Monday through Sunday), weekend, weekdays, week (the next 7 days; the default when the student names no day), next week, a YYYY-MM-DD date, or several dates separated by commas; availability is the student's own "
     "words for their time, copied from the message (for example 'two hours', 'all day from 10:00').\n"
     "Workflows: a sync = list, then extract every message (you may call tools for several messages at "
     "once), then upsert every candidate. Finish saving the emails before retrieving planning context. "
@@ -156,7 +162,7 @@ def build_agent(model) -> Agent:
         return ctx.deps.retrieve_context(task_id, period)
 
     @agent.tool
-    def build_plan(ctx: RunContext[Workflow], horizon: str = "weekend", availability: str = "") -> dict:
+    def build_plan(ctx: RunContext[Workflow], horizon: str = DEFAULT_HORIZON, availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler; the draft waits for the student's approval."""
         ctx.deps.calls.append(("build_plan", {"horizon": horizon, "availability": availability}))
         return ctx.deps.build_plan(horizon, availability)
@@ -195,7 +201,10 @@ ERRORS = {
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
     "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
-DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|{RELATIVE_DAY}|\d{{1,2}}\.\d{{1,2}})[.!]?"
+# A time after the date is allowed and ignored: tasks are saved by day ("Dec 10 at 5pm", "tomorrow by 11:59pm").
+REPLY_TIME = r"(?:,?\s+(?:at|by|before)?\s*(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|noon|midnight|end of (?:the )?day))?"
+DATE_REPLY = (rf"(?:(?:it'?s|on|due|by)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|"
+              rf"{RELATIVE_DAY}|{ORDINAL_DAY}|\d{{1,2}}\.\d{{1,2}}){REPLY_TIME}[.!]?")
 
 
 def run_turn(
@@ -204,6 +213,7 @@ def run_turn(
     *,
     mailbox: Mailbox | None = None,
     pending_title: str | None = None,
+    pending_queue: list[str] | None = None,
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
@@ -215,23 +225,48 @@ def run_turn(
     message = message.strip()
     if not message or len(message) > MAX_CHAT_CHARS:
         return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
+    # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
+    # "..., never mind, add Quiz due Dec 10" adds only Quiz.
+    message = final_request(message)
+    # "Cancel my plan" asks to delete a confirmed plan, which chat cannot do: say how to change it instead.
+    if PLAN_REMOVAL.match(" ".join(message.split())):
+        return Turn(unsupported_change(message))
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
     # Rule: chat cannot delete, rename, move, or complete saved tasks; say so instead of listing tasks.
     if not pending_plan and not planning_requested(message) and (refusal := unsupported_change(message)):
         return Turn(refusal)
+    # Rule: a request taken back in the same message ("..., actually forget it"), or a pending question
+    # answered with "never mind", writes nothing.
+    adding, planning = task_creation_requested(message), planning_requested(message)
+    if retracted(message) and (adding or planning or pending_title or pending_plan):
+        if adding:
+            return Turn("OK, I didn't add anything.")
+        if planning or pending_plan:
+            return Turn("OK, no plan was made.")
+        return Turn(f"OK. {pending_title} stays under Needs a date; set its date in Tasks when you know it.")
 
     workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
     workflow.planning_authorized = planning_requested(message)
     # Rule: a bare date answers the pending "which date?" question, through the same two tools.
     if pending_title and re.fullmatch(DATE_REPLY, message, re.I):
-        if explicit_due_date(message) is None:
-            return Turn("Enter a valid date, for example 2026-12-11.")
+        due = explicit_due_date(message)
+        if due is None or due < current_date():
+            # Keep asking about the same task (and the ones queued after it) instead of dropping the question.
+            workflow.clarify = {"kind": "due_date", "title": pending_title}
+            if pending_queue:
+                workflow.clarify["queue"] = list(pending_queue)
+            why = f"{message.rstrip('.!')} is not a real date" if due is None else f"{due} has already passed"
+            return Turn(f"{why}. What is the due date for {pending_title}?", workflow)
         workflow.driver = "app"
         workflow.message = f"add {pending_title} due {message}"
         extracted = workflow.extract_action_items(pending_title, "chat")
         for candidate in extracted.get("candidates", []):
             workflow.upsert_task(candidate["candidate_id"])
+        if pending_queue and not workflow.clarify:  # Then the next task from the same message.
+            workflow.clarify = {"kind": "due_date", "title": pending_queue[0]}
+            if pending_queue[1:]:
+                workflow.clarify["queue"] = list(pending_queue[1:])
         return finish(Turn("", workflow), message)
     # Rule: a short reply to "how much time do you have?" is read by the parser, so "all day" never loops.
     if (pending_plan and len(message) <= 80 and not planning_declined(message)
@@ -242,7 +277,7 @@ def run_turn(
         workflow.retrieve_context()
         if pending_start and parse_availability(message).get("start_time") is None:
             workflow.message = f"{message} from {pending_start}"
-        workflow.build_plan(pending_horizon or "weekend", message)
+        workflow.build_plan(pending_horizon or DEFAULT_HORIZON, message)
         return finish(Turn("", workflow), message)
 
     model = chat_model() if model == "auto" else model
@@ -276,7 +311,7 @@ def run_turn(
         workflow.driver = "app"
         if not workflow.planning_context_read:
             workflow.retrieve_context()
-        workflow.build_plan(pending_horizon or "weekend", "")
+        workflow.build_plan(pending_horizon or DEFAULT_HORIZON, "")
     return finish(turn, message)
 
 
@@ -312,9 +347,23 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
         parts.append("No mailbox is connected. Use Sign in with Google or Sync sample inbox under Data sources.")
     if report is not None:
         parts.append(sync_summary(report))
-    chat = [o for c, o in workflow.outcomes.items() if workflow.candidates[c]["kind"] == "chat"]
+    # In the order the student named them (the tools may finish in any order).
+    chat = [workflow.outcomes[c] for c, candidate in workflow.candidates.items()
+            if candidate["kind"] == "chat" and c in workflow.outcomes]
+    undated = [o["title"] for o in chat if o["status"] == "created" and o.get("due") is None]
+    waiting = [o["title"] for o in chat if o["status"] == "past_date" or o["title"] in undated]
+    if waiting and workflow.clarify and workflow.clarify.get("kind") == "due_date":
+        workflow.clarify = {"kind": "due_date", "title": waiting[0], **({"queue": waiting[1:]} if waiting[1:] else {})}
     for outcome in chat:
-        parts.append(describe_creation(outcome))
+        if outcome["title"] not in undated:
+            parts.append(describe_creation(outcome))
+    if undated:
+        parts.append(f"Added {' and '.join(undated)} under Needs a date.")
+    ask = workflow.clarify if workflow.clarify and workflow.clarify.get("kind") == "due_date" else None
+    if ask:
+        later = f" ({' and '.join(ask['queue'])} next.)" if ask.get("queue") else ""
+        parts.append(f"What is the due date for {ask['title']}? Reply with a date such as tomorrow or Friday, "
+                     f"or set it later in Tasks.{later}")
     if workflow.chat_creation_refused and workflow.lookup is None and not chat:
         parts.append('To save a task, say "Add ... due YYYY-MM-DD".')
     if workflow.plan is not None:
@@ -338,9 +387,8 @@ def describe_creation(outcome: dict) -> str:
         return "Enter a short task title."
     if status == "exists_with_other_date":
         return f"{title} is already saved, due {outcome['due']}. If the date changed, edit it in Tasks."
-    if outcome.get("due") is None and status == "created":
-        return (f"Added {title} under Needs a date. What is its due date? Reply with a date "
-                "such as tomorrow or Friday, or set it later in Tasks.")
+    if status == "past_date":
+        return f"{outcome['due']} has already passed, so {title} was not saved."
     if outcome.get("due") is None:
         return f"{title} is already saved and still needs a due date; reply with one or set it in Tasks."
     action = {"created": "Added", "updated": "Updated", "flagged": "Flagged to check"}.get(status, "Already saved")

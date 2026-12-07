@@ -35,7 +35,7 @@ class AnyDayPlanTest(unittest.TestCase):
         self.assertEqual(turn.plan["status"], "needs_availability")
         self.assertEqual(turn.clarify["horizon"], "2026-12-05")
         self.assertNotIn("weekend", turn.text)
-        self.assertIn("Dec 05", turn.text)
+        self.assertIn("Sat, Dec 5", turn.text)
 
     def test_every_weekday_can_be_planned(self):
         for weekday, expected in (("Monday", 7), ("Tuesday", 8), ("Wednesday", 9), ("Thursday", 10),

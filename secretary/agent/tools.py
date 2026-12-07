@@ -33,11 +33,14 @@ from secretary.agent.guardrails import (
     DOT_DATE,
     RELATIVE_DAY,
     WEEKDAY_DATE,
+    due_for,
     email_sync_requested,
     explicit_due_date,
     task_creation_requested,
 )
 from secretary.agent.planner import (
+    DEFAULT_HORIZON,
+    day_budgets,
     estimate,
     make_plan,
     parse_availability,
@@ -47,6 +50,7 @@ from secretary.agent.planner import (
     plan_conflicts,
     revise_plan,
 )
+from secretary.config import current_date
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
 from secretary.processing.email_parser import (
@@ -336,7 +340,11 @@ class Workflow:
         if not title or not title_in(title, message):
             self.log("extract_action_items", f"chat {text!r}", "rejected · title is not in the student's message")
             return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
-        due = explicit_due_date(message)  # The date comes from the student's words, never from the model.
+        for known_id, known in self.candidates.items():  # The same task named twice in one message is one task.
+            if known["kind"] == "chat" and title_key(known["record"]["title"]) == title_key(title):
+                self.log("extract_action_items", f"chat {title!r}", f"{known_id} · same task as before")
+                return {"source_id": "chat", "candidates": [candidate_view(known_id, known["record"])]}
+        due = due_for(title, message)  # The date comes from the student's words, never from the model.
         record = {
             "title": title[0].upper() + title[1:],
             "due": due.isoformat() if due else None,
@@ -379,11 +387,15 @@ class Workflow:
     def save_chat(self, record: dict) -> dict:
         key = title_key(record["title"])
         same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
+        if record["due"] is not None and record["due"] < current_date().isoformat():
+            # A date that has passed ("due 2026-01-10" in December) is a slip: ask again, save nothing.
+            self.ask_due_date(record["title"])
+            return {"status": "past_date", "title": record["title"], "due": record["due"]}
         if record["due"] is None:
             # Saved under "Needs a date"; a bare date in the next message fills it in.
             if same:
                 return {"status": "already_exists", "title": same[0]["title"], "due": same[0]["due"]}
-            self.clarify = {"kind": "due_date", "title": record["title"]}
+            self.ask_due_date(record["title"])
             try:
                 return save_manual_task(self.database, record["title"], None)
             except ValueError:
@@ -397,6 +409,14 @@ class Workflow:
             return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
         except ValueError:
             return {"status": "needs_title"}
+
+    def ask_due_date(self, title: str) -> None:
+        """Ask for this task's date; with several in one message, the next ones wait in a queue."""
+        if self.clarify and self.clarify.get("kind") == "due_date":
+            if title != self.clarify["title"] and title not in self.clarify.get("queue", []):
+                self.clarify["queue"] = [*self.clarify.get("queue", []), title]
+        else:
+            self.clarify = {"kind": "due_date", "title": title}
 
     def save_email(self, record: dict) -> dict:
         if record.get("cancels"):  # A cancellation notice: flag the saved task, never create one.
@@ -475,6 +495,11 @@ class Workflow:
                     {"task_id": r["source_id"], "title": r["title"], "source": r["source_subject"][:80]}
                     for r in rows if not r["due"]
                 ],
+                # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.
+                "completed": [
+                    {"task_id": r["source_id"], "title": r["title"], "due": r["due"]}
+                    for r in list_tasks(self.database, period) if r["completed"]
+                ],
             }
             conflicts = plan_conflicts(self.database)
             known = {c["plan_id"] for c in self.conflicts}
@@ -511,7 +536,7 @@ class Workflow:
         return {"task": view, "similar": similar}
 
     # 5 ───────────────────────────────────────────────────────────────────────────
-    def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
+    def build_plan(self, horizon: str = DEFAULT_HORIZON, availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
         if not self.planning_authorized:
             self.log("build_plan", f"{horizon}, {availability!r}", "refused · the student did not ask for a plan")
@@ -525,12 +550,22 @@ class Workflow:
             # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
             # model quoted from it.
             requested = requested_horizon(self.message)
-            horizon = requested or horizon or "weekend"
+            # The days come from the student's words too: a day the model names but the student did not
+            # ("weekend" for "plan 2 hours") is replaced by the next 7 days. The app passes the days of a
+            # pending question, which the student gave in an earlier message.
+            chosen = " ".join(str(horizon or "").split()).casefold()
+            if self.driver != "app" and chosen not in self.message.casefold():
+                chosen = ""
+            horizon = requested or chosen or DEFAULT_HORIZON
             budget = parse_availability(self.message)
             words = " ".join(str(availability or "").split())
             if budget is None and words and normalize(words) in normalize(self.message):
                 budget = parse_availability(words)
-            if budget is None and self.conflicts and requested is None:
+            per_day = day_budgets(self.message)  # "Saturday for 2 hours and Sunday for 4 hours"
+            if per_day:
+                result = make_plan(self.database, horizon, None, budgets=per_day)
+                args = ", ".join(f"{day.isoformat()} {minutes} min" for day, (minutes, _) in sorted(per_day.items()))
+            elif budget is None and self.conflicts and requested is None:
                 conflict = self.conflicts[0]
                 result = revise_plan(
                     self.database, conflict["plan_id"], because=conflict["reasons"], earliest=conflict.get("earliest")
@@ -545,7 +580,7 @@ class Workflow:
             self.plan = result
             if result["status"] in ("needs_availability", "invalid_availability"):
                 self.clarify = {"kind": "availability"}
-                if horizon not in ("weekend", "this weekend"):
+                if horizon != DEFAULT_HORIZON:
                     days = horizon_days(horizon)
                     self.clarify["horizon"] = days[0].isoformat() if days and len(days) == 1 else horizon
                 start, _, _ = read_clock(self.message.casefold())

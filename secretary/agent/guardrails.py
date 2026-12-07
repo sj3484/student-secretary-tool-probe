@@ -4,12 +4,17 @@ import re
 from datetime import date, timedelta
 
 from secretary.config import current_date
+from secretary.processing.dates import infer_year
+from secretary.processing.email_parser import names_task
 from secretary.storage.task_store import period_range
 
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 MONTH_DATE = r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"
 SLASH_DATE = r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])"
+DAY_MONTH_DATE = r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(MONTHS) + r")[a-z]*\.?(?:,?\s+(\d{4}))?\b"
+# "the 10th": that day of this month, or of next month once it has passed.
+ORDINAL_DAY = r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:" + "|".join(MONTHS) + r"))"
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 WEEKDAY_DATE = r"\b(this|next)?\s*(" + "|".join(WEEKDAYS) + r")\b"
 PERIOD_WORDS = {"today": "today", "this_week": "this week", "next_week": "next week", "this_month": "this month"}
@@ -76,7 +81,34 @@ CHANGE_VERBS = {
     "finish": "tick the checkbox next to the task in the Tasks tab",
     "merge": "open the task's ⋯ menu in the Tasks tab and answer Same task or Different task",
     "undo": "make the change again in the Tasks tab",
+    "cancel": "open the task's ⋯ menu in the Tasks tab and choose Delete task",
+    "drop": "open the task's ⋯ menu in the Tasks tab and choose Delete task",
+    "clear": "open each task's ⋯ menu in the Tasks tab and choose Delete task",
+    "set": "open the task's ⋯ menu in the Tasks tab: Details sets the due date",
+    "reschedule": "open the task's ⋯ menu in the Tasks tab and set a new due date",
+    "push": "open the task's ⋯ menu in the Tasks tab and set a new due date",
+    "extend": "open the task's ⋯ menu in the Tasks tab and set a new due date",
 }
+# "Cancel that" takes the request back; it is not a request to delete a task.
+NOT_A_TASK_OBJECT = r"\s+(?:it|that|this|everything|what i said|the last (?:one|message))\b"
+# Statements that a task is finished or not needed: chat cannot record either.
+DONE_STATEMENT = re.compile(
+    r"^(?:i(?:['’]ve| have)?\s+(?:already\s+|just\s+)?(?:finished|completed|done|submitted|turned in|handed in)\s+"
+    r"(?!nothing|anything|any\b|it\b|that\b|this\b|my best|so\b|for\b)\S.*|"
+    r"\S.*?\s+(?:is|are)\s+(?:already\s+|now\s+)?(?:done|finished|complete[d]?|submitted)|"
+    r"i\s+(?:already\s+)?(?:finished|completed|submitted)\s+\S.*)[.!]*$",
+    re.I,
+)
+NOT_NEEDED_STATEMENT = re.compile(
+    r"^(?:i\s+(?:don['’]?t|do not|no longer)\s+(?:need|have)\s+to\s+(?:do|submit|finish)\s+\S.*|"
+    r"\S.*?\s+(?:got|was|has been|is)\s+(?:cancell?ed|called off|dropped))[.!]*$",
+    re.I,
+)
+PLAN_REMOVAL = re.compile(
+    r"^(?:please[\s,]+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:cancel|delete|remove|clear|drop|undo|scrap)\s+"
+    r"(?:my\s+|the\s+|this\s+|that\s+|all\s+(?:my\s+)?)?(?:current\s+|confirmed\s+|weekly\s+|study\s+)*(?:plans?|schedule|study blocks?)\b",
+    re.I,
+)
 CHANGE_REQUEST = re.compile(CHANGE_PREFIX + r"(" + "|".join(CHANGE_VERBS) + r")\b", re.I)
 CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
 
@@ -86,13 +118,89 @@ def unsupported_change(text: str) -> str | None:
 
     Plan changes ("move my study block") and email requests go to the agent as before."""
     message = " ".join(text.split())
+    if PLAN_REMOVAL.match(message):
+        return ("Chat can't delete a confirmed plan. To change it, ask for a new plan for those days (for example "
+                "“Plan tomorrow 2 hours”): approving it replaces only those days. A draft waiting for you can be "
+                f"rejected with its Reject button. {CAPABILITIES}")
+    question = "?" in message or re.match(r"(?:what|which|how|is|are|did|do|does|was|were|have|has)\b", message, re.I)
+    if not question and DONE_STATEMENT.match(message):
+        return f"Chat can't mark tasks done yet. To do it yourself, {CHANGE_VERBS['mark']}. {CAPABILITIES}"
+    if not question and NOT_NEEDED_STATEMENT.match(message) and not task_creation_requested(message):
+        return f"Chat can't delete tasks yet. To do it yourself, {CHANGE_VERBS['delete']}. {CAPABILITIES}"
     match = CHANGE_REQUEST.match(message)
     if not match or re.search(r"\b(?:plans?|study|sessions?|blocks?|e-?mails?|inbox|gmail)\b", message, re.I):
         return None
+    if re.match(r"(?:cancel|clear|drop|undo|set|push)" + NOT_A_TASK_OBJECT, message[match.start(1):], re.I):
+        return None
+    if match[1].lower() == "set" and not re.search(r"\bdue\b|\bdate\b|\bdeadline\b", message, re.I):
+        return None  # "set a reminder", "set up ..." are not date changes
     verb = match[1].lower()
     action = {"mark": "mark tasks done", "complete": "mark tasks done", "finish": "mark tasks done",
-              "undo": "undo changes", "switch": "change tasks", "swap": "change tasks"}.get(verb, f"{verb} tasks")
+              "undo": "undo changes", "switch": "change tasks", "swap": "change tasks",
+              "cancel": "delete tasks", "drop": "delete tasks", "clear": "delete tasks",
+              "set": "change due dates", "reschedule": "change due dates", "push": "change due dates",
+              "extend": "change due dates"}.get(verb, f"{verb} tasks")
     return f"Chat can't {action} yet. To do it yourself, {CHANGE_VERBS[verb]}. {CAPABILITIES}"
+
+
+# The student takes back what they just asked ("add HW due Dec 9, actually forget it", "plan tomorrow for
+# 2 hours, actually I am not free"). Nothing is written.
+RETRACTION = re.compile(
+    r"\b(?:forget (?:it|that|about it)|never\s?mind|nvm|scratch that|cancel that|ignore that|don['’]?t bother|"
+    r"actually,?\s+(?:no[.!]?$|don['’]?t\s+(?:add|plan|do)|do not\s+(?:add|plan|do))|"
+    # "I'm busy" alone takes the request back; "busy on Sunday morning" is a constraint, not a refusal.
+    r"i(?:['’]m| am)\s+(?:actually\s+)?(?:not free|not available|busy)\b(?!\s+(?:on|in|at|from|until|till|before|after|"
+    r"this|next|during|between|until|\w+day|morning|afternoon|evening|tonight|tomorrow|today)\b)|"
+    r"i\s+(?:can['’]?t|cannot)\s+(?:make it|do it)|"
+    # "Add HW due Dec 9. Wait, no." / "... Cancel." at the very end of the message.
+    r"(?:^|[.!?,;]\s*)(?:wait,?\s+no|no,?\s+wait|no|cancel(?:\s+(?:it|that))?)[.!]*\s*$)",
+    re.I,
+)
+
+
+def retracted(text: str) -> bool:
+    """The message takes back a request it made (or a pending one): see RETRACTION."""
+    return bool(RETRACTION.search(" ".join(text.split())))
+
+
+DATE_ANY = (rf"(?:{ISO_DATE}(?:T\d{{2}}:\d{{2}})?|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|"
+            r"\b(?:this\s+|next\s+)?(?:" + "|".join(WEEKDAYS) + r")\b|"
+            r"\b(?:(?:the\s+)?day\s+after\s+tomorrow|tomorrow|tonight|today)\b|\b\d{1,2}\.\d{1,2}\b|" + ORDINAL_DAY + ")")
+DURATION = (r"(?:\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?)\b|"
+            r"\b(?:an?|one|two|three|four|five|six|seven|eight|half an?)\s+hours?\b|\ball day\b)")
+CORRECTION_MARK = r"(?:no,?\s+wait|wait,?\s+no|wait|actually|i\s+mean|sorry|oops|correction|never\s?mind|no)"
+CORRECTION_MAKE = r"(?:make\s+(?:it|that)|change\s+(?:it|that)\s+to)"
+CORRECTION = re.compile(
+    rf"(?:[,.;!]+\s*|\s+)(?:(?:{CORRECTION_MARK}[,:.!]*\s+)+(?:(?:{CORRECTION_MAKE}|it['’]?s|due|to)\s+)?|{CORRECTION_MAKE}\s+)"
+    rf"(?P<value>{DATE_ANY}|{DURATION})\s*[.!]*\s*$",
+    re.I,
+)
+RETRACT_THEN = re.compile(
+    r"\b(?:never\s?mind|nvm|forget (?:it|that)|scratch that|ignore that|actually,?\s+no)\b[,.;:!]*\s+"
+    r"(?:just\s+|instead\s+|please\s+)*(?P<tail>(?:add|create|put|remind\s+me|plan|schedule)\b.+)$",
+    re.I,
+)
+
+
+def final_request(text: str) -> str:
+    """The message as the student finally means it.
+
+    "Add HW due Dec 9, no wait, Dec 10" → "Add HW due Dec 10"; "Plan tomorrow 2 hours, actually make it 3
+    hours" → "Plan tomorrow 3 hours"; "Add HW due Dec 9... never mind, add Quiz due Dec 10" → "add Quiz due
+    Dec 10". A message without a correction is returned unchanged."""
+    message = " ".join(str(text or "").split())
+    if match := RETRACT_THEN.search(message):
+        return match["tail"].strip()
+    match = CORRECTION.search(message)
+    if not match:
+        return message
+    prefix, value = message[:match.start()], match["value"]
+    kind = DURATION if re.fullmatch(DURATION, value, re.I) else DATE_ANY
+    earlier = list(re.finditer(kind, prefix, re.I))
+    if not earlier:  # Nothing to correct: "Add HW, due Dec 9" is not a correction.
+        return message
+    last = earlier[-1]
+    return prefix[:last.start()] + value + prefix[last.end():]
 
 
 def email_sync_requested(text: str) -> bool:
@@ -163,10 +271,36 @@ def explicit_due_date(text: str) -> date | None:
         dates.add(current_date() + timedelta(days=RELATIVE_OFFSETS.get(word, 2)))
     for month, day in re.findall(DOT_DATE, text, re.I):
         try:
-            dates.add(date(current_date().year, int(month), int(day)))
+            dates.add(infer_year(int(month), int(day)))
         except ValueError:
             dates.add(None)
     return dates.pop() if len(dates) == 1 and None not in dates else None
+
+
+# Clauses of a message that adds several tasks ("HW due Dec 9 and Quiz due Dec 11"). A comma before a
+# year ("Dec 9, 2026") does not split.
+CLAUSE_SPLIT = r"\s*(?:[;]|,(?!\s*\d{4}\b)|\band\b|\balso\b|\bplus\b)\s*"
+
+
+def due_for(title: str, message: str) -> date | None:
+    """The due date the student gave for this one task.
+
+    Its own clause's date ("HW due Dec 9 and Quiz due Dec 11" → Dec 9 for HW). A clause without a date
+    shares the first date after it ("HW and Quiz due Dec 11" → both Dec 11), never one before it, which
+    belongs to another task. A title the clauses do not name falls back to the whole message."""
+    clauses = [part for part in re.split(CLAUSE_SPLIT, message, flags=re.I) if part.strip()]
+    owns = [index for index, clause in enumerate(clauses) if names_task(title, clause)]
+    if not owns or len(clauses) == 1:
+        return explicit_due_date(message)
+    found = set()
+    for own in owns:  # "HW due Dec 9 and HW due Dec 10" names HW twice: two dates, so none is chosen.
+        for clause in clauses[own:]:
+            if named_dates(clause) or re.search(RELATIVE_DAY, clause, re.I) or re.search(DOT_DATE, clause, re.I):
+                found.add(explicit_due_date(clause))
+                break
+        else:
+            found.add(None)
+    return found.pop() if len(found) == 1 else None
 
 
 def named_dates(text: str) -> set[date | None]:
@@ -187,7 +321,7 @@ def mentioned_dates(text: str) -> set[date | None]:
 
     def add(year, month, day):
         try:
-            found.add(date(int(year or current_date().year), int(month), int(day)))
+            found.add(date(int(year), int(month), int(day)) if year else infer_year(int(month), int(day)))
         except ValueError:
             found.add(None)
 
@@ -197,6 +331,15 @@ def mentioned_dates(text: str) -> set[date | None]:
         add(year, MONTHS.index(month.lower()) + 1, day)
     for month, day, year in re.findall(SLASH_DATE, text):
         add(year, month, day)
+    for day, month, year in re.findall(DAY_MONTH_DATE, text, re.I):
+        add(year, MONTHS.index(month.lower()) + 1, day)
+    for day in re.findall(ORDINAL_DAY, text, re.I):
+        today = current_date()
+        try:
+            found.add(date(today.year, today.month, int(day)) if int(day) >= today.day else
+                      date(today.year + today.month // 12, today.month % 12 + 1, int(day)))
+        except ValueError:
+            found.add(None)
     return found
 
 
@@ -243,6 +386,22 @@ def premise_notes(message: str, lookup: dict) -> tuple[list[str], bool]:
     return lines, missing or bool(others)
 
 
+def asks_completed(message: str) -> bool:
+    """'Show completed tasks', 'what have I finished?'; not 'what is not done yet?'."""
+    return bool(re.search(r"\b(?:completed|finished|done)\b", message, re.I)) and not re.search(
+        r"\b(?:not|un\w+|still|left|open|remaining|yet|need to|have to)\b", message, re.I)
+
+
+def asked_day(message: str, lookup: dict) -> date | None:
+    """The one day a question about deadlines names ("which tasks are due Dec 9?", "anything due
+    tomorrow?"), if the lookup's period covers it."""
+    if not re.search(r"\b(?:due|deadlines?)\b", message, re.I):
+        return None
+    day = explicit_due_date(message)
+    window = period_range(lookup["period"]) if lookup["period"] in PERIOD_WORDS else None
+    return day if day is not None and (window is None or window[0] <= day < window[1]) else None
+
+
 def render_lookup(lookup: dict, message: str = "") -> str:
     """Deterministic answer built only from the retrieve_context result.
 
@@ -266,14 +425,35 @@ def render_lookup(lookup: dict, message: str = "") -> str:
                     detail += f" · took {row['took_minutes']} min"
                 lines.append(f"- {row['title']}{detail}")
         return "\n".join([*lead, *lines])
+    done = [f"- {row['title']}" + (f" · {row['due']}" if row["due"] else "") for row in lookup.get("completed", [])]
+    # "List everything including completed": open tasks, then the completed ones.
+    both = asks_completed(message) and re.search(r"\b(?:includ\w*|everything|all|both|as well)\b", message, re.I)
+    if asks_completed(message) and not both:
+        head = "Completed tasks:"
+        if re.search(r"\bhow many\b", message, re.I):
+            head = f"You have completed {len(done)} task{'s' if len(done) != 1 else ''}" + (":" if done else ".")
+        return "\n".join([head, *done] if done or head != "Completed tasks:" else ["No completed tasks were found for this period."])
+    named = content_words(message)
+    day = asked_day(message, lookup)
+    if day is not None and not named:  # "Which tasks are due Dec 9?": that day only.
+        rows = [f"- {row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] == day.isoformat()]
+        if rows:
+            return "\n".join([f"Due {day.isoformat()}:", *rows])
+        if not lead:  # "What's due tomorrow?" with nothing due then: say so before the list.
+            lead = [f"Nothing in your saved open tasks is due {day.isoformat()}."]
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
+    if re.search(r"\bhow many\b", message, re.I):
+        count = len(lookup["dated"]) + len(lookup["needs_review"])
+        head = (f"You have {count} open task{'s' if count != 1 else ''}"
+                + (f" ({len(lookup['needs_review'])} without a due date)" if lookup["needs_review"] else "")
+                + (":" if count else "."))
     # A blank line ends the Markdown list, so these lines are not glued onto its last item.
     tail = ["", f"Needs a due date: {pending}"] if pending else []
     # Suggest adding only when the student named a task ("my chemistry quiz") that is not saved under any
     # name, not for "is anything due Friday?".
-    named = content_words(message)
     saved = any(named & content_words(row["title"]) for row in [*lookup["dated"], *lookup["needs_review"]])
     hint = ["", 'To save a new one, say "add ... due YYYY-MM-DD".'] if contradicted and named and not saved else []
-    return "\n".join([*lead, head, *lines, *tail, *hint])
+    finished = ["", "Completed:", *done] if both and done else []
+    return "\n".join([*lead, head, *lines, *tail, *finished, *hint])
