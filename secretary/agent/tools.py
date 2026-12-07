@@ -29,6 +29,7 @@ from typing import Literal
 from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
+    OPENER,
     SLASH_DATE,
     DOT_DATE,
     RELATIVE_DAY,
@@ -82,6 +83,15 @@ from secretary.storage.task_store import (
 MAX_LIST = 20  # At most this many emails per Gmail sync, including multiple list calls.
 
 
+def a_year_from_today() -> date:
+    """The latest due date a chat task may have: the same day next year (Feb 28 for Feb 29)."""
+    today = current_date()
+    try:
+        return today.replace(year=today.year + 1)
+    except ValueError:
+        return today.replace(year=today.year + 1, day=28)
+
+
 def planning_declined(message: str) -> bool:
     """A refusal to plan is not an availability reply or permission to change a schedule."""
     return bool(re.search(
@@ -94,16 +104,21 @@ def planning_requested(message: str) -> bool:
     """Recognize an instruction to plan, rather than a plan question or a time statement."""
     if planning_declined(message):
         return False
+    # Other ways to ask ("give me a study plan", "let's plan Saturday", "study plan: 2 hours tonight") from PR #29.
     action = (r"(?:(?:help\s+me\s+)?(?:plan|schedule|replan|reschedule)\b|"
-              r"(?:make|build|create|draft|revise|update|adjust|redo|prepare|generate)\b"
-              r"[^.!?;]{0,50}\b(?:plan|schedule)\b)")
-    prefix = (r"^(?:please\s+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?|"
+              r"(?:help\s+me\s+)?(?:make|build|create|draft|revise|update|adjust|redo|prepare|generate|give\s+me|get\s+me|"
+              r"set\s+up|put\s+together|lay\s+out|map\s+out|organi[sz]e)\b"
+              r"[^.!?;]{0,50}\b(?:plan|schedule|study\s+time)\b|"
+              r"organi[sz]e\s+(?:my\s+)?(?:week|weekend|day|evening|studying)\b)")
+    prefix = (r"^" + OPENER + r"(?:please\s+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:just\s+)?|"
+              r"let['’]?s\s+|let\s+us\s+|"
               r"i(?:['’]d|\s+would)\s+like\s+(?:you\s+to\s+)?|"
               r"i\s+(?:want|need)\s+(?:you\s+to\s+)?)?")
     clauses = re.split(r"[.!?;,\n]|\b(?:and|then|but)\b", message, flags=re.I)
     return any(re.search(prefix + action, clause.strip(), re.I) or re.search(
         r"^(?:i\s+(?:need|want)|i(?:['’]d|\s+would)\s+like)\s+(?:a\s+)?(?:study\s+)?(?:plan|schedule)\b"
-        r"|^would\s+you\s+mind\s+(?:planning|scheduling|replanning|rescheduling)\b", clause.strip(), re.I
+        r"|^would\s+you\s+mind\s+(?:planning|scheduling|replanning|rescheduling)\b"
+        r"|^(?:a\s+)?(?:study\s+)?(?:plan|schedule)\s*(?::|for\b)(?![^.!?]*\b(?:is|was|are|were)\b)", clause.strip(), re.I
     ) for clause in clauses)
 
 
@@ -391,6 +406,10 @@ class Workflow:
             # A date that has passed ("due 2026-01-10" in December) is a slip: ask again, save nothing.
             self.ask_due_date(record["title"])
             return {"status": "past_date", "title": record["title"], "due": record["due"]}
+        if record["due"] is not None and record["due"] > a_year_from_today().isoformat():
+            # "Dec 9, 2028" is a typo more often than a deadline: ask again, save nothing (PR #29).
+            self.ask_due_date(record["title"])
+            return {"status": "too_far", "title": record["title"], "due": record["due"]}
         if record["due"] is None:
             # Saved under "Needs a date"; a bare date in the next message fills it in.
             if same:
@@ -400,10 +419,14 @@ class Workflow:
                 return save_manual_task(self.database, record["title"], None)
             except ValueError:
                 return {"status": "needs_title"}
-        if same and same[0]["due"] is None:  # A task waiting for a date gets this one.
-            update_task_due(self.database, same[0], date.fromisoformat(record["due"]))
-            return {"status": "updated", "title": same[0]["title"], "due": record["due"]}
-        if same and same[0]["due"] != record["due"]:
+        waiting = next((t for t in same if t["due"] is None), None)
+        if waiting:  # A task waiting for a date gets this one.
+            update_task_due(self.database, waiting, date.fromisoformat(record["due"]))
+            return {"status": "updated", "title": waiting["title"], "due": record["due"]}
+        exact = next((t for t in same if t["due"] == record["due"]), None)
+        if exact:  # "HW3" after "Homework 3" on the same date: keep the saved one.
+            return {"status": "already_exists", "title": exact["title"], "due": exact["due"]}
+        if same:
             return {"status": "exists_with_other_date", "title": same[0]["title"], "due": same[0]["due"]}
         try:
             return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
@@ -598,13 +621,25 @@ class Workflow:
 DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
 
 
+# Vague or relative "when" words a student puts after a task's name ("due soon", "in two weeks", "at 11:59pm").
+# From PR #29.
+VAGUE_WHEN = (r"(?:(?:due|by|on|for|in|at)\s+)?(?:soon(?:ish)?|sometime(?:\s+(?:soon|this\s+week|next\s+week))?|whenever|"
+              r"later|today|tonight|tomorrow|yesterday|(?:this|next)\s+week|(?:the\s+)?end\s+of\s+(?:the\s+)?(?:month|week|semester)|"
+              r"in\s+(?:a|one|two|three|four|\d+)\s+(?:days?|weeks?)|\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s+[a-z]{2,4})?)")
+
+
 def chat_title(text: str) -> str:
     """The task's name without the add verb or the deadline the student wrote around it
-    ("Add a statistics homework due Dec 10" → "statistics homework")."""
+    ("Add a statistics homework due Dec 10" → "statistics homework", "remind me to study end of month" → "study")."""
     title = " ".join(str(text or "").split())
     title = re.sub(DATE_WORDS, " ", title, flags=re.I)
-    title = re.sub(r"\b(?:due|by|on|before)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
-    title = re.sub(r"^(?:(?:please|add|create|remind me to|a|an|the|my)\s+)+", "", title, flags=re.I)
+    title = re.sub(r"\b(?:on|to)\s+(?:my|the)\s+(?:list|calendar|task\s*list|tasks)\b", " ", title, flags=re.I)
+    title = re.sub(r"[\s,]+(?:thanks|thx|pls|plz|please)[.!]*$", "", title.strip(), flags=re.I)
+    for _ in range(3):  # "due at 11:59pm", then "due"
+        title = re.sub(rf"[\s,]*\b{VAGUE_WHEN}[\s.!?]*$", "", title.strip(), flags=re.I)
+        title = re.sub(r"\b(?:due|by|on|before|for|at)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+    title = re.sub(r"^(?:(?:please|pls|plz|yo|hey|add|create|put(?:\s+down)?|remind\s+me\s+(?:to|about|of)|"
+                   r"(?:a\s+)?task(?:\s+for)?:?|a|an|the|my)\s+)+", "", title.strip(), flags=re.I)
     return " ".join(title.split()).strip(" .,:;\"'")[:160]
 
 

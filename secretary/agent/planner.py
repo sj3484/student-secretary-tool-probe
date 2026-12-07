@@ -802,7 +802,9 @@ def describe_plan(result: dict) -> str:
         return text
     if status == "no_fit":
         conflicts = "; ".join(f"{item['title']} ({item['reason']})" for item in result["conflicts"])
-        return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}."
+        hint = (" Tasks due before these days cannot be scheduled in them: try today or \"this week\"."
+                if any(item["reason"].startswith("Due before") for item in result["conflicts"]) else "")
+        return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}.{hint}"
     limits = f"Give a start time and a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
     if status == "invalid_availability" and "reason" in result:
         return f"That time doesn't work: {result['reason']} {limits}"

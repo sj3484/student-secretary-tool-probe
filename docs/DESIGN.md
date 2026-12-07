@@ -393,7 +393,7 @@ tasks, plans, and the activity log are not.
 | --- | --- | --- |
 | `list_gmail_messages(query, limit)` | Lists new authorized emails: id, subject, link. Bodies stay in the tool. | Nothing (the sync records seen ids at the end) |
 | `extract_action_items(text, source_id)` | Email: model or rule extraction with evidence checks. Chat: the task the student asked to add. Returns candidates with id, title, category, due, excerpt, confidence. | Nothing |
-| `upsert_task(candidate_id)` | Validates the date, merges duplicates, saves (a chat task without a date goes under Needs a date; a past date is refused with `past_date`); flags a saved task an email cancels; reports `needs_date` and plan conflicts. | One task |
+| `upsert_task(candidate_id)` | Validates the date, merges duplicates, saves (a chat task without a date goes under Needs a date; a past date ("last Friday", "yesterday") is refused with `past_date` and one more than a year ahead with `too_far`); flags a saved task an email cancels; reports `needs_date` and plan conflicts. | One task |
 | `retrieve_context(task_id, period)` | Tasks, history, preferences, plan state, conflicts. | Nothing |
 | `build_plan(horizon, availability)` | Deterministic multi-day scheduler, or a revision for an open conflict. | One draft |
 
@@ -822,7 +822,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-311 unittest tests (`python evaluate.py --tests`) run with scripted models
+323 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
