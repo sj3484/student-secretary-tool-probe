@@ -53,7 +53,7 @@ category, link, review, extracted_by}`. Pure functions, apart from the one model
 | --- | --- |
 | `pipeline.py` | `save_merged` (② → ③: corrections, merge, save), `import_sample_inbox` (a sync of the sample inbox without a model, used by tests and the evaluation), and `check_window` (how far back a Gmail sync reads). |
 | `models.py` | `configured_model`: the model for chat and extraction. Gemini Flash-Lite (with its fallback) by default; Claude Haiku 5.5 when the testing switch `STUDENT_SECRETARY_MODEL=claude` is set. Returns None when the chosen provider has no key. |
-| `config.py` | Gemini and Claude model names, the testing switch's variable name, extraction batch size and mode, `DEMO_DATE` (2026-12-04, used to resolve "this week"), the default database `.local/tasks.sqlite3`, the OAuth client file `.local/gmail_client.json`, and the study-planning defaults (8-hour daily maximum, 30-minute minimum, one hour per task, 14:00 start, what "all day" means). |
+| `config.py` | Gemini and Claude model names, the testing switch's variable name, extraction batch size and mode, `current_date()` / `current_time()` (the New York clock every "today" and "this week" is resolved against; `STUDENT_SECRETARY_TODAY` fixes it, for the demo's `DEMO_DATE` 2026-12-04), the default database `.local/tasks.sqlite3`, the OAuth client file `.local/gmail_client.json`, and the study-planning defaults (8-hour daily maximum, 30-minute minimum, one hour per task, 14:00 start, what "all day" means). |
 
 ## Where the old files went
 

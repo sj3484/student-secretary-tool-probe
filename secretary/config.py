@@ -1,10 +1,39 @@
 """Settings shared by every layer."""
 
-from datetime import date
+import os
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 LOCAL = Path(__file__).resolve().parents[1] / ".local"  # git-ignored
-DEMO_DATE = date(2026, 12, 4)  # Relative dates ("this week") are resolved against this day.
+# The student's clock. Every "today", "tomorrow", and "this week" is resolved against current_date(),
+# read when it is needed (never stored at import time), in this time zone.
+TIMEZONE = ZoneInfo("America/New_York")
+# Demo switch: STUDENT_SECRETARY_TODAY=2026-12-04 fixes the date (the sample inbox is written for that
+# day) while the time of day stays real; 2026-12-04T09:00 fixes the time too (the tests use this).
+# Unset means the real date and time.
+TODAY_ENV = "STUDENT_SECRETARY_TODAY"
+DEMO_DATE = date(2026, 12, 4)  # The day the sample inbox and the demo script were written for.
+
+
+def current_time() -> datetime:
+    """Now, as a naive America/New_York datetime, honoring STUDENT_SECRETARY_TODAY."""
+    real = datetime.now(TIMEZONE).replace(tzinfo=None, microsecond=0)
+    fixed = os.environ.get(TODAY_ENV, "").strip()
+    if not fixed:
+        return real
+    try:
+        value = datetime.fromisoformat(fixed)
+    except ValueError as error:
+        raise ValueError(f"{TODAY_ENV} must be YYYY-MM-DD or YYYY-MM-DDTHH:MM, not {fixed!r}") from error
+    return value if "T" in fixed or " " in fixed else datetime.combine(value.date(), real.time())
+
+
+def current_date() -> date:
+    """Today's date for the student (America/New_York), honoring STUDENT_SECRETARY_TODAY."""
+    return current_time().date()
+
+
 DEFAULT_DATABASE = LOCAL / "tasks.sqlite3"
 MAX_CHAT_CHARS = 1000  # Longest chat message the app accepts (the input box and run_turn).
 # The app's Google OAuth client (Desktop app type). Every user signs in through it.

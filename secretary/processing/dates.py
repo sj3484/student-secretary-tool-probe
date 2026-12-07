@@ -8,7 +8,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from secretary.config import DEMO_DATE
+from secretary.config import current_date
 
 STUDENT_ZONE = ZoneInfo("America/New_York")
 ZONES = {
@@ -68,14 +68,14 @@ DEADLINE = (
 
 def infer_year(month: int, day: int) -> date:
     """A date without a year is the nearest one: within about six months of the demo date."""
-    for year in (DEMO_DATE.year, DEMO_DATE.year + 1, DEMO_DATE.year - 1):
+    for year in (current_date().year, current_date().year + 1, current_date().year - 1):
         try:
             candidate = date(year, month, day)
         except ValueError:
             continue
-        if timedelta(days=-180) <= candidate - DEMO_DATE <= timedelta(days=185):
+        if timedelta(days=-180) <= candidate - current_date() <= timedelta(days=185):
             return candidate
-    return date(DEMO_DATE.year, month, day)
+    return date(current_date().year, month, day)
 
 
 def parse_deadline(text: str) -> tuple[date | None, str | None]:

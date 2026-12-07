@@ -8,3 +8,5 @@ os.environ.pop("GOOGLE_API_KEY", None)
 os.environ.pop("ANTHROPIC_API_KEY", None)
 os.environ.pop("STUDENT_SECRETARY_MODEL", None)  # the default (Gemini) path
 os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+# Tests run on the demo day at 08:00 so "today", "this week", and the sample inbox stay deterministic.
+os.environ["STUDENT_SECRETARY_TODAY"] = "2026-12-04T08:00"

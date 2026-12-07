@@ -336,7 +336,7 @@ deadline.
   a date, whether a plan is waiting for a time budget.
 
 **Retrieval** (`retrieve_context`). By period (today, this week, next week,
-this month, all; relative to the demo date 2026-12-04), dated tasks and tasks
+this month, all; relative to today in New York, or the date `STUDENT_SECRETARY_TODAY` fixes), dated tasks and tasks
 needing review are returned separately, with preferences, the number of
 finished tasks with recorded times, the plan state, and open conflicts. With
 a `task_id` it returns that task with its estimate (and basis), steps, and
