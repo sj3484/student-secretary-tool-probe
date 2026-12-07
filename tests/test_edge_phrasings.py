@@ -74,6 +74,10 @@ class EdgePhrasingTest(unittest.TestCase):
             with self.subTest(message=message):
                 turn = run_turn(message, self.database, model=scripted(text=unused))
                 self.assertEqual(turn.text, "Use the Approve or Reject button under the draft.")
+        for message in ("Cancel.", "cancel that"):  # a take-back, not a decision on a draft
+            with self.subTest(message=message):
+                turn = run_turn(message, self.database, model=scripted(text="ok"))
+                self.assertNotEqual(turn.text, "Use the Approve or Reject button under the draft.")
 
     def test_a_quoted_title_is_not_an_approval(self):
         # Gemini's review: "Add a task titled '... approve plan' due Dec 11" was answered with the button text.

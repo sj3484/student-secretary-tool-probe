@@ -207,7 +207,8 @@ DATE_REPLY = (rf"(?:(?:it'?s|on|due|by)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{DAY_MONT
               rf"{RELATIVE_DAY}|{ORDINAL_DAY}|\d{{1,2}}\.\d{{1,2}}){REPLY_TIME}[.!]?")
 # "approve", "Approve it", "Looks good, confirm it": a decision with nothing else in the message (PR #29).
 BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\s+good)[,.!\s]+)?(?:please\s+)?"
-                 r"(?:go\s+ahead\s+and\s+)?(?:confirm|approve|accept|reject|cancel)(?:\s+(?:it|this|that|that\s+one))?"
+                 # Not "cancel": "Cancel that" takes back the last request (see guardrails.retracted).
+                 r"(?:go\s+ahead\s+and\s+)?(?:confirm|approve|accept|reject)(?:\s+(?:it|this|that|that\s+one))?"
                  r"(?:\s+please)?[.!\s]*")
 
 
