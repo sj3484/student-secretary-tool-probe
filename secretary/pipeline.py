@@ -49,16 +49,14 @@ def import_sample_inbox(database: Path) -> int:
     return report["added"] + report["updated"]
 
 
-FIRST_CHECK_DAYS = 14  # A first check reads this far back.
-ASK_AFTER_DAYS = 7  # A longer gap since the last check asks the student how far back to read.
-MAX_BACKFILL_DAYS = 60  # The earliest date a student can choose to read from.
+GMAIL_LOOKBACK_DAYS = 7
+MAX_BACKFILL_DAYS = 60  # The earliest date the student can choose for a manual read.
 
 
-def check_window(last_check: int | None, now: int) -> tuple[str, int]:
-    """Where the next check starts: ("first", 14 days ago), ("since", last check), or ("ask", last check)
-    when the last check is more than 7 days old and the student should choose."""
-    if last_check is None:
-        return "first", now - FIRST_CHECK_DAYS * 86400
-    if now - last_check > ASK_AFTER_DAYS * 86400:
-        return "ask", last_check
-    return "since", last_check
+def check_window(now: int) -> int:
+    """Always read the last seven days; saved message IDs prevent repeated extraction.
+
+    The last successful check is display metadata, not a lower bound on the next read.
+    An unfinished task remains in the database and a completed task stays completed.
+    """
+    return now - GMAIL_LOOKBACK_DAYS * 86400

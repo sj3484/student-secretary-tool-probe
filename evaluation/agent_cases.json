@@ -44,7 +44,7 @@
   {"id": "create-vague-date", "category": "edge", "setup": "empty",
    "prompt": "Add an algorithms reflection due next week.",
    "expect": {"tools": [["extract_action_items", "upsert_task"]], "args": {"extract_action_items.text_contains": "algorithms"},
-              "clarify": "due_date", "state": {"unchanged": true}}},
+              "clarify": "due_date", "state": {"new_tasks": 1, "created": {"title_contains": "algorithms", "due": null}}}},
   {"id": "pending-date-follow-up", "category": "edge", "setup": "empty", "pending_title": "Algorithms reflection",
    "prompt": "2026-12-13",
    "expect": {"tools": [[]], "max_requests": 0,

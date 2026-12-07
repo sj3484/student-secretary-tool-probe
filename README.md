@@ -4,9 +4,10 @@ A local study assistant that follows the workflow in the project proposal. A
 Gemini agent (Pydantic AI) works through five tools: it lists the student's
 course emails, extracts action items with a supporting excerpt, validates and
 saves them, retrieves saved tasks and preferences, and builds a study plan with
-a deterministic scheduler. Every plan, and every revision caused by a new or
-moved deadline, waits for the student's **Approve plan** or **Reject**. The
-dashboard shows the chat, daily/weekly/monthly views, task steps, and an
+a deterministic scheduler only when the student asks. A sync saves tasks and
+reports conflicts without planning. Every requested plan or revision waits
+for the student's **Approve plan** or **Reject**. The
+dashboard shows the chat, daily/weekly/monthly views, task estimates, and an
 activity panel with every tool call.
 
 The design document, with the system flow diagram, threat model, evaluation,
@@ -20,9 +21,10 @@ flowchart LR
     SYNC["Sync button or chat"] --> L["list_gmail_messages<br/>ids, subjects, links"]
     L --> X["extract_action_items<br/>candidates + excerpt + confidence"]
     X --> U["upsert_task<br/>dates, duplicates, save"]
-    U -->|"conflicts with a confirmed plan"| R
+    U -->|"conflicts with a confirmed plan"| NOTICE(["Explain conflict; keep current plan"])
+    U -->|"student also requests planning"| R
     ASK["Question or planning request"] --> R["retrieve_context<br/>tasks, history, preferences"]
-    R --> B["build_plan<br/>deterministic scheduler"]
+    R -->|"student requests planning"| B["build_plan<br/>deterministic scheduler"]
     B --> W(["Draft or revision:<br/>Approve plan / Reject"])
     U --> Q(["Missing date: ask the student"])
     B --> Q2(["Missing time budget: ask the student"])
@@ -33,13 +35,17 @@ flowchart LR
 | `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it runs only for a positive request to check or sync email; negated requests, how-to questions, and ordinary statements return `not_requested`. |
 | `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
 | `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
-| `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones, estimate, and steps), finished-task history, preferences, plan state, and conflicts. |
-| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
+| `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones and estimate), finished-task history, preferences, plan state, and conflicts. |
+| `build_plan(horizon, availability)` | A multi-day plan (today, any weekday, several days such as "Tuesday and Thursday" or "Monday to Wednesday", the weekend, weekdays, the next 7 days, next week, or a date; the next 7 days when no day is named), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
-clarifying question. If the model is unavailable, stops early, or hits a limit
-during a sync, the app runs the remaining steps with the same tools and the
-activity panel marks them "by app".
+clarifying question. **Sync Gmail** runs the tools in order and uses the model
+to screen and extract new mail. The sample inbox and chat sync can also use
+the agent to select the tools. If it stops early, the app completes the same
+steps and marks them "by app" in Activity. A direct question like "What's due
+this Friday?" reads saved tasks locally. The app uses New York time, with
+"this Friday" in the current Monday–Sunday week and "next Friday" in the
+following week.
 
 ## Project structure
 
@@ -50,7 +56,7 @@ Each layer imports only from the layers before it.
 | --- | --- | --- | --- |
 | ① Get data | `secretary/sources/` | Fetch raw data. No parsing, no database. | `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails) |
 | ② Process data | `secretary/processing/` | Turn raw text into task records. | `llm_extractor.py` (model extraction with evidence checks), `email_parser.py` (rules), `dates.py`, `dedupe.py` |
-| ③ Store data | `secretary/storage/` | The only code that writes SQLite: tasks, plans with snapshots, steps, preferences, corrections, seen emails, activity. | `task_store.py` |
+| ③ Store data | `secretary/storage/` | The only code that writes SQLite: tasks, plans with snapshots, preferences, corrections, seen emails, activity. | `task_store.py` |
 | ④ Agent | `secretary/agent/` | The five tools, the agent loop, the scheduler, and output checks. | `tools.py`, `secretary_agent.py`, `planner.py`, `guardrails.py` |
 | ⑤ UI | `secretary/ui/` | Streamlit: chat with approval bar; Tasks, Calendar (Day/Week/Month), Plan, and Activity tabs. | `app.py` |
 | Glue | `secretary/pipeline.py`, `secretary/config.py` | Merge-and-save, sample inbox import, sync window; settings. | |
@@ -94,7 +100,10 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps 
 
 Open [localhost:8730](http://127.0.0.1:8730), click **Sync sample inbox**, and
 ask **What is due this week?**, then **I have two hours on Saturday from 10:00.
-Make a study plan.** The demo uses December 4, 2026 as its reference date.
+Make a study plan.** "Today" is the real date and time in New York. The sample
+inbox was written for December 4, 2026: to replay it, start the app with
+`$env:STUDENT_SECRETARY_TODAY = "2026-12-04"` (the date is fixed, the time of day
+stays real; `2026-12-04T09:00` fixes the time too).
 
 The agent needs `GEMINI_API_KEY` from a Gemini Developer API free-tier project
 (Gemini 3.5 Flash-Lite, falling back to 3.1 Flash-Lite). Without a key the
@@ -121,13 +130,15 @@ deleted task stays deleted.
   Activity records this as "Output check replaced".
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
-- **Planning.** "I have two hours on Saturday from 10:00", "plan my week, 2
-  hours a day", "a couple of hours Saturday afternoon". Without a time budget the agent asks for
-  one. The draft appears under the chat and in the Plan tab.
+- **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
+  or "plan my week, 2 hours a day". Planning needs an explicit request; a time
+  statement or a sync alone does not create a draft. Without a time budget the
+  agent asks for one. In a combined email-and-plan request, emails are extracted
+  and saved before context is read and the draft is built.
 - **Conflicts.** When a sync (or an edited date) moves a deadline before its
   study block, or adds a deadline inside a confirmed plan, the agent explains
-  the conflict and proposes a revision. The confirmed plan stays until the
-  student approves the revision.
+  the conflict. Only after "Please revise my plan" does it propose a revision.
+  The confirmed plan stays until the student approves the revision.
 - **Approval.** Only the **Approve plan** and **Reject** buttons change a plan.
   Asking the chat to approve is refused without calling the model. A draft
   whose tasks changed before approval becomes stale and names what changed;
@@ -144,15 +155,14 @@ preferences** in the Plan tab, the rest are in `secretary/config.py`.
 | --- | --- |
 | Most study time in one day | 8 hours; a longer request is capped and the reply says so |
 | Shortest session | 30 minutes |
-| Time per task | The task's steps if it has any; else the student's estimate; else the median time of at least two finished tasks of that category; else 1 hour |
+| Time per task | The student's estimate; else the median time of at least two finished tasks of that category; else 1 hour |
 | Protected times | None until the student adds some (for example lunch 12:00–13:00 every day) |
 | Start time when none is given | 14:00 |
 | "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00 |
 | Task with no due date | Listed as not scheduled |
 
 Each task's menu shows the supporting excerpt, the review reason, a link to its
-source (the original email), a date editor, **Time**
-and **Steps** (or **Suggest steps**), **Save correction** (later extractions of
+source (the original email), a date editor, **Time**, **Save correction** (later extractions of
 the same notice reuse the fix), and **Delete task**.
 
 ## Evaluation
@@ -189,8 +199,8 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
 
 - **Week 6, The Agentic Harness.** The agent loop chooses the next tool from
   the five; SQLite holds tasks, plans, and the activity log. A new deadline is
-  observed during a sync, so a confirmed plan enters a revision branch that
-  waits for a new approval.
+  observed during a sync is reported. A revision is created only on the
+  student's request, and waits for a new approval.
 - **Week 7, Tool Calling, Frameworks, and MCP.**
   [Pydantic AI](https://ai.pydantic.dev/agents/) runs Gemini, validates typed
   arguments, enforces request and tool-call limits, and runs the tools. The
@@ -274,15 +284,17 @@ the browser, then the bar shows the signed-in address with **Sync Gmail**,
 change, or delete it. The token stays in memory for the browser session (about
 an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
 
-**Syncing new mail.** Signing in syncs right away. The first sync reads
-the last 14 days; later checks read what arrived since the previous check, and
-emails already read are skipped (their bodies are not downloaded again). If the
-previous check is more than 7 days old, the app asks whether to read the whole
-gap or only the last 7 days. **Read from a date** reads back to any date in the
-last 60 days. Each check lists every new email with its result: new task, date
+**Syncing new mail.** Every sign-in automatically reads the last 7 days,
+regardless of when the student last signed in or synced, without asking first.
+Emails already processed are skipped (their bodies are not downloaded again).
+Unfinished tasks remain in To do; completed tasks stay completed and are not re-added.
+**Read from a date** still lets the student choose a start date within the last
+60 days. Each check lists every new email with its result: new task, date
 updated, already saved, or **No deadline found** with a link to open the email,
-so a missed deadline is visible instead of silent. One `list_gmail_messages` call returns at most 20
-new emails; if more match, the result says so and the next sync continues with the rest.
+so a missed deadline is visible instead of silent. A sync reads at most 20 new
+emails, even if the model lists mail more than once. If more match, click
+**Sync Gmail** again to continue the same range, including a manually selected
+date. A new sign-in always starts from the last 7 days again.
 
 **Which emails are read.** Teachers' and the school's emails arrive mixed with
 personal mail, with no fixed subject or sender, so the search reads the whole

@@ -193,12 +193,14 @@ class SecretaryTest(unittest.TestCase):
             [("upsert_task", {"candidate_id": "c1"})],
         )
         first = run_turn("Add a databases homework, due sometime next week", self.database, model=add)
-        self.assertEqual(first.outcomes[0]["status"], "needs_date")
+        # Saved under "Needs details" and the student is asked for the date.
+        self.assertEqual((first.outcomes[0]["status"], first.outcomes[0]["due"]), ("created", None))
         self.assertEqual(first.clarify, {"kind": "due_date", "title": "Databases homework"})
-        self.assertEqual(list_tasks(self.database), [])
+        self.assertIn("Needs details", first.text)
+        self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Databases homework", None)])
 
         second = run_turn("Dec 11", self.database, pending_title="Databases homework", model=None)
-        self.assertEqual(second.outcomes[0]["status"], "created")
+        self.assertEqual(second.outcomes[0]["status"], "updated")
         self.assertEqual(second.trace, [("extract_action_items", "app"), ("upsert_task", "app")])
         self.assertEqual(list_tasks(self.database, "next_week")[0]["due"], "2026-12-11")
         self.assertEqual(list_tasks(self.database)[0]["source_subject"], "Manual entry")
@@ -271,7 +273,7 @@ class SecretaryTest(unittest.TestCase):
         lines = turn.text.splitlines()
         self.assertTrue(lines[0].startswith("The model stopped before finishing, so nothing was planned or changed."))
         self.assertEqual(lines[1], "None of your saved open tasks is due on the date you gave.")
-        self.assertIn("- Linear Algebra Problem Set · 2026-12-06", lines)
+        self.assertIn("- MATH 2010 · Linear Algebra Problem Set · 2026-12-06", lines)
 
     def test_upsert_takes_only_candidates_from_this_turn(self):
         forged = scripted([("upsert_task", {"candidate_id": "c1"})])

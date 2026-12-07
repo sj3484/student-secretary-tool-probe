@@ -56,6 +56,13 @@ NOT_COURSES = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUNE", "JUL", "JULY", 
                "NO", "HW", "PS", "LAB", "ROOM", "RM", "FALL", "SPRING"}
 
 
+def other_course(record: dict, task: dict) -> bool:
+    """True when both tasks have a course number and the numbers differ."""
+    from secretary.processing.courses import course_key, course_number, task_course  # courses imports this module
+    mine, theirs = course_number(task_course(record)), course_number(task_course(task))
+    return bool(mine and theirs and course_key(mine) != course_key(theirs))
+
+
 def course_of(subject: str | None) -> str:
     """The course a subject line names, normalized ("COMS4995", "databases"), or "" if none."""
     subject = re.sub(r"^\s*(?:(?:re|fwd?|fw)\s*:\s*)+", "", subject or "", flags=re.I)
@@ -230,7 +237,8 @@ def merge_records(
         else:
             # Another source, another date: maybe another course's task with the same name. Keep both.
             mine = sender_address(record.get("source_sender"))
-            if all(memory.different(mine, sender_address(task.get("source_sender"))) for task in matches):
+            if all(memory.different(mine, sender_address(task.get("source_sender"))) for task in matches)                     or all(other_course(record, task) for task in matches):
+                # Or both name different course numbers (COMS 4995 HW3, PHYS 1401 HW3): not a duplicate.
                 # The student said these senders teach different courses: keep it without asking again.
                 matches.append(record)
                 fresh.append(record)

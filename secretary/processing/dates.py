@@ -8,7 +8,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from secretary.config import DEMO_DATE
+from secretary.config import current_date
 
 STUDENT_ZONE = ZoneInfo("America/New_York")
 ZONES = {
@@ -36,6 +36,17 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
                "October", "November", "December")
 
 
+def resolve_weekday(today: date, weekday: int, modifier: str = "") -> date:
+    """Resolve calendar weeks (Monday–Sunday) or the nearest occurrence of a bare weekday."""
+    offset = weekday - today.weekday()
+    if modifier == "this":
+        return today + timedelta(days=offset)
+    if modifier == "next":
+        return today + timedelta(days=offset + 7)
+    upcoming = offset % 7
+    return today + timedelta(days=upcoming - 7 if modifier == "last" else upcoming)
+
+
 def day_name(day: date, short: bool = True) -> str:
     """English weekday name; strftime("%a") follows the computer's locale and can print another language."""
     name = DAY_NAMES[day.weekday()]
@@ -58,29 +69,55 @@ ZONE = r"(?:" + "|".join(sorted(ZONES, key=len, reverse=True)) + r")\b(?:\s+time
 CLOCK = r"(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>a\.?m\.?|p\.?m\.?)?(?:\s+(?P<zone>" + ZONE + r"))?"
 RELATIVE = r"(?:this|next) (?:week|month|weekend)|soon|tomorrow|tonight|today|tbd|later|end of (?:the )?(?:week|month)"
 
+CLOCK_PLAIN = re.sub(r"\(\?P<\w+>", "(?:", CLOCK)  # The same clock without group names, to use it twice.
+WEEKDAY_PREFIX = r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?"
+# Other ways emails write a date: "10 Dec", "10th of December 2026", "2026/12/11", "12/11", "12月11日".
+DAY_MONTH = WEEKDAY_PREFIX + r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + MONTH + r"(?:,?\s+\d{4})?(?:,?\s+" + CLOCK_PLAIN + r")?"
+NUMERIC_DATE = r"\d{4}[/.]\d{1,2}[/.]\d{1,2}|\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}\s*月\s*\d{1,2}\s*[日号]"
+
 # The phrase a deadline sentence may end with: ISO date or timestamp, or a month name with an optional time and zone.
 DEADLINE = (
     r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?"
-    r"|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?" + MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,?\s+" + CLOCK + r")?"
+    r"|" + WEEKDAY_PREFIX + MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:,?\s+" + CLOCK + r")?"
+    r"|" + DAY_MONTH + r"|" + NUMERIC_DATE +
     r"|" + RELATIVE
 )
 
 
+def month_first(value: str) -> str:
+    """Rewrite the other date forms as ISO or "Dec 11, 2026 ..." so one parser reads them all.
+    A US-style 12/11 is month/day. Anything else is returned unchanged."""
+    if match := re.fullmatch(r"(\d{4})[/.](\d{1,2})[/.](\d{1,2})", value):
+        return f"{int(match[1]):04d}-{int(match[2]):02d}-{int(match[3]):02d}"
+    match = (re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", value)
+             or re.fullmatch(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]()", value))
+    if match:
+        if not 1 <= int(match[1]) <= 12:
+            return value
+        return f"{MONTH_NAMES[int(match[1]) - 1]} {int(match[2])}" + (f", {match[3]}" if match[3] else "")
+    if match := re.fullmatch(
+        r"(?P<weekday>(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?"
+        r"(?P<month>" + MONTH + r")(?P<rest>.*)", value, re.I,
+    ):
+        return f"{match['weekday'] or ''}{match['month']} {match['day']}{match['rest']}"
+    return value
+
+
 def infer_year(month: int, day: int) -> date:
     """A date without a year is the nearest one: within about six months of the demo date."""
-    for year in (DEMO_DATE.year, DEMO_DATE.year + 1, DEMO_DATE.year - 1):
+    for year in (current_date().year, current_date().year + 1, current_date().year - 1):
         try:
             candidate = date(year, month, day)
         except ValueError:
             continue
-        if timedelta(days=-180) <= candidate - DEMO_DATE <= timedelta(days=185):
+        if timedelta(days=-180) <= candidate - current_date() <= timedelta(days=185):
             return candidate
-    return date(DEMO_DATE.year, month, day)
+    return date(current_date().year, month, day)
 
 
 def parse_deadline(text: str) -> tuple[date | None, str | None]:
     """(date in the student's zone, None) or (None, why the student must review it)."""
-    value = " ".join(text.split()).strip(" .!,")
+    value = month_first(" ".join(text.split()).strip(" .!,"))
     lowered = value.lower()
     if re.fullmatch(RELATIVE, lowered):
         return None, f"Relative date “{value}”"

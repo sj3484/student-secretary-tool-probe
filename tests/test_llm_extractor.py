@@ -190,10 +190,10 @@ class WrittenDateTest(unittest.TestCase):
         self.assertEqual(alone["link"], "https://ssol.columbia.edu/pay")
 
     def test_instructions_keep_a_named_task_without_a_usable_date(self):
-        from secretary.processing.llm_extractor import INSTRUCTIONS
+        from secretary.processing.llm_extractor import instructions
 
-        self.assertIn("TBD", INSTRUCTIONS)
-        self.assertIn("due null", INSTRUCTIONS)
+        self.assertIn("TBD", instructions())
+        self.assertIn("due null", instructions())
 
 
 class WorkflowTest(unittest.TestCase):
@@ -222,11 +222,14 @@ class WorkflowTest(unittest.TestCase):
             report = self.check(object()).report
         self.assertEqual(report["extractor"], "rules (model failed: RuntimeError)")
         self.assertEqual(report["messages"][0]["result"], "no_deadline")  # the rules cannot read this format
+        self.assertTrue(report["messages"][0]["retry"])
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
             self.gmail.inbox["b"] = ("Course", "Lab 6 is due December 9.")
             report = self.check("auto", after=NOW, now=NOW + 60).report
         self.assertEqual(report["extractor"], "rules")
-        self.assertEqual(report["messages"][0]["result"], "added")
+        results = {m["id"]: (m["result"], m["retry"]) for m in report["messages"]}
+        # "a" is read again because the model failed on it; with no key, the rules' reading is final.
+        self.assertEqual(results, {"a": ("no_deadline", False), "b": ("added", False)})
 
     def test_model_extractor_works_inside_an_agent_driven_sync(self):
         # The extractor is a second model run inside the agent's tool call; it must not fall back.

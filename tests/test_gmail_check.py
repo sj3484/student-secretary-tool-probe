@@ -14,7 +14,8 @@ from streamlit.testing.v1 import AppTest
 from secretary.agent.secretary_agent import sync_gmail_session
 from secretary.pipeline import check_window
 from secretary.sources.gmail import MESSAGES_URL, QUERY, QUERY_ENV, gmail_query, read_messages
-from secretary.storage.task_store import last_gmail_check, list_tasks, set_gmail_check
+from secretary.storage.task_store import last_gmail_check, list_tasks, set_gmail_check, set_task_completion
+from tests.helpers import scripted
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 DAY = 86400
@@ -53,10 +54,9 @@ class FakeGmail:
 
 
 class WindowTest(unittest.TestCase):
-    def test_first_check_reads_two_weeks_then_continues_from_the_last_check(self):
-        self.assertEqual(check_window(None, NOW), ("first", NOW - 14 * DAY))
-        self.assertEqual(check_window(NOW - 3 * DAY, NOW), ("since", NOW - 3 * DAY))
-        self.assertEqual(check_window(NOW - 10 * DAY, NOW), ("ask", NOW - 10 * DAY))
+    def test_automatic_window_is_always_the_last_seven_days(self):
+        self.assertEqual(check_window(NOW), NOW - 7 * DAY)
+        self.assertEqual(check_window(NOW + 30 * DAY), NOW + 23 * DAY)
 
     def test_search_is_configurable(self):
         with patch.dict(os.environ, {QUERY_ENV: ""}):
@@ -85,7 +85,7 @@ class CheckTest(unittest.TestCase):
         self.database = Path(folder) / "tasks.sqlite3"
         self.account = "4995student@gmail.com"
 
-    def check(self, gmail, after=NOW - 14 * DAY, now=NOW):
+    def check(self, gmail, after=NOW - 7 * DAY, now=NOW):
         turn = sync_gmail_session(gmail.session, self.database, self.account, after=after, now=now,
                                   model=None, extract_model=None)
         return turn.report
@@ -108,6 +108,13 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(again["messages"], [])
         self.assertEqual(gmail.downloaded, [])
 
+    def test_an_empty_agent_check_does_not_list_the_mailbox_again(self):
+        gmail = FakeGmail({})
+        turn = sync_gmail_session(gmail.session, self.database, self.account, after=NOW - 7 * DAY, now=NOW,
+                                  model=scripted([("list_gmail_messages", {})]), extract_model=None)
+        self.assertEqual(turn.report["messages"], [])
+        self.assertEqual(len(gmail.queries), 1)
+
     def test_repeat_and_moved_notices_are_reported_as_such(self):
         self.check(FakeGmail({"a": ("Course", "Lab 6 is due December 9.")}))
         report = self.check(FakeGmail({
@@ -117,6 +124,38 @@ class CheckTest(unittest.TestCase):
         self.assertEqual([(m["result"], m["tasks"]) for m in report["messages"]],
                          [("known", ["Lab 6"]), ("updated", ["Lab 6"])])
         self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Lab 6", "2026-12-12")])
+
+    def test_processed_completed_mail_is_skipped_and_pending_tasks_are_not_duplicated(self):
+        gmail = FakeGmail({
+            "done": ("Course", "Lab 6 is due December 9."),
+            "pending": ("Course", "Essay 2 is due December 11."),
+        })
+        self.check(gmail)
+        done = next(t for t in list_tasks(self.database) if t["title"] == "Lab 6")
+        set_task_completion(self.database, done["source_id"], True)
+        gmail.inbox["new"] = ("Course", "Homework 7 is due December 12.")
+        gmail.downloaded.clear()
+        report = self.check(gmail, now=NOW + 60)
+        self.assertEqual(gmail.downloaded, ["new"])
+        self.assertEqual(report["added"], 1)
+        tasks = list_tasks(self.database)
+        self.assertEqual(len(tasks), 3)
+        self.assertTrue(next(t for t in tasks if t["title"] == "Lab 6")["completed"])
+        self.assertEqual({t["title"] for t in list_tasks(self.database, include_completed=False)},
+                         {"Essay 2", "Homework 7"})
+
+    def test_multiple_model_list_calls_still_read_at_most_twenty_emails_per_sync(self):
+        gmail = FakeGmail({f"m{i}": ("Course", f"Lab {i} is due December 9.") for i in range(25)})
+        model = scripted(*[[('list_gmail_messages', {'limit': 15})]] * 3)
+        turn = sync_gmail_session(gmail.session, self.database, self.account, after=NOW - 7 * DAY, now=NOW,
+                                  model=model, extract_model=None)
+        self.assertEqual(len(turn.report["messages"]), 20)
+        self.assertEqual(len(gmail.downloaded), 20)
+        self.assertTrue(turn.report["more"])
+        gmail.downloaded.clear()
+        report = self.check(gmail)
+        self.assertEqual(gmail.downloaded, [f"m{i}" for i in range(20, 25)])
+        self.assertFalse(report["more"])
 
     def test_window_does_not_move_while_unread_mail_is_left(self):
         inbox = {f"m{i}": ("Course", f"Lab {i} is due December 9.") for i in range(3)}
@@ -140,11 +179,15 @@ class ScreenTest(unittest.TestCase):
         os.environ.pop(QUERY_ENV, None)
         self.account = "4995student@gmail.com"
 
-    def page(self):
+    def page(self, messages=()):
         at = AppTest.from_file(APP, default_timeout=30)
         at.session_state["gmail_credentials"] = MagicMock(valid=True)
         at.session_state["gmail_account"] = self.account
-        return at.run()
+        with patch("secretary.sources.gmail.read_messages", return_value=list(messages)) as read, \
+                patch("google.auth.transport.requests.AuthorizedSession"):
+            at.run()
+        self.automatic_read = read
+        return at
 
     def click(self, at, label, messages):
         with patch("secretary.sources.gmail.read_messages", return_value=messages) as read, \
@@ -153,13 +196,11 @@ class ScreenTest(unittest.TestCase):
         return read
 
     def test_result_list_names_the_email_with_no_deadline(self):
-        at = self.page()
-        self.assertTrue(any("Not checked yet" in c.value and QUERY in c.value for c in at.caption))
-        read = self.click(at, "Sync Gmail", [
+        at = self.page([
             ("a", "Student Secretary Test - Lab", "Lab 6 is due December 9."),
             ("b", "Student Secretary Test - Office hours", "Office hours move to Room 301."),
         ])
-        self.assertAlmostEqual(read.call_args.kwargs["after"], time.time() - 14 * DAY, delta=60)
+        self.assertAlmostEqual(self.automatic_read.call_args.kwargs["after"], time.time() - 7 * DAY, delta=60)
         self.assertFalse(at.exception)
         self.assertTrue(any(e.label.startswith("Last sync · 2 new emails · 1 task added · 1 with no deadline found")
                             for e in at.expander))
@@ -168,15 +209,61 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("Office hours", text)
         self.assertIn("#all/b", text)  # a link to open that email in Gmail
 
-    def test_after_a_long_gap_the_student_chooses_how_far_back(self):
+    def test_after_a_long_gap_the_app_reads_seven_days_without_asking(self):
         set_gmail_check(self.database, self.account, int(time.time()) - 10 * DAY)
         at = self.page()
-        read = self.click(at, "Sync Gmail", [])
-        read.assert_not_called()
-        self.assertTrue(any("10 days ago" in i.value for i in at.info))
-        read = self.click(at, "Only the last 7 days", [])
-        self.assertAlmostEqual(read.call_args.kwargs["after"], time.time() - 7 * DAY, delta=60)
+        self.automatic_read.assert_called_once()
+        self.assertAlmostEqual(self.automatic_read.call_args.kwargs["after"], time.time() - 7 * DAY, delta=60)
+        self.assertFalse(any("Read all" in b.label or "Only the last" in b.label for b in at.button))
         self.assertTrue(any(t.value == "No new emails" for t in at.toast))
+
+    def test_widget_reruns_do_not_repeat_the_automatic_sync(self):
+        at = self.page()
+        with patch("secretary.sources.gmail.read_messages") as read:
+            at.run()
+        read.assert_not_called()
+
+    def test_sync_gmail_button_checks_an_empty_inbox_without_an_agent_round_trip(self):
+        at = self.page()
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=scripted()) as chat_model:
+            read = self.click(at, "Sync Gmail", [])
+        chat_model.assert_not_called()
+        read.assert_called_once()
+        self.assertTrue(any(t.value == "No new emails" for t in at.toast))
+
+    def test_manual_date_remains_available_and_sync_continues_its_range(self):
+        from datetime import date, datetime, timedelta
+
+        at = self.page()
+        selected = date.today() - timedelta(days=30)
+        since = int(datetime.combine(selected, datetime.min.time()).timestamp())
+
+        def first_batch(*args, **kwargs):
+            kwargs["stats"].update(more=True)
+            return [("first", "Course", "Lab 6 is due December 9.")]
+
+        with patch("secretary.sources.gmail.read_messages", side_effect=first_batch) as read, \
+                patch("google.auth.transport.requests.AuthorizedSession"):
+            at.text_input(key="gmail-since").set_value(selected.isoformat())
+            at.button(key="gmail-since-go").click().run()
+        self.assertEqual(read.call_args.kwargs["after"], since)
+        self.assertEqual(at.session_state["gmail_continue_from"], since)
+        read = self.click(at, "Sync Gmail", [])
+        self.assertEqual(read.call_args.kwargs["after"], since)
+        self.assertNotIn("gmail_continue_from", at.session_state)
+
+    def test_chat_sync_uses_the_same_default_window_and_manual_continuation(self):
+        at = self.page()
+        model = scripted([("list_gmail_messages", {})])
+        for after in (None, int(time.time()) - 30 * DAY):
+            with self.subTest(after=after):
+                if after is not None:
+                    at.session_state["gmail_continue_from"] = after
+                with patch("secretary.agent.secretary_agent.chat_model", return_value=model), \
+                        patch("secretary.sources.gmail.read_messages", return_value=[]) as read, \
+                        patch("google.auth.transport.requests.AuthorizedSession"):
+                    at.chat_input[0].set_value("Check my email").run()
+                self.assertAlmostEqual(read.call_args.kwargs["after"], after or time.time() - 7 * DAY, delta=60)
 
 
 if __name__ == "__main__":

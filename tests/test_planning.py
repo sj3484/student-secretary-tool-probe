@@ -29,12 +29,12 @@ class PlanningTest(unittest.TestCase):
         self.assertTrue(update_task_due(self.database, task, due))
 
     def plan(self, message, horizon="weekend", availability=""):
-        return run_turn(message, self.database, model=planner(horizon, availability))
+        return run_turn("Make a study plan. " + message, self.database, model=planner(horizon, availability))
 
     def test_missing_time_budget_asks_instead_of_drafting(self):
         turn = self.plan("Help me plan this weekend.")
         self.assertEqual(turn.plan["status"], "needs_availability")
-        self.assertEqual(turn.clarify, {"kind": "availability"})
+        self.assertEqual(turn.clarify, {"kind": "availability", "horizon": "weekend"})
         self.assertIn("all day Sunday", turn.text)
         self.assertIsNone(latest_plan(self.database))
 
@@ -49,7 +49,8 @@ class PlanningTest(unittest.TestCase):
         turn = run_turn("make me a study plan", self.database, model=stops)
         self.assertEqual(turn.trace, [("retrieve_context", "agent"), ("build_plan", "app")])
         self.assertEqual(turn.clarify, {"kind": "availability"})
-        self.assertIn("all day Sunday", turn.text)
+        # No day named: the next 7 days, weekdays included, not the weekend.
+        self.assertIn("each day over the next 7 days", turn.text)
 
         drafted = run_turn("Make a study plan, I have 2 hours on Saturday", self.database, model=stops)
         self.assertEqual(drafted.plan["status"], "draft")
@@ -105,8 +106,8 @@ class PlanningTest(unittest.TestCase):
     def test_invalid_time_budget_says_which_check_failed(self):
         cases = [
             ("I have 10 minutes", "saturday", "10 minutes is shorter than the 30-minute minimum."),
-            ("I have 1 hour on Dec 6", "Dec 6", "'Dec 6' is not a plan horizon"),
-            ("I have 1 hour", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
+            ("I have 1 hour on Dec 32", "Dec 32", "'2026-12-32' is not a plan horizon"),
+            ("I have 1 hour on 2026-12-01", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
             ("I have 2 hours from 23:00", "saturday", "23:00 plus 120 minutes runs past midnight"),
         ]
         for message, horizon, reason in cases:
@@ -175,7 +176,7 @@ class PlanningTest(unittest.TestCase):
 
     def test_all_day_reply_makes_a_draft_without_the_model(self):
         self.change_due("Homework 3", date(2026, 12, 8))
-        turn = run_turn("all day", self.database, pending_plan=True, model=None)
+        turn = run_turn("all day", self.database, pending_plan=True, pending_horizon="weekend", model=None)
         self.assertEqual(turn.plan["status"], "draft")
         self.assertEqual(turn.plan["days"], ["2026-12-05", "2026-12-06"])
         self.assertEqual(turn.plan["start"], "09:00")
@@ -280,7 +281,7 @@ class ConflictTest(unittest.TestCase):
         import_sample_inbox(self.database)
         homework = next(task for task in list_tasks(self.database) if task["title"] == "Homework 3")
         update_task_due(self.database, homework, date(2026, 12, 8))
-        turn = run_turn("I have 3 hours on Sunday", self.database, model=planner("sunday"))
+        turn = run_turn("Plan 3 hours on Sunday", self.database, model=planner("sunday"))
         self.confirmed = turn.plan["plan_id"]
         self.assertEqual(resolve_plan(self.database, self.confirmed, approve=True), "confirmed")
 
@@ -289,9 +290,14 @@ class ConflictTest(unittest.TestCase):
         self.enterContext(unittest.mock.patch("secretary.agent.tools.SAMPLE_INBOX", inbox))
         return sync_mailbox(self.database, Mailbox("sample"), model=None, extract_model=None)
 
-    def test_moved_deadline_before_a_block_proposes_a_revision_and_keeps_the_plan(self):
+    def test_moved_deadline_is_reported_and_only_a_request_produces_a_revision(self):
         turn = self.sync(("sample-move", "Linear Algebra update", "Linear Algebra Problem Set was moved to 2026-12-05."))
         self.assertEqual(turn.report["updated"], 1)
+        self.assertIsNone(turn.plan)
+        self.assertEqual(latest_plan(self.database)["id"], self.confirmed)
+        self.assertIn("Plan conflict:", turn.text)
+        self.assertNotIn("build_plan", [e["tool"] for e in turn.events])
+        turn = run_turn("Please revise my plan.", self.database, model=planner())
         revision = turn.plan
         self.assertEqual(revision["status"], "draft")
         self.assertEqual(revision["replaces_plan_id"], self.confirmed)
@@ -309,12 +315,16 @@ class ConflictTest(unittest.TestCase):
         self.assertEqual(get_plan(self.database, self.confirmed)["status"], "superseded")
 
     def test_rejecting_the_revision_keeps_the_confirmed_plan(self):
-        turn = self.sync(("sample-move", "Linear Algebra update", "Linear Algebra Problem Set was moved to 2026-12-05."))
+        self.sync(("sample-move", "Linear Algebra update", "Linear Algebra Problem Set was moved to 2026-12-05."))
+        turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(resolve_plan(self.database, turn.plan["plan_id"], approve=False), "canceled")
         self.assertEqual(get_plan(self.database, self.confirmed)["status"], "confirmed")
 
     def test_new_deadline_inside_the_plan_is_explained(self):
-        turn = self.sync(("sample-new", "Quiz notice", "Statistics Quiz Prep is due 2026-12-06."))
+        synced = self.sync(("sample-new", "Quiz notice", "Statistics Quiz Prep is due 2026-12-06."))
+        self.assertIsNone(synced.plan)
+        self.assertIn("New deadline:", synced.text)
+        turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["because"], [
             "New deadline: Statistics Quiz Prep is due 2026-12-06, inside this plan but not scheduled"
         ])
@@ -326,6 +336,10 @@ class ConflictTest(unittest.TestCase):
         algebra = next(task for task in list_tasks(self.database) if task["title"] == "Linear Algebra Problem Set")
         update_task_due(self.database, algebra, date(2026, 12, 5))
         turn = run_turn("Check whether my plan still works.", self.database, model=planner())
+        self.assertIsNone(turn.plan)
+        self.assertIn("Plan conflict:", turn.text)
+        self.assertEqual(latest_plan(self.database)["id"], self.confirmed)
+        turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["status"], "draft")
         self.assertEqual(turn.plan["replaces_plan_id"], self.confirmed)
         self.assertIn("I suggest revising your confirmed plan", turn.text)
@@ -335,6 +349,88 @@ class ConflictTest(unittest.TestCase):
         turn = self.sync(("sample-later", "Databases update", "Databases Reading was moved to 2026-12-11."))
         self.assertEqual(turn.report["updated"], 1)
         self.assertIsNone(turn.plan)
+
+
+class RequestedPlanningTest(unittest.TestCase):
+    def setUp(self):
+        self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+
+    def test_combined_sync_and_plan_saves_new_tasks_before_retrieval_and_planning(self):
+        for steps in (
+            [[("list_gmail_messages", {})], [("retrieve_context", {})], [("build_plan", {"horizon": "saturday"})]],
+            [[("list_gmail_messages", {})], [("build_plan", {"horizon": "saturday"})]],
+            [[("retrieve_context", {})], [("build_plan", {"horizon": "saturday"})]],
+            [[("list_gmail_messages", {})]],
+        ):
+            with self.subTest(steps=steps):
+                database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+                turn = run_turn("Check my email, then plan 2 hours on Saturday.", database,
+                                mailbox=Mailbox("sample"), model=scripted(*steps), extract_model=None)
+                self.assertEqual(len(list_tasks(database)), 3)
+                self.assertEqual(turn.plan["status"], "draft")
+                self.assertEqual({b["title"] for b in turn.plan["blocks"]},
+                                 {"Linear Algebra Problem Set", "Databases Reading"})
+                tools = [e["tool"] for e in turn.events]
+                last_save = max(i for i, tool in enumerate(tools) if tool == "upsert_task")
+                first_lookup = tools.index("retrieve_context")
+                self.assertLess(last_save, first_lookup)
+                self.assertNotIn("Import or add a task first", turn.text)
+
+    def test_sync_alone_cannot_plan_even_if_model_calls_the_planner(self):
+        model = scripted([("list_gmail_messages", {})], [("retrieve_context", {})],
+                         [("build_plan", {"horizon": "saturday", "availability": "2 hours"})])
+        for button in (False, True):
+            with self.subTest(button=button):
+                database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+                if button:
+                    turn = sync_mailbox(database, Mailbox("sample"), model=model, extract_model=None)
+                else:
+                    turn = run_turn("Check my email. I have 2 hours on Saturday.", database,
+                                    mailbox=Mailbox("sample"), model=model, extract_model=None)
+                self.assertEqual(len(list_tasks(database)), 3)
+                self.assertIsNone(turn.plan)
+                self.assertIsNone(turn.clarify)
+                self.assertIsNone(latest_plan(database))
+                self.assertIn("student did not ask for a plan", turn.events[-1]["result"])
+
+    def test_availability_questions_and_negations_do_not_authorize_a_plan(self):
+        import_sample_inbox(self.database)
+        for message in (
+            "I have 2 hours on Saturday.", "What is my study plan?", "How do I make a study plan?",
+            "Don't plan 2 hours on Saturday.", "I don't need a study plan.",
+            "Check my email, but don't make a study plan.",
+        ):
+            with self.subTest(message=message):
+                turn = run_turn(message, self.database, model=planner("saturday", "2 hours"))
+                self.assertIsNone(turn.plan)
+                self.assertIsNone(latest_plan(self.database))
+
+    def test_declines_and_questions_are_not_availability_replies_for_a_pending_plan(self):
+        import_sample_inbox(self.database)
+        for message in ("Don't plan my 2 hours on Saturday.", "What does 2 hours mean?", "Is 2 hours enough?"):
+            with self.subTest(message=message):
+                turn = run_turn(message, self.database, pending_plan=True, model=planner("saturday"))
+                self.assertIsNone(turn.plan)
+                self.assertIsNone(latest_plan(self.database))
+
+    def test_explicit_requests_in_common_phrasings_are_accepted(self):
+        import_sample_inbox(self.database)
+        for request in ("Can you make me a study plan?", "I'd like a study plan.",
+                        "Would you mind planning my weekend?", "can u plan my studying"):
+            with self.subTest(request=request):
+                turn = run_turn(request + " I have 2 hours on Saturday.", self.database, model=planner("saturday"))
+                self.assertEqual(turn.plan["status"], "draft")
+
+    def test_a_model_failure_after_listing_still_saves_before_requested_planning(self):
+        def unavailable(_messages):
+            raise OSError("model unavailable after listing")
+
+        turn = run_turn("Check my email, then plan 2 hours on Saturday.", self.database,
+                        mailbox=Mailbox("sample"), model=scripted([("list_gmail_messages", {})], unavailable),
+                        extract_model=None)
+        self.assertEqual(turn.error, "unavailable")
+        self.assertEqual(len(list_tasks(self.database)), 3)
+        self.assertEqual(turn.plan["status"], "draft")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 
 from secretary.agent.planner import make_plan
+from tests.helpers import scripted
 from secretary.pipeline import import_sample_inbox, save_merged
 from secretary.processing.dates import parse_deadline
 from secretary.processing.email_parser import extract_tasks, link_problem, message_records
@@ -183,7 +184,9 @@ class ScreenTest(unittest.TestCase):
         if signed_in:
             at.session_state["gmail_credentials"] = MagicMock(valid=True)
             at.session_state["gmail_account"] = "4995student@gmail.com"
-        return at.run()
+        with patch("secretary.sources.gmail.read_messages", return_value=[]), \
+                patch("google.auth.transport.requests.AuthorizedSession"):
+            return at.run()
 
     @staticmethod
     def text(at):
@@ -200,7 +203,7 @@ class ScreenTest(unittest.TestCase):
         at = self.page(signed_in=True)
         # 1. Input: course emails arrive through Gmail and the sync saves their tasks.
         self.import_gmail(at, [
-            ("m1", "Student Secretary Test - Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
+            ("m1", "[COMS 4995] Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
         ])
         # 2. Dashboard: both tasks are listed with their source; the activity panel shows the tool calls.
         page = self.text(at)
@@ -217,7 +220,12 @@ class ScreenTest(unittest.TestCase):
         # 5. A new notice moves Essay 2 before its study block.
         self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 5.")])
         self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-05")
-        # 6. The agent explains the conflict and a revision waits for approval; the plan is unchanged.
+        # 6. Sync explains the conflict without planning. The student explicitly requests a revision.
+        self.assertEqual(latest_plan(self.database)["id"], draft["plan_id"])
+        self.assertIn("Plan conflict:", self.text(at))
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=scripted(
+                [("retrieve_context", {})], [("build_plan", {})])):
+            at.chat_input[0].set_value("Please revise my plan.").run()
         revision = latest_plan(self.database)
         self.assertEqual((revision["status"], revision["replaces_plan_id"]), ("draft", draft["plan_id"]))
         page = self.text(at)
@@ -233,7 +241,9 @@ class ScreenTest(unittest.TestCase):
         save_merged(self.database, message_records(
             "m1", "Bursar", "Your balance is due December 18. Pay at https://columbia-bursar.net/pay."))
         at = self.page()
-        self.assertIn("Check before acting", self.text(at))
+        # The warning is shown in the task's menu (rows and the banner carry no flag).
+        self.assertTrue(any("Link imitates a school site (columbia-bursar.net)" in w.value for w in at.warning))
+        self.assertFalse(any("orange-badge[Check]" in m.value for m in at.markdown))
         self.assertNotIn("Open link from email", [b.label for b in at.get("link_button")])
         self.assertIn("https://columbia-bursar.net/pay", [c.value for c in at.code])
 

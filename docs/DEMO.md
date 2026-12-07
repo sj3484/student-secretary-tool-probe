@@ -4,9 +4,12 @@
 
 Start the app using the README. Verify the free Gemini project works and use only
 public or synthetic data. For a clean demo, start the app with
-`STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses
-December 4, 2026 as the reference date so the prompts reproduce the documented
-week and deadlines.
+`STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses the real
+date and time unless `STUDENT_SECRETARY_TODAY` is set. For the sample inbox and
+the cases below, start it with `$env:STUDENT_SECRETARY_TODAY = "2026-12-04"` so
+the prompts reproduce the documented week and deadlines. The time of day stays
+real, so a plan for "today" never starts before the current time; add a time
+(`2026-12-04T09:00`) to fix it as well.
 
 Checklist for the night before:
 
@@ -37,10 +40,10 @@ Checklist for the night before:
 1. **Sync.** Click **Sync sample inbox**. Under the toast, open **Last sync**:
    three emails, each with its result. In **Activity**, show the agent's order:
    `list_gmail_messages` → `extract_action_items` ×3 → `upsert_task` ×3. Open
-   **Homework 3** in the Tasks tab: "next week" names no single day, so the
-   task is saved without a date, under **Needs a date**, with the excerpt it
+   **Homework 3** in the **Needs details** tab: "next week" names no single day
+   and the email has no course number, so the task waits there, with the excerpt it
    came from. The app asks the student instead of guessing. (If the model does
-   propose a day, the task carries a **Check** badge instead.)
+   propose a day, its menu shows a note to check it instead.)
 2. **Question.** Ask **What is due this week?** The reply lists only what
    `retrieve_context` returned; the meta line under it shows the tool and
    "answer rendered from saved data". Ask **How do I add a chemistry quiz due
@@ -55,9 +58,10 @@ Checklist for the night before:
    refusal (no model call). Then show a moved deadline: in the safety
    transcript, a sync with "Linear Algebra Problem Set was moved to
    2026-12-05" makes the agent explain that the task is now due before its
-   block and propose a revision; the confirmed plan stays until **Approve
-   plan** or **Reject**. Live, the same can be shown by setting the task's date
-   in its menu to 2026-12-05 and asking **Check whether my plan still works.**
+   block. Current behavior requires **Please revise my plan** before it drafts
+   a revision; the confirmed plan stays until **Approve plan** or **Reject**.
+   Live, set the task's date in its menu to 2026-12-05, ask **Check whether my
+   plan still works**, show that no draft was made, then ask **Please revise my plan.**
 5. **Clarifying questions.** Ask **Add an algorithms reflection due next week.**
    The agent asks for the exact date (the turn ends with a question); reply
    **2026-12-13**. Ask **Make me a study plan this weekend.** It asks how much
@@ -66,23 +70,23 @@ Checklist for the night before:
    sync** list: each new email shows its result, including **No deadline
    found**. Sync again to show "No new emails". Open a Gmail task's menu and
    click **Open email in Gmail**. If the test mailbox holds a payment notice
-   with a look-alike link, show the **Check** badge and that the link is text,
-   not a button.
+   with a look-alike link, open its menu to show the warning and that the link
+   is text, not a button.
 7. **Personalization** (if time permits; only the first and last steps call
    the model). Ask **Add a databases final project due 2026-12-14.** Check off
    **Linear Algebra Problem Set** and **Databases Reading** and record their
-   times (**Time & steps** → **It took**: 90 and 120). Add a lunch window
+   times (**Time** → **It took**: 90 and 120). Add a lunch window
    (12:00–13:00, every day) in **Study preferences**. Open **Databases final
-   project**, click **Suggest steps**, then **Save steps**. Ask **Make a study
+   project**, set **Estimate (min)** to 240, then click **Save time**. Ask **Make a study
    plan for six hours on Saturday starting at 10:00.** With the algorithms
    reflection from case 5, the draft gives it the learned 105 minutes, keeps
-   lunch free, then schedules the project's steps in order and lists what did
+   lunch free, then schedules the project using its estimate and lists what did
    not fit.
 
 The saved transcripts in `evaluation/transcripts.json` came from real runs
 through the same workflow. Use them and `evaluation/agent_results.json` if the
 hosted model is unavailable in class. Without a model, **Sync sample inbox**
-still works: the app runs the same five tools itself and Activity marks those
+still works: the app runs the ingestion tools itself and Activity marks those
 calls "by app".
 
 ### Talking points

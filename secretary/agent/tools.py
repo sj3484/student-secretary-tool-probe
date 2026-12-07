@@ -29,30 +29,61 @@ from typing import Literal
 from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
+    OPENER,
     SLASH_DATE,
+    CLAUSE_SPLIT,
+    DOT_DATE,
+    RELATIVE_DAY,
     WEEKDAY_DATE,
+    due_for,
     email_sync_requested,
     explicit_due_date,
     task_creation_requested,
 )
 from secretary.agent.planner import (
+    DEFAULT_HORIZON,
+    day_budgets,
     estimate,
     make_plan,
     parse_availability,
+    requested_horizon,
+    horizon_days,
+    read_clock,
     plan_conflicts,
     revise_plan,
 )
+from secretary.config import current_date
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
-from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records, strip_quoted
+from secretary.processing.email_parser import (
+    cancel_sentences,
+    category_of,
+    extract_tasks,
+    gmail_link,
+    message_records,
+    names_task,
+    strip_quoted,
+)
 from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
 from secretary.sources.sample_inbox import SAMPLE_INBOX
+from secretary.processing.courses import (
+    chat_course,
+    course_key,
+    course_number,
+    display_title,
+    email_course,
+    missing_details,
+    identity,
+    numbered,
+    task_course,
+)
 from secretary.storage.task_store import (
     Period,
     add_task_note,
     import_records,
+    known_courses,
+    set_task_course,
     latest_plan,
-    list_steps,
     list_tasks,
     load_corrections,
     load_sender_answers,
@@ -62,7 +93,46 @@ from secretary.storage.task_store import (
     update_task_due,
 )
 
-MAX_LIST = 20  # Messages one list_gmail_messages call may return.
+MAX_LIST = 20  # At most this many emails per Gmail sync, including multiple list calls.
+
+
+def a_year_from_today() -> date:
+    """The latest due date a chat task may have: the same day next year (Feb 28 for Feb 29)."""
+    today = current_date()
+    try:
+        return today.replace(year=today.year + 1)
+    except ValueError:
+        return today.replace(year=today.year + 1, day=28)
+
+
+def planning_declined(message: str) -> bool:
+    """A refusal to plan is not an availability reply or permission to change a schedule."""
+    return bool(re.search(
+        r"\b(?:do not|don['’]?t|never|without|no need to|avoid|skip|stop)\b[^.!?;,]{0,50}"
+        r"\b(?:plan(?:ning)?|replan(?:ning)?|reschedul\w*|schedul\w*)\b", message, re.I
+    ))
+
+
+def planning_requested(message: str) -> bool:
+    """Recognize an instruction to plan, rather than a plan question or a time statement."""
+    if planning_declined(message):
+        return False
+    # Other ways to ask ("give me a study plan", "let's plan Saturday", "study plan: 2 hours tonight") from PR #29.
+    action = (r"(?:(?:help\s+me\s+)?(?:plan|schedule|replan|reschedule)\b|"
+              r"(?:help\s+me\s+)?(?:make|build|create|draft|revise|update|adjust|redo|prepare|generate|give\s+me|get\s+me|"
+              r"set\s+up|put\s+together|lay\s+out|map\s+out|organi[sz]e)\b"
+              r"[^.!?;]{0,50}\b(?:plan|schedule|study\s+time)\b|"
+              r"organi[sz]e\s+(?:my\s+)?(?:week|weekend|day|evening|studying)\b)")
+    prefix = (r"^" + OPENER + r"(?:please\s+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:just\s+)?|"
+              r"let['’]?s\s+|let\s+us\s+|"
+              r"i(?:['’]d|\s+would)\s+like\s+(?:you\s+to\s+)?|"
+              r"i\s+(?:want|need)\s+(?:you\s+to\s+)?)?")
+    clauses = re.split(r"[.!?;,\n]|\b(?:and|then|but)\b", message, flags=re.I)
+    return any(re.search(prefix + action, clause.strip(), re.I) or re.search(
+        r"^(?:i\s+(?:need|want)|i(?:['’]d|\s+would)\s+like)\s+(?:a\s+)?(?:study\s+)?(?:plan|schedule)\b"
+        r"|^would\s+you\s+mind\s+(?:planning|scheduling|replanning|rescheduling)\b"
+        r"|^(?:a\s+)?(?:study\s+)?(?:plan|schedule)\s*(?::|for\b)(?![^.!?]*\b(?:is|was|are|were)\b)", clause.strip(), re.I
+    ) for clause in clauses)
 
 
 @dataclass
@@ -99,16 +169,22 @@ class Workflow:
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
     planning_context_read: bool = False
+    planning_authorized: bool = False  # An explicit request, or a reply to a pending planning question.
+    mail_checked: bool = False
     chat_creation_refused: bool = False
     lookup: dict | None = None
     not_connected: bool = False  # list_gmail_messages found no mailbox this turn.
     plan: dict | None = None
     conflicts: list[dict] = field(default_factory=list)
     clarify: dict | None = None  # the question the turn ends with, if any
+    # The student's answer to "which course is it for?": a saved task's source_id, or "new" for another task.
+    course_choice: str | None = None
+    mentions: dict[str, int] = field(default_factory=dict)  # title key -> chat tasks extracted with it so far
     more: bool = False
     events: list[dict] = field(default_factory=list)
     calls: list[tuple[str, dict]] = field(default_factory=list)  # what the model asked for, with arguments
     lock: threading.Lock = field(default_factory=threading.Lock)
+    extraction_locks: dict[str, threading.Lock] = field(default_factory=dict)
 
     def log(self, tool: str, args: str, result: str) -> None:
         self.events.append({"tool": tool, "args": args, "result": result, "by": self.driver})
@@ -139,8 +215,14 @@ class Workflow:
             else:
                 from secretary.sources.gmail import gmail_query, read_messages
 
+                remaining = MAX_LIST - len(self.listed) - len(self.personal)
+                if remaining <= 0:
+                    self.log("list_gmail_messages", f"{query!r}, {limit}", "batch limit reached · continue next sync")
+                    return {"mailbox": self.mailbox.label, "messages": [], "more": self.more}
+                limit = min(limit, remaining)
                 seen = seen_message_ids(self.database, self.mailbox.account)
                 seen |= {m[0] for m in self.personal}
+                seen |= {message[0] for message in self.emails.values()}
                 stats: dict = {}
                 senders: dict = {}
                 received: dict = {}
@@ -162,7 +244,7 @@ class Workflow:
                 self.received.update(received)
                 messages = [m for m in messages if school.get(m[0], True)]
                 ids = [f"gmail:{m[0]}" for m in messages]
-                self.more = self.more or bool(stats.get("more"))
+                self.more = bool(stats.get("more"))
                 if personal:
                     self.log("screen", f"{len(fresh)} new message(s)",
                              f"{len(personal)} personal set aside · {screener}")
@@ -174,6 +256,9 @@ class Workflow:
                 link = gmail_link(message[0], self.mailbox.account) if self.mailbox.kind == "gmail" else None
                 listed.append({"source_id": source_id, "subject": message[1][:120], "link": link})
             result = {"mailbox": self.mailbox.label, "messages": listed, "more": self.more}
+            self.mail_checked = True
+            if listed:
+                self.planning_context_read = False
             if self.personal:
                 result["personal_skipped"] = len(self.personal)
             self.log("list_gmail_messages", f"{query!r}, {limit}", f"{len(listed)} message(s) from {self.mailbox.label}")
@@ -200,6 +285,14 @@ class Workflow:
         return {"status": "unknown_source", "detail": "List messages first, or use source_id 'chat' for a task the student typed."}
 
     def extract_email(self, source_id: str) -> dict:
+        # Agent tool calls can run concurrently. Keep the cache check and extraction
+        # together for one message, without blocking extraction of other messages.
+        with self.lock:
+            source_lock = self.extraction_locks.setdefault(source_id, threading.Lock())
+        with source_lock:
+            return self._extract_email(source_id)
+
+    def _extract_email(self, source_id: str) -> dict:
         if source_id in self.extracted:
             return self.extracted[source_id]
         message_id, subject, body = self.emails[source_id]
@@ -222,11 +315,20 @@ class Workflow:
                 extractor = f"rules (model failed: {type(error).__name__})"
         if records is None:
             records = message_records(message_id, subject, body) if gmail else extract_tasks(message_id, subject, body)
+            if gmail and extractor != "rules":
+                # The model failed: these rule results get their own ids, so the model's tasks from the same
+                # email are not mistaken for them when the next sync reads it again (see sync_report).
+                records = [{**record, "source_id": record["source_id"].rsplit(":", 1)[0] + f":r{index}"}
+                           for index, record in enumerate(records)]
         if gmail:  # Who sent it and when, so a later notice from the same sender can update the date.
             records = [{**record, "source_sender": self.senders.get(message_id),
                         "source_received": self.received.get(message_id)} for record in records]
         # Memory: the student's earlier corrections are applied before anything is saved.
         records = apply_corrections(records, corrections)
+        # The course number, from the subject or the email's text; without one the task waits under Needs details.
+        records = [{**record, "course": record.get("course") or email_course(subject, body, record.get("excerpt"))}
+                   for record in records]
+        records += self.cancellations(source_id, subject, body, records)
         with self.lock:
             shown = []
             for record in records:
@@ -239,6 +341,29 @@ class Workflow:
             self.log("extract_action_items", source_id, f"{len(shown)} candidate(s) · {extractor} · {summary}")
             return result
 
+    def cancellations(self, source_id: str, subject: str, body: str, records: list[dict]) -> list[dict]:
+        """Saved open tasks this email says are cancelled. Each becomes a candidate that upsert_task flags
+        for the student to delete; nothing is deleted without them."""
+        cancels = cancel_sentences(subject, body)
+        if not cancels:
+            return []
+        new = {title_key(record["title"]) for record in records}
+        found = []
+        for task in list_tasks(self.database, include_completed=False):
+            sentence = next((s for s in cancels if names_task(task["title"], s)), None)
+            if sentence is None or title_key(task["title"]) in new:
+                continue
+            found.append({
+                "source_id": f"cancel:{source_id}:{task['source_id']}",
+                "cancels": task["source_id"],
+                "title": task["title"],
+                "due": task["due"],
+                "category": task["category"],
+                "excerpt": sentence,
+                "review": f"The email “{subject}” says this is cancelled; delete it in Tasks if that is right",
+            })
+        return found
+
     def extract_chat(self, text: str) -> dict:
         message = self.message
         if not task_creation_requested(message):
@@ -249,9 +374,22 @@ class Workflow:
         if not title or not title_in(title, message):
             self.log("extract_action_items", f"chat {text!r}", "rejected · title is not in the student's message")
             return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
-        due = explicit_due_date(message)  # The date comes from the student's words, never from the model.
+        due = due_for(title, message)  # The date comes from the student's words, never from the model.
+        # The course, from this task's own part of the message: the nth part that names it, when the student
+        # names it n times ("HW3 for Algebra due Dec 11 and HW3 for Physics due Dec 12").
+        naming = [part for part in re.split(CLAUSE_SPLIT, message, flags=re.I) if names_task(title, part)]
+        seen = self.mentions[title_key(title)] = self.mentions.get(title_key(title), -1) + 1
+        clause = naming[seen] if seen < len(naming) else naming[0] if naming else message
+        course, title = chat_course(title, clause, known_courses(self.database))
+        if course and len(naming) > 1 and (own := explicit_due_date(clause)):
+            due = own  # Told apart by course, each keeps the date of its own part.
+        for known_id, known in self.candidates.items():  # The same task named twice in one message is one task.
+            if known["kind"] == "chat" and identity(known["record"]) == identity({"title": title, "course": course}):
+                self.log("extract_action_items", f"chat {title!r}", f"{known_id} · same task as before")
+                return {"source_id": "chat", "candidates": [candidate_view(known_id, known["record"])]}
         record = {
             "title": title[0].upper() + title[1:],
+            "course": course,
             "due": due.isoformat() if due else None,
             "category": category_of(title, message, None),
             "excerpt": message,
@@ -278,6 +416,7 @@ class Workflow:
             else:
                 outcome = self.save_email(record)
             if outcome["status"] in ("created", "updated"):
+                self.planning_context_read = False  # A lookup made before this write is out of date.
                 known = {c["plan_id"] for c in self.conflicts}
                 fresh = [c for c in plan_conflicts(self.database) if c["plan_id"] not in known]
                 if fresh:
@@ -289,22 +428,111 @@ class Workflow:
             return outcome
 
     def save_chat(self, record: dict) -> dict:
+        course = record.get("course")
+        # The date question names the course ("HW3 for Algebra"), so the answer finds this task again.
+        asked = record["title"] + (f" for {course}" if course and course_key(course) not in course_key(record["title"]) else "")
+        shown = display_title({"title": record["title"], "course": course})
+        if record["due"] is not None and record["due"] < current_date().isoformat():
+            # A date that has passed ("due 2026-01-10" in December) is a slip: ask again, save nothing.
+            self.ask_due_date(asked)
+            return {"status": "past_date", "title": shown, "asked": asked, "due": record["due"]}
+        if record["due"] is not None and record["due"] > a_year_from_today().isoformat():
+            # "Dec 9, 2028" is a typo more often than a deadline: ask again, save nothing (PR #29).
+            self.ask_due_date(asked)
+            return {"status": "too_far", "title": shown, "asked": asked, "due": record["due"]}
+        same = self.same_task(record)
+        if isinstance(same, dict):  # The course decides which task it is: ask.
+            return same
         if record["due"] is None:
-            self.clarify = {"kind": "due_date", "title": record["title"]}
-            return {"status": "needs_date", "title": record["title"]}
-        key = title_key(record["title"])
-        same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
-        if same and same[0]["due"] is None:  # A task waiting for a date gets this one.
-            update_task_due(self.database, same[0], date.fromisoformat(record["due"]))
-            return {"status": "updated", "title": same[0]["title"], "due": record["due"]}
-        if same and same[0]["due"] != record["due"]:
-            return {"status": "exists_with_other_date", "title": same[0]["title"], "due": same[0]["due"]}
+            # Saved under "Needs details"; a bare date in the next message fills it in.
+            if same:
+                return {"status": "already_exists", "title": display_title(same[0]), "due": same[0]["due"]}
+            self.ask_due_date(asked)
+            try:
+                saved = save_manual_task(self.database, record["title"], None, course)
+            except ValueError:
+                return {"status": "needs_title"}
+            return self.ask_course_number({**saved, "title": shown, "asked": asked}, record["title"], course, None)
+        waiting = next((t for t in same if t["due"] is None), None)
+        if waiting:  # A task waiting for a date gets this one.
+            update_task_due(self.database, waiting, date.fromisoformat(record["due"]))
+            return self.ask_course_number({"status": "updated", "title": display_title(waiting), "due": record["due"]},
+                                          waiting["title"], task_course(waiting), record["due"])
+        exact = next((t for t in same if t["due"] == record["due"]), None)
+        if exact:  # "HW3" after "Homework 3" on the same date: keep the saved one.
+            return {"status": "already_exists", "title": display_title(exact), "due": exact["due"]}
+        if same:
+            return {"status": "exists_with_other_date", "title": display_title(same[0]), "due": same[0]["due"]}
         try:
-            return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
+            saved = save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]), course)
         except ValueError:
             return {"status": "needs_title"}
+        if saved["status"] != "created":
+            return saved
+        return self.ask_course_number({**saved, "title": shown}, record["title"], course, record["due"])
+
+    def ask_course_number(self, outcome: dict, title: str, course: str | None, due: str | None) -> dict:
+        """A saved chat task without a course number waits under Needs details. A pending question (its date,
+        or another task's) goes first; the course number is asked once nothing else is."""
+        if course_number(course):
+            return outcome
+        saved = next((t for t in list_tasks(self.database, include_completed=False)
+                      if t["title"] == title and t["due"] == due and course_key(task_course(t)) == course_key(course)), None)
+        if saved is None:
+            return outcome
+        question = {"kind": "course", "title": display_title(saved), "due": due, "course": course,
+                    "choices": [], "task_id": saved["source_id"]}
+        if not self.clarify:
+            self.clarify = question
+        return {**outcome, "needs": missing_details(saved), "number_question": question}
+
+    def same_task(self, record: dict) -> list[dict] | dict:
+        """The saved open tasks this chat task is, by course and title (docs: secretary/processing/courses.py).
+
+        A known course and title identify the task. An omitted course needs clarification when any matching
+        task has a course, even if another match has no course. A title without a number ("Reading") repeats,
+        so it matches only on the same date or while the saved one has no date."""
+        course, work = identity(record)
+        named = [t for t in list_tasks(self.database, include_completed=False) if identity(t)[1] == work]
+        if not numbered(work) and record["due"] is not None:
+            named = [t for t in named if t["due"] in (None, record["due"])]
+        if self.course_choice == "new":
+            return []
+        if self.course_choice:
+            chosen = [t for t in named if t["source_id"] == self.course_choice]
+            if chosen and record.get("course") and not task_course(chosen[0]):
+                set_task_course(self.database, chosen[0], record["course"])  # The student said it is this one.
+            return chosen
+        same = [t for t in named if identity(t)[0] == course]
+        unsure = [t for t in named if bool(identity(t)[0]) != bool(course)]
+        if not unsure or (course and same):
+            return same
+        options = unsure if course else named
+        choices = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]}
+                   for t in options]
+        if not (self.clarify and self.clarify.get("kind") == "course"):
+            self.clarify = {"kind": "course", "title": record["title"], "due": record["due"],
+                            "course": record.get("course"), "choices": choices}
+        return {"status": "needs_course", "title": record["title"], "course": record.get("course"), "choices": choices}
+
+    def ask_due_date(self, title: str) -> None:
+        """Ask for this task's date; with several in one message, the next ones wait in a queue."""
+        if self.clarify and self.clarify.get("kind") == "course":
+            return  # One question at a time: the course first; the task waits under Needs details.
+        if self.clarify and self.clarify.get("kind") == "due_date":
+            if title != self.clarify["title"] and title not in self.clarify.get("queue", []):
+                self.clarify["queue"] = [*self.clarify.get("queue", []), title]
+        else:
+            self.clarify = {"kind": "due_date", "title": title}
 
     def save_email(self, record: dict) -> dict:
+        if record.get("cancels"):  # A cancellation notice: flag the saved task, never create one.
+            flagged = record["review"] not in (next(
+                (t["review"] or "" for t in list_tasks(self.database) if t["source_id"] == record["cancels"]), ""))
+            if flagged:
+                add_task_note(self.database, record["cancels"], record["review"])
+            return {"status": "flagged" if flagged else "already_saved", "title": record["title"],
+                    "due": record["due"], "needs_review": record["review"]}
         before = {task["source_id"]: task["due"] for task in list_tasks(self.database)}
         saved = list_tasks(self.database)
         if record["source_id"] in before:
@@ -326,8 +554,23 @@ class Workflow:
         return outcome
 
     # 4 ───────────────────────────────────────────────────────────────────────────
+    def finish_email_before_context(self) -> None:
+        """Complete requested email ingestion before a query can supply planning context."""
+        pending = any(source_id not in self.extracted for source_id in self.listed) or any(
+            candidate["kind"] == "email" and candidate_id not in self.outcomes
+            for candidate_id, candidate in self.candidates.items()
+        )
+        requested = self.mailbox is not None and email_sync_requested(self.message) and not self.mail_checked
+        if pending or requested:
+            caller = self.driver
+            try:
+                finish_sync(self)
+            finally:
+                self.driver = caller
+
     def retrieve_context(self, task_id: str | None = None, period: Period = "all") -> dict:
         """Read saved tasks, history, and preferences before answering or planning."""
+        self.finish_email_before_context()
         with self.lock:
             preferences = load_preferences(self.database)
             prefs = {
@@ -345,19 +588,27 @@ class Workflow:
                     self.log("retrieve_context", str(task_id), "no such task")
                     return {"status": "unknown_task", "detail": "Use a task_id or title from retrieve_context."}
                 result["preferences"] = prefs
+                if result.get("status") == "ambiguous_task":
+                    self.log("retrieve_context", str(task_id), f"{len(result['choices'])} tasks by that name · asked which course")
+                    return result
                 self.log("retrieve_context", str(task_id), f"{result['task']['title']} · {len(result['similar'])} similar")
                 return result
             rows = list_tasks(self.database, period, include_completed=False)
             lookup = {
                 "period": period,
                 "dated": [
-                    {"task_id": r["source_id"], "title": r["title"], "due": r["due"], "category": r["category"],
+                    {"task_id": r["source_id"], "title": display_title(r), "due": r["due"], "category": r["category"],
                      "source": r["source_subject"][:80]}
                     for r in rows if r["due"]
                 ],
                 "needs_review": [
-                    {"task_id": r["source_id"], "title": r["title"], "source": r["source_subject"][:80]}
+                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80]}
                     for r in rows if not r["due"]
+                ],
+                # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.
+                "completed": [
+                    {"task_id": r["source_id"], "title": display_title(r), "due": r["due"]}
+                    for r in list_tasks(self.database, period) if r["completed"]
                 ],
             }
             conflicts = plan_conflicts(self.database)
@@ -373,30 +624,41 @@ class Workflow:
             return result
 
     def task_context(self, task_id: str, all_tasks: list[dict], history: list[dict], preferences: dict) -> dict | None:
-        key = title_key(task_id)
-        task = next((t for t in all_tasks if t["source_id"] == task_id), None) or next(
-            (t for t in all_tasks if title_key(t["title"]) == key), None
-        )
+        task = next((t for t in all_tasks if t["source_id"] == task_id), None)
+        if task is None:  # A title: "HW3", or with its course, "Algebra HW3".
+            known = tuple({c for t in all_tasks if (c := task_course(t))})
+            course, work = identity({"title": task_id}, known)
+            matches = [t for t in all_tasks if identity(t)[1] == work and (not course or identity(t)[0] == course)]
+            matches = [t for t in matches if not t["completed"]] or matches
+            if len({identity(t)[0] for t in matches}) > 1:  # "HW3" of two courses: list them and ask which one.
+                rows = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]} for t in matches]
+                self.lookup = {"period": "all", "dated": [r for r in rows if r["due"]],
+                               "needs_review": [r for r in rows if not r["due"]], "ambiguous": task_id}
+                return {"status": "ambiguous_task", "choices": rows,
+                        "detail": "Several saved tasks have this name in different courses; the reply lists them."}
+            task = matches[0] if matches else None
         if task is None:
             return None
         minutes, basis = estimate(task, history, preferences)
-        steps = list_steps(self.database).get(task["source_id"], [])
         similar = [
             {"title": t["title"], "due": t["due"], "completed": bool(t["completed"]),
              "took_minutes": t["actual_minutes"]}
             for t in all_tasks if t["source_id"] != task["source_id"] and t["category"] == task["category"]
         ][:8]
-        view = {"task_id": task["source_id"], "title": task["title"], "due": task["due"], "category": task["category"],
-                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
-                "steps": [f"{s['title']} ({s['minutes']} min){' done' if s['done'] else ''}" for s in steps]}
+        view = {"task_id": task["source_id"], "title": display_title(task), "due": task["due"], "category": task["category"],
+                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})"}
         dated = [view] if task["due"] else []
         self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view],
                        "task": view, "similar": similar}
         return {"task": view, "similar": similar}
 
     # 5 ───────────────────────────────────────────────────────────────────────────
-    def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
+    def build_plan(self, horizon: str = DEFAULT_HORIZON, availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
+        if not self.planning_authorized:
+            self.log("build_plan", f"{horizon}, {availability!r}", "refused · the student did not ask for a plan")
+            return {"status": "not_requested", "detail": "Only build or revise a plan when the student asks."}
+        self.finish_email_before_context()
         with self.lock:
             if not self.planning_context_read:
                 self.log("build_plan", f"{horizon}, {availability!r}", "refused · planning context not retrieved")
@@ -404,31 +666,43 @@ class Workflow:
             # The budget comes from the student's own words: the whole message first (the model may quote only
             # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
             # model quoted from it.
+            requested = requested_horizon(self.message)
+            # The days come from the student's words too: a day the model names but the student did not
+            # ("weekend" for "plan 2 hours") is replaced by the next 7 days. The app passes the days of a
+            # pending question, which the student gave in an earlier message.
+            chosen = " ".join(str(horizon or "").split()).casefold()
+            if self.driver != "app" and chosen not in self.message.casefold():
+                chosen = ""
+            horizon = requested or chosen or DEFAULT_HORIZON
             budget = parse_availability(self.message)
             words = " ".join(str(availability or "").split())
             if budget is None and words and normalize(words) in normalize(self.message):
                 budget = parse_availability(words)
-            if budget is None and self.conflicts:
+            per_day = day_budgets(self.message)  # "Saturday for 2 hours and Sunday for 4 hours"
+            if per_day:
+                result = make_plan(self.database, horizon, None, budgets=per_day)
+                args = ", ".join(f"{day.isoformat()} {minutes} min" for day, (minutes, _) in sorted(per_day.items()))
+            elif budget is None and self.conflicts and requested is None:
                 conflict = self.conflicts[0]
                 result = revise_plan(
                     self.database, conflict["plan_id"], because=conflict["reasons"], earliest=conflict.get("earliest")
                 )
                 args = f"revise plan #{conflict['plan_id']}"
             elif budget is None:
-                result = {"status": "needs_availability"}
+                result = {"status": "needs_availability", "horizon": horizon}
                 args = f"{horizon}, {availability!r}"
             else:
-                day = budget.get("day")
-                horizon = str(horizon or day or "weekend")
-                if day and horizon.strip().lower() in ("weekend", "this weekend"):
-                    horizon = day  # "Saturday afternoon" plans Saturday, not both days.
-                elif day == "weekend" and horizon.strip().lower() in ("saturday", "sunday"):
-                    horizon = day  # "Saturday and Sunday" plans both days, whichever one the model passed.
                 result = make_plan(self.database, horizon, budget["available_minutes"], budget["start_time"])
                 args = f"{horizon}, {availability or self.message!r}"
             self.plan = result
             if result["status"] in ("needs_availability", "invalid_availability"):
                 self.clarify = {"kind": "availability"}
+                if horizon != DEFAULT_HORIZON:
+                    days = horizon_days(horizon)
+                    self.clarify["horizon"] = days[0].isoformat() if days and len(days) == 1 else horizon
+                start, _, _ = read_clock(self.message.casefold())
+                if start is not None:
+                    self.clarify["start_time"] = f"{start // 60:02d}:{start % 60:02d}"
             if result["status"] == "draft":
                 summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len({b.get('day', result['day']) for b in result['blocks']})} day(s) · waiting for approval"
             else:
@@ -437,16 +711,29 @@ class Workflow:
             return result
 
 
-DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE))
+# A dotted date is removed with its "due"; a relative day only at the end, so "Tonight's reading" keeps its name.
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
+
+
+# Vague or relative "when" words a student puts after a task's name ("due soon", "in two weeks", "at 11:59pm").
+# From PR #29.
+VAGUE_WHEN = (r"(?:(?:due|by|on|for|in|at)\s+)?(?:soon(?:ish)?|sometime(?:\s+(?:soon|this\s+week|next\s+week))?|whenever|"
+              r"later|today|tonight|tomorrow|yesterday|(?:this|next)\s+week|(?:the\s+)?end\s+of\s+(?:the\s+)?(?:month|week|semester)|"
+              r"in\s+(?:a|one|two|three|four|\d+)\s+(?:days?|weeks?)|\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s+[a-z]{2,4})?)")
 
 
 def chat_title(text: str) -> str:
     """The task's name without the add verb or the deadline the student wrote around it
-    ("Add a statistics homework due Dec 10" → "statistics homework")."""
+    ("Add a statistics homework due Dec 10" → "statistics homework", "remind me to study end of month" → "study")."""
     title = " ".join(str(text or "").split())
     title = re.sub(DATE_WORDS, " ", title, flags=re.I)
-    title = re.sub(r"\b(?:due|by|on|before)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
-    title = re.sub(r"^(?:(?:please|add|create|remind me to|a|an|the|my)\s+)+", "", title, flags=re.I)
+    title = re.sub(r"\b(?:on|to)\s+(?:my|the)\s+(?:list|calendar|task\s*list|tasks)\b", " ", title, flags=re.I)
+    title = re.sub(r"[\s,]+(?:thanks|thx|pls|plz|please)[.!]*$", "", title.strip(), flags=re.I)
+    for _ in range(3):  # "due at 11:59pm", then "due"
+        title = re.sub(rf"[\s,]*\b{VAGUE_WHEN}[\s.!?]*$", "", title.strip(), flags=re.I)
+        title = re.sub(r"\b(?:due|by|on|before|for|at)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+    title = re.sub(r"^(?:(?:please|pls|plz|yo|hey|add|create|put(?:\s+down)?|remind\s+me\s+(?:to|about|of)|"
+                   r"(?:a\s+)?task(?:\s+for)?:?|a|an|the|my)\s+)+", "", title.strip(), flags=re.I)
     return " ".join(title.split()).strip(" .,:;\"'")[:160]
 
 
@@ -455,6 +742,7 @@ def candidate_view(candidate_id: str, record: dict) -> dict:
     view = {
         "candidate_id": candidate_id,
         "title": record["title"],
+        "course": task_course(record),
         "category": record.get("category", "assignment"),
         "due": record["due"],
         "excerpt": (record.get("excerpt") or "")[:200],
@@ -474,16 +762,13 @@ def finish_sync(workflow: Workflow) -> None:
     still handled. The calls are logged as made by the app.
     """
     workflow.driver = "app"
-    if not workflow.listed and not workflow.personal and workflow.mailbox is not None:
+    if not workflow.mail_checked and workflow.mailbox is not None:
         workflow.list_gmail_messages("", MAX_LIST)
     for source_id in list(workflow.listed):
         workflow.extract_action_items("", source_id)
     for candidate_id, candidate in list(workflow.candidates.items()):
         if candidate["kind"] == "email":
             workflow.upsert_task(candidate_id)
-    if workflow.conflicts and (workflow.plan is None or workflow.plan.get("status") != "draft"):
-        workflow.retrieve_context()
-        workflow.build_plan()
 
 
 def sync_report(workflow: Workflow) -> dict:
@@ -509,6 +794,8 @@ def sync_report(workflow: Workflow) -> dict:
         messages.append({
             "id": message_id, "subject": subject, "result": result, "tasks": titles,
             "rejected": extraction["rejected"], "added": len(added), "updated": len(updated),
+            # The model failed and the rules read it: not recorded as processed, so the next sync retries it.
+            "retry": extraction["extractor"].startswith("rules (model failed"),
         })
     for message_id, subject in workflow.personal:
         messages.append({"id": message_id, "subject": subject, "result": "personal", "tasks": [],

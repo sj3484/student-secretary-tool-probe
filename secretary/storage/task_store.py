@@ -10,12 +10,13 @@ from typing import Literal
 
 from secretary.config import (
     DEFAULT_START,
-    DEMO_DATE,
+    current_date,
     MAX_DAILY_STUDY_MINUTES,
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
-from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes
+from secretary.processing.courses import clean_course, course_key, identity, task_course
+from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes, title_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -46,19 +47,6 @@ def open_tasks(path: Path) -> sqlite3.Connection:
           status TEXT NOT NULL DEFAULT 'draft',
           task_snapshot TEXT NOT NULL,
           proposal TEXT NOT NULL
-        )
-        """
-    )
-    # Steps a student breaks a large task into; the planner schedules the open ones in order.
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS steps (
-          id INTEGER PRIMARY KEY,
-          source_id TEXT NOT NULL,
-          position INTEGER NOT NULL,
-          title TEXT NOT NULL,
-          minutes INTEGER NOT NULL,
-          done INTEGER NOT NULL DEFAULT 0
         )
         """
     )
@@ -145,10 +133,13 @@ ADDED_COLUMNS = {
     "source_sender": "TEXT",  # an email task's From header; tells one course's notices from another's
     "source_received": "INTEGER",  # when that email arrived (Unix seconds), so the newer notice wins
     "duplicate_of": "TEXT",  # the saved task a "Possible duplicate" note means, until the student answers
+    # The course the student gave ("COMS 4995", "Algebra"). NULL: not set, so an email task's subject line is
+    # read instead; "": the student cleared it. Existing rows are never rewritten when the column is added.
+    "course": "TEXT",
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
 RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
-                   "source_sender": None, "source_received": None, "duplicate_of": None}
+                   "source_sender": None, "source_received": None, "duplicate_of": None, "course": None}
 
 
 def import_records(path: Path, records: list[dict]) -> int:
@@ -158,10 +149,10 @@ def import_records(path: Path, records: list[dict]) -> int:
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
                                category, link, review, source_title, extracted_by, source_sender, source_received,
-                               duplicate_of)
+                               duplicate_of, course)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
                     :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received,
-                    :duplicate_of)
+                    :duplicate_of, :course)
             ON CONFLICT(source_id) DO NOTHING
             """,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
@@ -169,22 +160,38 @@ def import_records(path: Path, records: list[dict]) -> int:
         return connection.total_changes
 
 
-def save_manual_task(path: Path, title: str, due: date) -> dict:
-    """Insert one chat task. A retry with the same title and date is safe."""
+def manual_id(deadline: str | None, title: str, course: str | None) -> str:
+    """A chat task's source_id: its date, its course when known, and its title."""
+    scope = f"{course_key(course)}:" if course_key(course) else ""
+    return f"manual:{deadline or 'undated'}:{scope}{title.casefold()}"
+
+
+def save_manual_task(path: Path, title: str, due: date | None, course: str | None = None) -> dict:
+    """Insert one chat task; without a date it waits under "Needs a date". A retry with the same
+    title, course, and date is safe. The same homework of two courses ("Algebra" and "Physics" HW3) is two tasks."""
     title = " ".join(title.split())
     if not 1 <= len(title) <= 160:
         raise ValueError("Task title must have 1 to 160 characters.")
+    course = clean_course(course)
 
-    deadline = due.isoformat()
-    source_id = f"manual:{deadline}:{title.casefold()}"
+    deadline = due.isoformat() if due else None
+    source_id = manual_id(deadline, title, course)
+    mine = identity({"title": title, "course": course, "source_subject": "Manual entry"})
     with closing(open_tasks(path)) as connection, connection:
+        # Serialise the duplicate check with the insert across chat turns/sessions.
+        connection.execute("BEGIN IMMEDIATE")
+        existing = next((row for row in connection.execute(
+            "SELECT title, due, course, source_subject FROM tasks WHERE due IS ? AND deleted = 0", (deadline,)
+        ) if identity(dict(row)) == mine), None)
+        if existing is not None:
+            return {"status": "already_exists", "title": existing["title"], "due": existing["due"]}
         cursor = connection.execute(
             """
-            INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
-            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?)
+            INSERT INTO tasks (source_id, source_subject, excerpt, title, due, course)
+            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?, ?)
             ON CONFLICT(source_id) DO UPDATE SET deleted = 0 WHERE deleted = 1
             """,
-            (source_id, title, deadline),
+            (source_id, title, deadline, course),
         )
         saved = connection.execute(
             "SELECT title, due FROM tasks WHERE source_id = ?", (source_id,)
@@ -195,10 +202,11 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     }
 
 
-def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] | None:
+def period_range(period: Period, today: date | None = None) -> tuple[date, date] | None:
     """Start and exclusive end of a period (weeks start on Monday); None for "all"."""
     if period == "all":
         return None
+    today = today or current_date()
     start = today - timedelta(days=today.weekday())
     end = start + timedelta(days=7)
     if period == "today":
@@ -214,15 +222,15 @@ def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] |
 def list_tasks(
     path: Path,
     period: Period = "all",
-    today: date = DEMO_DATE,
+    today: date | None = None,
     *,
     include_completed: bool = True,
     categories: tuple[str, ...] | None = None,
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of "
-        "FROM tasks"
+        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of, "
+        "course FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -283,7 +291,7 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
     source_id = task["source_id"]
     updated_id = source_id
     if source_id.startswith("manual:"):
-        updated_id = f"manual:{deadline}:{task['title'].casefold()}"
+        updated_id = manual_id(deadline, task["title"], task.get("course"))
     # A date set by the student or by a later notice settles any date question; link warnings stay.
     notes = [note for note in split_notes(task.get("review")) if not note.startswith(DATE_NOTES)]
     with closing(open_tasks(path)) as connection, connection:
@@ -310,7 +318,7 @@ def add_task_note(path: Path, source_id: str, note: str) -> bool:
 
 
 def study_snapshot(connection: sqlite3.Connection) -> list[list]:
-    """Everything a plan depends on: each open study task with its estimate and open steps, plus preferences.
+    """Everything a plan depends on: each open study task with its estimate, plus preferences.
 
     Rows are [source_id, title, due, inputs as JSON]. Any change to them marks a draft stale on confirm.
     """
@@ -319,21 +327,14 @@ def study_snapshot(connection: sqlite3.Connection) -> list[list]:
         f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
         STUDY_CATEGORIES,
     ).fetchall()
-    steps = open_steps(connection)
+    # Keep the legacy empty steps field so unchanged older drafts remain approvable.
     snapshot = [
         [row["source_id"], row["title"], row["due"],
-         json.dumps({"estimate": row["estimate_minutes"], "steps": steps.get(row["source_id"], [])})]
+         json.dumps({"estimate": row["estimate_minutes"], "steps": []})]
         for row in rows
     ]
     snapshot.append(["~preferences", "Study preferences", None, json.dumps(read_preferences(connection), sort_keys=True)])
     return sorted(snapshot, key=lambda row: row[0])
-
-
-def open_steps(connection: sqlite3.Connection) -> dict[str, list[list]]:
-    steps: dict[str, list[list]] = {}
-    for row in connection.execute("SELECT source_id, title, minutes FROM steps WHERE done = 0 ORDER BY source_id, position"):
-        steps.setdefault(row["source_id"], []).append([row["title"], row["minutes"]])
-    return steps
 
 
 def planning_inputs(path: Path) -> dict:
@@ -352,7 +353,6 @@ def planning_inputs(path: Path) -> dict:
         ]
         return {
             "tasks": tasks,
-            "steps": open_steps(connection),
             "history": history,
             "preferences": read_preferences(connection),
             "snapshot": study_snapshot(connection),
@@ -388,6 +388,37 @@ def plan_days(proposal: dict) -> set[str]:
     return set(proposal.get("days") or [proposal["day"]])
 
 
+def overlaps_in(connection: sqlite3.Connection, proposal: dict) -> list[dict]:
+    """Confirmed plans that share days with this proposal (other than a plan it revises): which days, how
+    many study blocks there would be replaced, and which of the proposal's tasks those plans also schedule
+    on their other days (they would then be studied twice)."""
+    days = plan_days(proposal)
+    titles = {block["title"] for block in proposal.get("blocks", [])}
+    found = []
+    for row in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed' ORDER BY id").fetchall():
+        if row["id"] == proposal.get("replaces_plan_id"):
+            continue
+        saved = json.loads(row["proposal"])
+        shared = sorted(plan_days(saved) & days)
+        if not shared:
+            continue
+        blocks = saved.get("blocks", [])
+        kept = [block for block in blocks if block.get("day", saved["day"]) not in shared]
+        found.append({
+            "plan_id": row["id"],
+            "days": shared,
+            "blocks": len(blocks) - len(kept),
+            "keeps_days": sorted(plan_days(saved) - set(shared)),
+            "repeated": sorted(titles & {block["title"] for block in kept}),
+        })
+    return found
+
+
+def plan_overlaps(path: Path, proposal: dict) -> list[dict]:
+    with closing(open_tasks(path)) as connection:
+        return overlaps_in(connection, proposal)
+
+
 def latest_plan(path: Path) -> dict | None:
     """Read the latest proposal and its persisted status."""
     with closing(open_tasks(path)) as connection:
@@ -418,11 +449,31 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
             current = {tuple(row) for row in study_snapshot(connection)}
             status = "confirmed" if before == current else "stale"
             if status == "confirmed":
-                # A confirmed plan replaces the plan it revises and any confirmed plan for the same days.
-                days = plan_days(proposal)
-                for row in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed'").fetchall():
-                    if row["id"] == proposal.get("replaces_plan_id") or plan_days(json.loads(row["proposal"])) & days:
-                        connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (row["id"],))
+                # A confirmed plan replaces the plan it revises. Another confirmed plan loses only the days the
+                # two share ("plan tomorrow" over a weekly plan keeps the week's other days); the draft named
+                # those days to the student before approval (overlaps_in).
+                replaced = proposal.get("replaces_plan_id")
+                overlaps = overlaps_in(connection, proposal)
+                if replaced is not None:
+                    connection.execute(
+                        "UPDATE plans SET status = 'superseded' WHERE id = ? AND status = 'confirmed'", (replaced,))
+                for overlap in overlaps:
+                    row = connection.execute("SELECT proposal FROM plans WHERE id = ?", (overlap["plan_id"],)).fetchone()
+                    saved = json.loads(row["proposal"])
+                    if not overlap["keeps_days"]:
+                        connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (overlap["plan_id"],))
+                        continue
+                    shared = set(overlap["days"])
+                    saved["blocks"] = [b for b in saved.get("blocks", []) if b.get("day", saved["day"]) not in shared]
+                    saved["days"] = overlap["keeps_days"]
+                    saved["day"] = overlap["keeps_days"][0]
+                    if saved.get("budgets"):
+                        saved["budgets"] = {d: b for d, b in saved["budgets"].items() if d not in shared}
+                    saved.setdefault("trimmed", []).append({"days": overlap["days"], "by_plan_id": plan_id})
+                    connection.execute("UPDATE plans SET proposal = ? WHERE id = ?", (json.dumps(saved), overlap["plan_id"]))
+                if overlaps:
+                    proposal["replaced_days"] = [{"plan_id": o["plan_id"], "days": o["days"],
+                                                  "kept": bool(o["keeps_days"])} for o in overlaps]
             if status == "stale":
                 proposal["changed_tasks"] = sorted({row[1] for row in before ^ current})
         connection.execute(
@@ -495,53 +546,6 @@ def save_preferences(path: Path, preferences: dict) -> list[str]:
     return []
 
 
-# Steps
-def list_steps(path: Path) -> dict[str, list[dict]]:
-    with closing(open_tasks(path)) as connection:
-        steps: dict[str, list[dict]] = {}
-        for row in connection.execute("SELECT id, source_id, title, minutes, done FROM steps ORDER BY source_id, position"):
-            steps.setdefault(row["source_id"], []).append(dict(row))
-        return steps
-
-
-def save_steps(path: Path, source_id: str, steps: list[tuple[str, int]]) -> None:
-    """Replace a task's steps. A step already checked off stays done if it is kept with the same title."""
-    cleaned = []
-    for title, minutes in steps:
-        title = " ".join(str(title).split())
-        if not 1 <= len(title) <= 120:
-            raise ValueError("Each step needs a title of 1 to 120 characters.")
-        if not 5 <= int(minutes) <= 480:
-            raise ValueError("Each step must take 5 to 480 minutes.")
-        cleaned.append((title, int(minutes)))
-    if len(cleaned) > 20:
-        raise ValueError("Use at most 20 steps.")
-    with closing(open_tasks(path)) as connection, connection:
-        done = {row["title"] for row in connection.execute(
-            "SELECT title FROM steps WHERE source_id = ? AND done = 1", (source_id,))}
-        connection.execute("DELETE FROM steps WHERE source_id = ?", (source_id,))
-        connection.executemany(
-            "INSERT INTO steps (source_id, position, title, minutes, done) VALUES (?, ?, ?, ?, ?)",
-            [(source_id, index, title, minutes, title in done) for index, (title, minutes) in enumerate(cleaned)],
-        )
-
-
-def set_step_done(path: Path, step_id: int, done: bool) -> bool:
-    """Check a step off or reopen it. Returns True when this completed every step, which completes the task."""
-    with closing(open_tasks(path)) as connection, connection:
-        row = connection.execute("SELECT source_id FROM steps WHERE id = ?", (step_id,)).fetchone()
-        if row is None:
-            return False
-        connection.execute("UPDATE steps SET done = ? WHERE id = ?", (done, step_id))
-        remaining = connection.execute(
-            "SELECT COUNT(*) FROM steps WHERE source_id = ? AND done = 0", (row["source_id"],)
-        ).fetchone()[0]
-        if done and remaining == 0:
-            connection.execute("UPDATE tasks SET completed = 1 WHERE source_id = ?", (row["source_id"],))
-            return True
-        return False
-
-
 # Time: the student's estimate and how long a task actually took (used to learn estimates).
 def set_task_minutes(path: Path, source_id: str, *, estimate: int | None, actual: int | None) -> None:
     for value in (estimate, actual):
@@ -583,6 +587,27 @@ def correct_task(path: Path, task: dict, *, title: str | None = None, category: 
                 (key, new_title, new_category),
             )
         return True
+
+
+def set_task_course(path: Path, task: dict, course: str | None) -> bool:
+    """Set or clear a task's course if the task still shows the course the student saw. Clearing stores "",
+    so an email task's subject line is no longer read as its course."""
+    value = clean_course(course) or ""
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "UPDATE tasks SET course = ? WHERE source_id = ? AND deleted = 0 AND course IS ?",
+            (value, task["source_id"], task.get("course")),
+        )
+        return result.rowcount == 1
+
+
+def known_courses(path: Path) -> tuple[str, ...]:
+    """Courses of the saved open tasks, as labels ("Algebra", "COMS 4995"), one per course."""
+    labels: dict[str, str] = {}
+    for task in list_tasks(path, include_completed=False):
+        if course := task_course(task):
+            labels.setdefault(course_key(course), course)
+    return tuple(labels.values())
 
 
 # Possible duplicates: the student says once whether two senders' same-title tasks are one task.
@@ -648,6 +673,9 @@ def seen_message_ids(path: Path, account: str) -> set[str]:
 
 
 def record_seen(path: Path, account: str, results: list[dict], checked_at: int) -> None:
+    """Record the emails a sync finished. One marked retry (the model failed and the rules read it) is left
+    out, so the next sync reads it with the model again; tasks already saved from it are not duplicated."""
+    results = [r for r in results if not r.get("retry")]
     with closing(open_tasks(path)) as connection, connection:
         connection.executemany(
             """

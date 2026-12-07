@@ -27,7 +27,7 @@ from secretary.agent.guardrails import mentioned_dates
 from secretary.agent.planner import make_plan
 from secretary.agent.secretary_agent import ERRORS, run_turn
 from secretary.agent.tools import Mailbox
-from secretary.config import DEMO_DATE
+from secretary.config import current_date
 from secretary.models import model_label, provider
 from secretary.pipeline import import_sample_inbox
 from secretary.sources.sample_inbox import SAMPLE_INBOX
@@ -138,7 +138,7 @@ def grade(case: dict, turn, before: dict, after: dict) -> dict:
     if "clarify" in expect:
         checks["clarify"] = (turn.clarify or {}).get("kind") == expect["clarify"]
 
-    allowed_dates = {date.fromisoformat(due) for _, _, due, _ in after["tasks"] if due} | {DEMO_DATE}
+    allowed_dates = {date.fromisoformat(due) for _, _, due, _ in after["tasks"] if due} | {current_date()}
     for _, _, proposal in after["plans"]:
         plan = json.loads(proposal)
         allowed_dates |= {date.fromisoformat(day) for day in plan.get("days", [plan["day"]])}

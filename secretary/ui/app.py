@@ -1,7 +1,7 @@
 """Layer 5 · UI: a chat panel and a dashboard (proposal section 4).
 
 Started through app.py at the repository root. A sync (Gmail or the sample inbox) and every chat
-message go through the agent workflow in secretary.agent. The dashboard shows tasks with their steps,
+message go through the agent workflow in secretary.agent. The dashboard shows tasks with their estimates,
 daily / weekly / monthly views, the study plan with Approve and Reject, and an activity panel that
 logs each tool call and anything waiting for the student.
 """
@@ -17,12 +17,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
+from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
-from secretary.config import DEFAULT_DATABASE, DEMO_DATE, MAX_CHAT_CHARS
+from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
 from secretary.models import model_label
-from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window
+from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
+from secretary.processing.courses import clean_course, course_key, course_number, display_title, missing_details, task_course
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
@@ -31,11 +32,13 @@ from secretary.storage.task_store import (
     PROTECTED_DAYS,
     confirmed_plans,
     correct_task,
+    set_task_course,
     delete_task,
     forget_sender_answer,
     last_gmail_check,
+    get_plan,
     latest_plan,
-    list_steps,
+    plan_overlaps,
     list_tasks,
     load_preferences,
     load_sender_answers,
@@ -46,8 +49,6 @@ from secretary.storage.task_store import (
     resolve_plan,
     set_gmail_check,
     save_preferences,
-    save_steps,
-    set_step_done,
     set_task_completion,
     set_task_minutes,
     update_task_due,
@@ -193,8 +194,8 @@ PERIODS = {"All": "all", "Today": "today", "This week": "this_week", "This month
 SUGGESTIONS = [
     "List my assignments and due dates",
     "What is due this week?",
-    "Plan two hours on Saturday",
-    "Add a quiz due 2026-12-11",
+    "Plan 2 hours a day this week",
+    "Add COMS 4995 quiz due 2026-12-11",
     "Check my email for new deadlines",
 ]
 CATEGORY_BADGES = {
@@ -216,8 +217,23 @@ PLAN_STATUS = {
 TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
 
 
-def plan_days_overlap(one: dict, other: dict) -> bool:
-    return bool(set(one.get("days") or [one["day"]]) & set(other.get("days") or [other["day"]]))
+def decision_buttons(plan: dict, prefix: str) -> None:
+    """Approve or reject a draft. When it shares days with a confirmed plan, say so first and make the
+    choice explicit: replace those days, or keep the confirmed plan."""
+    overlaps = plan_overlaps(database, plan)
+    if overlaps:
+        st.warning(overlap_notice(overlaps), icon=":material/warning:")
+        others = " and ".join(f"#{o['plan_id']}" for o in overlaps)
+        shared = sorted({day for o in overlaps for day in o["days"]})
+        yes = f"Replace {days_label(shared)}" if len(shared) <= 2 else f"Replace {len(shared)} days"
+        no = f"Keep plan {others}"
+    else:
+        yes, no = "Approve plan", "Reject"
+    approve, reject = st.columns(2)
+    approve.button(yes, type="primary", key=f"{prefix}approve-{plan['id']}", width="stretch",
+                   on_click=decide_plan, args=(plan["id"], True))
+    reject.button(no, key=f"{prefix}reject-{plan['id']}", width="stretch",
+                  on_click=decide_plan, args=(plan["id"], False))
 
 
 def log(text: str, kind: str = "app") -> None:
@@ -263,7 +279,7 @@ def source_label(task: dict) -> str:
 
 def relative_due(value: str) -> str:
     """How far the deadline is from today, in words."""
-    days = (date.fromisoformat(value) - DEMO_DATE).days
+    days = (date.fromisoformat(value) - current_date()).days
     if days == 0:
         return "due today"
     if days == 1:
@@ -276,11 +292,11 @@ def relative_due(value: str) -> str:
 def task_section(task: dict) -> str:
     if task["completed"]:
         return "Done"
-    if not task["due"]:
-        return "Needs a date"
-    if task["due"] < DEMO_DATE.isoformat():
+    if missing_details(task):
+        return "Needs details"  # on its own tab, not in the task list
+    if task["due"] < current_date().isoformat():
         return "Overdue"
-    if task["due"] <= (DEMO_DATE + timedelta(days=7)).isoformat():
+    if task["due"] <= (current_date() + timedelta(days=7)).isoformat():
         return "Next 7 days"
     return "Later"
 
@@ -290,7 +306,6 @@ SECTIONS = {
     "Overdue": "#E03131",
     "Next 7 days": "#3B5BDB",
     "Later": "#5C7CFA",
-    "Needs a date": "#E8590C",
     "Done": "#2B8A3E",
 }
 
@@ -321,6 +336,8 @@ def gmail_account() -> str | None:
 def forget_gmail() -> None:
     st.session_state.pop("gmail_credentials", None)
     st.session_state.pop("gmail_account", None)
+    st.session_state.pop("gmail_auto_checked", None)
+    st.session_state.pop("gmail_continue_from", None)
 
 
 def sign_in_gmail() -> None:
@@ -340,7 +357,7 @@ def sign_in_gmail() -> None:
     st.session_state["gmail_account"] = email
     st.session_state.pop("gmail_setup_missing", None)
     log(f"Gmail · signed in as {email} · read-only")
-    start_gmail_check(email)  # Signing in checks for new mail right away.
+    start_gmail_check(email, automatic=True)  # Every sign-in checks the last seven days.
 
 
 def sign_out_gmail() -> None:
@@ -360,27 +377,30 @@ def ago(seconds: int) -> str:
     return f"{round(seconds / 86400)} days ago"
 
 
-def start_gmail_check(account: str) -> None:
-    """Check from the last check (or 14 days back the first time). After a gap of more than a week,
-    ask the student how far back to read instead of reading."""
-    kind, after = check_window(last_gmail_check(database, account), int(time.time()))
-    if kind == "ask":
-        st.session_state["gmail_ask_since"] = after
-        log(f"Gmail · last check {ago(int(time.time()) - after)} · asking how far back to read")
-        return
+def start_gmail_check(account: str, *, automatic: bool = False) -> None:
+    """Sign-in always reads seven days; a manual sync continues an unfinished selected range."""
+    # Set before I/O so a failed sync does not retry on every Streamlit widget rerun.
+    st.session_state["gmail_auto_checked"] = account
+    after = check_window(int(time.time()))
+    if not automatic:
+        after = st.session_state.get("gmail_continue_from", after)
     run_gmail_check(account, after)
 
 
 def run_gmail_check(account: str, after: int) -> None:
-    """Sync Gmail: the agent lists new course emails, extracts their tasks, and saves them."""
-    st.session_state.pop("gmail_ask_since", None)
+    """Run the fixed Gmail sync workflow and display the result."""
     try:
         with st.spinner("Syncing Gmail: listing new course emails, extracting tasks, saving…"):
             turn = sync_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
     except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
+        st.session_state["gmail_continue_from"] = after
         log(f"Gmail sync failed · {type(error).__name__} · saved tasks are still available", "error")
         st.toast("Gmail could not be read. Sign in again and retry.", icon=":material/error:")
         return
+    if turn.report["more"]:
+        st.session_state["gmail_continue_from"] = after
+    else:
+        st.session_state.pop("gmail_continue_from", None)
     after_sync(turn, "Sync · Gmail")
 
 
@@ -393,10 +413,11 @@ def run_sample_sync() -> None:
 def after_sync(turn, heading: str) -> None:
     """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
     st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
-    record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
-    if turn.plan and turn.plan.get("status") == "draft":
+    record(database, turn, heading + (" · agent" if turn.model_requests else " · app"))
+    if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
-        st.session_state["panel"] = "Plan"
+        if turn.plan and turn.plan.get("status") == "draft":
+            st.session_state["panel"] = "Plan"
     summary = gmail_summary(turn.report)
     st.toast(summary, icon=":material/inbox:" if turn.report["messages"] else ":material/check:")
 
@@ -436,7 +457,7 @@ def show_report(report: dict | None, account: str | None) -> None:
             st.warning("The model was unavailable, so rules sorted school mail from personal mail this time. "
                        "They may have missed a school email: check the ones marked Not school mail.")
         if not report["messages"]:
-            st.caption("No emails arrived since the previous sync.")
+            st.caption("No unprocessed emails were found in the selected range.")
         else:
             st.caption(extractor_label(report.get("extractor", "rules")))
             if report.get("screener"):
@@ -448,6 +469,8 @@ def show_report(report: dict | None, account: str | None) -> None:
             st.markdown(f"✉ {safe(item['subject'] or '(no subject)')}  \n{RESULT_TEXT[item['result']]}{titles}{link}")
             for reason in item.get("rejected", []):
                 st.caption(f"Not saved: {reason}")
+            if item.get("retry"):
+                st.caption("The model was unavailable, so the rules read this email. The next sync reads it again.")
         if report["more"]:
             st.warning("More emails matched than one sync reads. Sync again to continue.")
 
@@ -455,7 +478,7 @@ def show_report(report: dict | None, account: str | None) -> None:
 RESULT_TEXT = {
     "added": ":green[New task]",
     "updated": ":blue[Date updated]",
-    "flagged": ":orange[Saved task flagged · its date may have changed]",
+    "flagged": ":orange[Saved task flagged · see its note in the task's menu]",
     "known": ":gray[Already saved]",
     "no_deadline": ":orange[No deadline found · check it yourself]",
     "personal": ":gray[Not school mail · not read further]",
@@ -501,26 +524,12 @@ def toggle_task(task: dict) -> None:
         st.toast("Add how long it took in the task's menu, so future estimates learn from it.", icon=":material/timer:")
 
 
-def toggle_step(task: dict, step: dict) -> None:
-    done = st.session_state[f"step-{step['id']}"]
-    if set_step_done(database, step["id"], done):
-        log(f"All steps done · {task['title']} marked complete")
-    else:
-        log(f"Step {'done' if done else 'reopened'} · {task['title']} · {step['title']}")
-
-
-def fill_suggested_steps(task: dict, minutes: int) -> None:
-    st.session_state[f"steps-text-{task['source_id']}"] = "\n".join(
-        f"{title} | {length}" for title, length in suggest_steps(task["title"], minutes)
-    )
-
-
 def chat_mailbox(session) -> Mailbox | None:
     """The mailbox a chat turn may sync: the signed-in Gmail account, else none."""
     account = st.session_state.get("gmail_account")
     if session is None or account is None:
         return None
-    _, after = check_window(last_gmail_check(database, account), int(time.time()))
+    after = st.session_state.get("gmail_continue_from", check_window(int(time.time())))
     return Mailbox("gmail", session, account, after)
 
 
@@ -538,7 +547,11 @@ def run_chat(question: str) -> tuple[str, str]:
             database,
             mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
+            pending_queue=st.session_state.get("pending_queue"),
+            pending_course=st.session_state.get("pending_course"),
             pending_plan=st.session_state.get("pending_plan", False),
+            pending_horizon=st.session_state.get("pending_plan_horizon"),
+            pending_start=st.session_state.get("pending_plan_start"),
         )
     finally:
         if session is not None:
@@ -548,15 +561,23 @@ def run_chat(question: str) -> tuple[str, str]:
         record_seen(database, account, turn.report["messages"], now)
         if not turn.report["more"]:
             set_gmail_check(database, account, now)
+            st.session_state.pop("gmail_continue_from", None)
+        else:
+            st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
         st.session_state["gmail_report"] = turn.report
     record(database, turn, f"Chat · {question[:80]}")
     # The turn ends with a question (keep it pending) or a draft (show it), or neither.
     clarify = turn.clarify or {}
     if clarify.get("kind") == "due_date":
         st.session_state["pending_title"] = clarify["title"]
+        st.session_state["pending_queue"] = clarify.get("queue", [])
     else:
         st.session_state.pop("pending_title", None)
+        st.session_state.pop("pending_queue", None)
+    st.session_state["pending_course"] = clarify if clarify.get("kind") == "course" else None
     st.session_state["pending_plan"] = clarify.get("kind") == "availability"
+    st.session_state["pending_plan_horizon"] = clarify.get("horizon")
+    st.session_state["pending_plan_start"] = clarify.get("start_time")
     if turn.plan and turn.plan.get("status") == "draft":
         st.session_state["panel"] = "Plan"
     tools = list(dict.fromkeys(event["tool"] for event in turn.events))
@@ -580,6 +601,14 @@ def decide_plan(plan_id: int, approve: bool) -> None:
     log(f"Plan #{plan_id} {'approved' if approve else 'rejected'} by you · now {status}", "approval")
     if status == "confirmed":
         text = f"Plan #{plan_id} is confirmed. It is in the Calendar tab."
+        for change in (get_plan(database, plan_id) or {}).get("replaced_days", []):
+            if change["kept"]:
+                note = (f"On {days_label(change['days'])}, plan #{plan_id} replaces plan #{change['plan_id']}; "
+                        f"plan #{change['plan_id']}'s other days are unchanged.")
+            else:
+                note = f"Plan #{change['plan_id']} was replaced: plan #{plan_id} covers all its days."
+            text += " " + note
+            log(note, "approval")
     elif status == "stale":
         text = f"Plan #{plan_id} was not saved: your tasks changed after it was drafted. Use Replan in the Plan tab."
     elif status == "canceled":
@@ -600,7 +629,7 @@ head.html(
 with today.container(horizontal=True, horizontal_alignment="right"):
     st.html(
         f"<span class='ss-today'><span class='ss-dot'></span>Today · "
-        f"{short_date(DEMO_DATE)}, {DEMO_DATE.year}</span>"
+        f"{short_date(current_date())}, {current_date().year}</span>"
     )
 
 # Data source: Gmail (each student signs in with their own Google account, read-only). The synthetic
@@ -608,6 +637,8 @@ with today.container(horizontal=True, horizontal_alignment="right"):
 with st.container(key="card-sources"):
     st.html("<p class='ss-card-title'>Data sources</p>")
     account = gmail_account()
+    if account is not None and st.session_state.get("gmail_auto_checked") != account:
+        start_gmail_check(account, automatic=True)
     with st.container(key="tile-gmail"):
         if account is None:
             st.html(
@@ -633,14 +664,14 @@ with st.container(key="card-sources"):
             with st.container(horizontal=True):
                 if st.button(
                     "Sync Gmail", icon=":material/sync:", type="primary",
-                    help="The agent lists course emails received since the last sync, extracts their tasks, "
-                    "and saves them. Already-read emails are skipped.",
+                    help="Read up to 20 emails from the last 7 days, or continue an unfinished selected range. "
+                    "Processed emails are skipped; unfinished tasks stay in To do and completed tasks stay done.",
                 ):
                     start_gmail_check(account)
                 with st.popover("Read from a date", icon=":material/history:", type="tertiary"):
                     today = date.today()
                     since_day = date_field(
-                        "Read emails received since", today - timedelta(days=14), "gmail-since",
+                        "Read emails received since", today - timedelta(days=7), "gmail-since",
                         earliest=today - timedelta(days=MAX_BACKFILL_DAYS), latest=today,
                     )
                     if st.button("Read from this date", key="gmail-since-go", type="primary", disabled=since_day is None):
@@ -653,18 +684,10 @@ with st.container(key="card-sources"):
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
                     st.rerun()
-            if (asked := st.session_state.get("gmail_ask_since")) is not None:
-                days = round((time.time() - asked) / 86400)
-                st.info(f"Your last Gmail check was {days} days ago. Read all {days} days, or only the last {ASK_AFTER_DAYS}?")
-                read_all, read_week = st.columns(2)
-                if read_all.button(f"Read all {days} days", key="gmail-ask-all", width="stretch"):
-                    run_gmail_check(account, asked)
-                if read_week.button(f"Only the last {ASK_AFTER_DAYS} days", key="gmail-ask-week", width="stretch"):
-                    run_gmail_check(account, int(time.time()) - ASK_AFTER_DAYS * 86400)
             last = last_gmail_check(database, account)
             st.caption(
                 (f"Last checked {ago(int(time.time()) - last)}" if last else "Not checked yet")
-                + f" · filter: `{gmail_query()}`"
+                + f" · sign-in: last 7 days · filter: `{gmail_query()}`"
             )
             show_report(st.session_state.get("gmail_report"), account)
         show_report(st.session_state.get("sample_report"), None)
@@ -679,10 +702,13 @@ with st.container(key="card-sources"):
 
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
+# A task without a course number or a due date waits on the Needs details tab: it is not in the task list,
+# the calendar, the reminders, or the counts until the student fills it in.
+uncertain = [task for task in all_tasks if not task["completed"] and missing_details(task)]
+all_tasks = [task for task in all_tasks if task["completed"] or not missing_details(task)]
 open_tasks = [task for task in all_tasks if not task["completed"]]
 preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
-all_steps = list_steps(database)
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
     if saved:
@@ -690,8 +716,8 @@ for label, slot in saved_slots.items():
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
-    ("Overdue", sum(bool(task["due"]) and task["due"] < DEMO_DATE.isoformat() for task in open_tasks), "#FA5252"),
-    ("Need a date", sum(not task["due"] for task in open_tasks), "#FD7E14"),
+    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#FA5252"),
+    ("Needs details", len(uncertain), "#FD7E14"),
     ("Completed", len(all_tasks) - len(open_tasks), "#12B886"),
 ]
 st.html(
@@ -704,16 +730,16 @@ st.html(
     + "</div>"
 )
 
-# In-app reminders: what is overdue, and what is due today or tomorrow (relative to the demo date).
-tomorrow = (DEMO_DATE + timedelta(days=1)).isoformat()
-overdue = [task for task in open_tasks if task["due"] and task["due"] < DEMO_DATE.isoformat()]
-due_soon = [task for task in open_tasks if task["due"] and DEMO_DATE.isoformat() <= task["due"] <= tomorrow]
-to_check = [task for task in open_tasks if task["review"] and task["due"]]
-if overdue or due_soon or to_check:
+# In-app reminders: what is overdue, and what is due today or tomorrow.
+# Review notes are not flagged here or on the task rows; each task's menu shows its note.
+tomorrow = (current_date() + timedelta(days=1)).isoformat()
+overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
+due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
+if overdue or due_soon:
     lines = []
     if due_soon:
         soon = [
-            f"{html.escape(row['title'])} ({'today' if row['due'] == DEMO_DATE.isoformat() else 'tomorrow'})"
+            f"{html.escape(row['title'])} ({'today' if row['due'] == current_date().isoformat() else 'tomorrow'})"
             for row in due_soon
         ]
         lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
@@ -721,10 +747,7 @@ if overdue or due_soon or to_check:
         shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
         more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
         lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
-    if to_check:
-        checks = [f"{html.escape(row['title'])} ({html.escape(row['review'])})" for row in to_check[:3]]
-        lines.append(f"<b>Check before acting:</b> {'; '.join(checks)}")
-    tone = "ss-remind-urgent" if due_soon or to_check else "ss-remind"
+    tone = "ss-remind-urgent" if due_soon else "ss-remind"
     st.html(f"<div class='{tone}'><span class='ss-bell'>⏰</span><div>{'<br>'.join(lines)}</div></div>")
 
 chat_col, side_col = st.columns([1, 1.15], gap="medium")
@@ -737,9 +760,15 @@ with chat_col, st.container(key="card-chat"):
     placeholder = (
         "Reply with the due date, for example 2026-12-13"
         if st.session_state.get("pending_title")
+        else "Reply with the course number, for example COMS 4995"
+        if (st.session_state.get("pending_course") or {}).get("task_id")
+        else "Reply with the course, or new"
+        if st.session_state.get("pending_course")
         else "Ask about deadlines, add a task, or plan study time"
     )
-    typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS)
+    # The hint changes after a due-date question. Keep the widget identity stable
+    # so the next submitted reply is not discarded when Streamlit reruns the page.
+    typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS, key="chat-message")
     question = (typed or st.session_state.pop("queued", None) or "").strip()
     if not messages and not question:
         suggestions.pills(
@@ -788,23 +817,22 @@ with chat_col, st.container(key="card-chat"):
             )
             for because in waiting.get("because", []):
                 st.caption(f"Why: {safe(because)}")
-            approve, reject = st.columns(2)
-            approve.button("Approve plan", type="primary", key=f"chat-approve-{waiting['id']}", width="stretch",
-                           on_click=decide_plan, args=(waiting["id"], True))
-            reject.button("Reject", key=f"chat-reject-{waiting['id']}", width="stretch",
-                          on_click=decide_plan, args=(waiting["id"], False))
+            decision_buttons(waiting, "chat-")
 
 # Side panel
 with side_col, st.container(key="card-side"):
-    tasks_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
-        ["Tasks", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
+    tasks_tab, needs_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
+        ["Tasks", f"Needs details ({len(uncertain)})", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
     )
 
 with tasks_tab:
     view = st.segmented_control(
         "View", list(PERIODS), default="All", key="view", label_visibility="collapsed"
     )
-    tasks = list_tasks(database, PERIODS[view or "All"])
+    tasks = [task for task in list_tasks(database, PERIODS[view or "All"]) if task["completed"] or not missing_details(task)]
+    if uncertain:
+        st.caption(f":orange[{len(uncertain)} task{'s' if len(uncertain) != 1 else ''} wait{'s' if len(uncertain) == 1 else ''} "
+                   "under Needs details for a course number or a due date.]")
     if not tasks:
         st.caption("No tasks yet. Sync Gmail or the sample inbox, or add one in chat.")
     else:
@@ -826,14 +854,14 @@ with tasks_tab:
                 on_change=toggle_task, args=(task,), label_visibility="collapsed",
             )
             # The section heading says the status; the row says how far away the deadline is.
-            title = safe(task["title"])
+            title = safe(display_title(task))
             if task["completed"]:
                 title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
                 colors = ("#FFF4E6", "#E8590C")
-            elif task["due"] < DEMO_DATE.isoformat():
+            elif task["due"] < current_date().isoformat():
                 colors = ("#FFF5F5", "#E03131")
-            elif task["due"] <= (DEMO_DATE + timedelta(days=1)).isoformat():
+            elif task["due"] <= (current_date() + timedelta(days=1)).isoformat():
                 colors = ("#FFF9DB", "#E67700")
             else:
                 colors = ("#EDF2FF", "#3B5BDB")
@@ -856,22 +884,18 @@ with tasks_tab:
                 tone = "red" if section == "Overdue" else "orange" if when.startswith("due ") else "gray"
                 due = f":{tone}[{when[0].upper() + when[1:]}]"
             kind = CATEGORY_BADGES.get(task["category"], "")
-            check_badge = ":orange-badge[Check]" if task["review"] and task["due"] and not task["completed"] else ""
-            steps = all_steps.get(key, [])
             if task["completed"] and task["actual_minutes"]:
                 effort = f" · took {task['actual_minutes']} min"
-            elif steps:
-                effort = f" · {sum(step['done'] for step in steps)}/{len(steps)} steps"
             elif task["category"] == "assignment" and not task["completed"]:
                 minutes, basis = estimate(task, finished_history, preferences)
                 effort = f" · ~{minutes} min" + (" (learned)" if basis.startswith("learned") else "")
             else:
                 effort = ""
             by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
-            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
+            body.markdown(f"{title} {kind}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 assignment = task["category"] == "assignment"
-                tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
+                tabs = st.tabs(["Details", "Time", "Correct"] if assignment else ["Details", "Correct"])
                 with tabs[0]:
                     if task.get("extracted_by") == "model":
                         st.caption("Found by the model in this sentence of the email (checked by the app):")
@@ -950,49 +974,36 @@ with tasks_tab:
                                 log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
                                 st.rerun()
 
-                        st.markdown("**Steps**")
-                        steps = all_steps.get(key, [])
-                        for step in steps:
-                            st.checkbox(
-                                f"{step['title']} · {step['minutes']} min", value=bool(step["done"]),
-                                key=f"step-{step['id']}", on_change=toggle_step, args=(task, step),
-                            )
-                        text_key = f"steps-text-{key}"
-                        if text_key not in st.session_state:
-                            st.session_state[text_key] = "\n".join(f"{step['title']} | {step['minutes']}" for step in steps)
-                        st.text_area(
-                            "Break it into steps", key=text_key, height=120,
-                            placeholder="One step per line, for example:\nOutline | 30\nDraft | 90",
-                            help="The planner schedules the open steps in order. Leave empty to plan the task as one piece.",
-                        )
-                        suggest, save = st.columns(2)
-                        suggest.button(
-                            "Suggest steps", key=f"suggest-{key}", width="stretch",
-                            on_click=fill_suggested_steps, args=(task, guess),
-                        )
-                        if save.button("Save steps", key=f"save-steps-{key}", type="primary", width="stretch"):
-                            try:
-                                parsed = parse_steps(st.session_state[text_key], guess)
-                                save_steps(database, key, parsed)
-                            except ValueError as error:
-                                st.warning(str(error))
-                            else:
-                                log(f"Steps saved · {task['title']} · {len(parsed)} step(s)")
-                                st.session_state.pop(text_key, None)
-                                st.rerun()
                 with tabs[-1]:
                     # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
                     new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
+                    # The course tells this task from another course's task of the same name ("HW3").
+                    course = task_course(task) or ""
+                    new_course = st.text_input("Course", value=course, key=f"course-{key}", max_chars=60,
+                                               placeholder="For example COMS 4995 or Algebra",
+                                               help="Leave empty if the task has no course.")
                     new_category = st.selectbox(
                         "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
                         format_func=CATEGORY_NAMES.get,
                     )
-                    changed = new_title.strip() != task["title"] or new_category != task["category"]
-                    if st.button("Save correction", key=f"correct-{key}", disabled=not changed or not new_title.strip()):
-                        if correct_task(database, task, title=new_title, category=new_category):
-                            log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})")
-                            st.rerun()
-                        st.warning("The task changed; reopen the menu and try again.")
+                    details_changed = new_title.strip() != task["title"] or new_category != task["category"]
+                    course_changed = course_key(new_course) != course_key(course)
+                    if st.button("Save correction", key=f"correct-{key}",
+                                 disabled=not (details_changed or course_changed) or not new_title.strip()):
+                        saved = True
+                        try:
+                            if details_changed:
+                                saved = correct_task(database, task, title=new_title, category=new_category)
+                            if saved and course_changed:
+                                saved = set_task_course(database, task, new_course)
+                        except ValueError as error:
+                            st.warning(str(error))
+                        else:
+                            if saved:
+                                log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})"
+                                    + (f" · course {clean_course(new_course) or 'none'}" if course_changed else ""))
+                                st.rerun()
+                            st.warning("The task changed; reopen the menu and try again.")
                     if task["source_subject"] != "Manual entry":
                         st.caption("Future imports of this notice will use your correction.")
 
@@ -1012,16 +1023,62 @@ def block_lines(blocks: list[dict], default_day: str) -> None:
 
 
 # Daily / weekly / monthly views: deadlines from Tasks and blocks from confirmed plans.
+with needs_tab:
+    # Tasks saved without a course number (COMS 4995) or a due date wait here until the student fills them in.
+    if not uncertain:
+        st.caption("Nothing waiting. A task without a course number or a due date shows up here.")
+    for task in uncertain:
+        key = task["source_id"]
+        with st.container(border=True, key=f"needs-{key}"):
+            st.markdown(f"**{safe(display_title(task))}**")
+            st.caption(f"{safe(source_label(task))} · needs a {' and a '.join(missing_details(task))}")
+            if task.get("excerpt") and task["source_subject"] != "Manual entry":
+                st.caption(f"“{safe(task['excerpt'][:200])}”")
+            if task["review"]:  # a date question, a suspicious link: read it before filling the task in
+                st.warning(task["review"], icon=":material/flag:")
+            if task["link"]:  # as text, never a button, until the task is filled in and checked
+                st.caption("Link in the email (not opened by the app):")
+                st.code(task["link"], language=None, wrap_lines=True)
+            number_col, due_col = st.columns(2)
+            typed_number = number_col.text_input(
+                "Course number", value=course_number(task_course(task)) or "", key=f"needs-course-{key}",
+                max_chars=20, placeholder="COMS 4995")
+            new_due = date_field("Due date", date.fromisoformat(task["due"]) if task["due"] else None,
+                                 key=f"needs-due-{key}", earliest=current_date())
+            number = course_number(typed_number)
+            if typed_number.strip() and number is None:
+                number_col.caption(":red[A course number looks like COMS 4995 or STAT 4001.]")
+            save, remove = st.columns(2)
+            changed = (number and course_key(number) != course_key(task_course(task))) or (
+                new_due and new_due.isoformat() != task["due"])
+            if save.button("Save", key=f"needs-save-{key}", type="primary", disabled=not changed, width="stretch"):
+                saved = True
+                if number and course_key(number) != course_key(task_course(task)):
+                    saved = set_task_course(database, task, number)
+                    task = {**task, "course": clean_course(number)}
+                if saved and new_due and new_due.isoformat() != task["due"]:
+                    saved = update_task_due(database, task, new_due)
+                if saved:
+                    left = missing_details({**task, "due": new_due.isoformat() if new_due else task["due"]})
+                    log(f"Needs details · {display_title(task)}" + (f" · still needs a {' and a '.join(left)}" if left
+                                                                     else " · moved to Tasks"))
+                    st.rerun()
+                st.warning("The task changed, or the same task is already saved with that course and date.")
+            if remove.button("Delete", key=f"needs-delete-{key}", width="stretch"):
+                delete_task(database, key)
+                log(f"Deleted from Needs details · {display_title(task)}")
+                st.rerun()
+
 with calendar_tab:
     scale = st.segmented_control("Range", ["Day", "Week", "Month"], default="Week", key="cal-scale",
                                  label_visibility="collapsed") or "Week"
-    focus = st.session_state.setdefault("cal-focus", DEMO_DATE)
+    focus = st.session_state.setdefault("cal-focus", current_date())
 
     def move(step: int) -> None:
         """Previous / Next by one day, week, or month; 0 returns to today."""
         current = st.session_state["cal-focus"]
         if step == 0:
-            st.session_state["cal-focus"] = DEMO_DATE
+            st.session_state["cal-focus"] = current_date()
         elif scale == "Month":
             month = current.month - 1 + step
             st.session_state["cal-focus"] = date(current.year + month // 12, month % 12 + 1, 1)
@@ -1052,7 +1109,7 @@ with calendar_tab:
             for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
         ]
         more = f"<span style='color:#475467'>+{len(items) - limit} more</span>" if len(items) > limit else ""
-        classes = "ss-cal-day" + (" today" if day == DEMO_DATE else "") + (" out" if out else "")
+        classes = "ss-cal-day" + (" today" if day == current_date() else "") + (" out" if out else "")
         return f"<div class='{classes}'><span class='ss-cal-n'>{day.day}</span>{''.join(items[:limit])}{more}</div>"
 
     if scale == "Day":
@@ -1111,7 +1168,7 @@ with plan_tab:
         days = plan.get("days") or [plan["day"]]
         span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
         st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
-        st.caption("Eastern time · earliest deadline first · steps and estimates from your tasks · protected time kept free")
+        st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
         for because in plan.get("because", []):
             st.info(f"Why this revision: {because}", icon=":material/sync_problem:")
         with st.container(border=True):
@@ -1130,13 +1187,7 @@ with plan_tab:
         if status == "draft":
             if plan.get("replaces_plan_id"):
                 st.caption(f"Approving replaces plan #{plan['replaces_plan_id']}; it stays in force if you reject this.")
-            elif any(plan_days_overlap(saved, plan) for saved in confirmed_plans(database)):
-                st.caption("Approving replaces the confirmed plan for these days.")
-            approve, reject = st.columns(2)
-            approve.button("Approve plan", type="primary", key=f"approve-{plan['id']}", width="stretch",
-                           on_click=decide_plan, args=(plan["id"], True))
-            reject.button("Reject", key=f"reject-{plan['id']}", width="stretch",
-                          on_click=decide_plan, args=(plan["id"], False))
+            decision_buttons(plan, "")
         elif status == "stale":
             st.warning(f"These tasks changed after the draft was made: {', '.join(plan['changed_tasks'])}.")
             if st.button("Replan", type="primary", key=f"replan-{plan['id']}", width="stretch"):
@@ -1151,6 +1202,8 @@ with plan_tab:
         with st.expander(f"Confirmed sessions ({len(saved)})"):
             for session in reversed(saved):
                 st.markdown(f"**Plan #{session['id']}**")
+                for trim in session.get("trimmed", []):
+                    st.caption(f"{days_label(trim['days'])} replaced by plan #{trim['by_plan_id']}")
                 for block in sorted(session["blocks"], key=lambda b: (b.get("day", session["day"]), b["start"])):
                     detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
                     when = short_day(block.get("day", session["day"]))
@@ -1218,11 +1271,12 @@ with activity_tab:
         pending.append(f"Plan #{waiting['id']} waits for your approval (chat or Plan tab).")
     if st.session_state.get("pending_title"):
         pending.append(f"The assistant asked for the due date of “{st.session_state['pending_title']}”.")
+    if st.session_state.get("pending_course"):
+        asked = st.session_state["pending_course"]
+        pending.append(f"The assistant asked for the course number of “{asked['title']}”." if asked.get("task_id")
+                       else f"The assistant asked which course “{asked['title']}” is for.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
-    flagged = [t for t in open_tasks if t["review"]]
-    if flagged:
-        pending.append(f"{len(flagged)} saved task(s) flagged for you to check (Tasks → Check).")
     if pending:
         st.markdown("**Waiting for you**")
         for line in pending:
