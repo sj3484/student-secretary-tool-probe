@@ -62,7 +62,32 @@ from secretary.storage.task_store import (
     update_task_due,
 )
 
-MAX_LIST = 20  # Messages one list_gmail_messages call may return.
+MAX_LIST = 20  # At most this many emails per Gmail sync, including multiple list calls.
+
+
+def planning_declined(message: str) -> bool:
+    """A refusal to plan is not an availability reply or permission to change a schedule."""
+    return bool(re.search(
+        r"\b(?:do not|don['’]?t|never|without|no need to|avoid|skip|stop)\b[^.!?;,]{0,50}"
+        r"\b(?:plan(?:ning)?|replan(?:ning)?|reschedul\w*|schedul\w*)\b", message, re.I
+    ))
+
+
+def planning_requested(message: str) -> bool:
+    """Recognize an instruction to plan, rather than a plan question or a time statement."""
+    if planning_declined(message):
+        return False
+    action = (r"(?:(?:help\s+me\s+)?(?:plan|schedule|replan|reschedule)\b|"
+              r"(?:make|build|create|draft|revise|update|adjust|redo|prepare|generate)\b"
+              r"[^.!?;]{0,50}\b(?:plan|schedule)\b)")
+    prefix = (r"^(?:please\s+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?|"
+              r"i(?:['’]d|\s+would)\s+like\s+(?:you\s+to\s+)?|"
+              r"i\s+(?:want|need)\s+(?:you\s+to\s+)?)?")
+    clauses = re.split(r"[.!?;,\n]|\b(?:and|then|but)\b", message, flags=re.I)
+    return any(re.search(prefix + action, clause.strip(), re.I) or re.search(
+        r"^(?:i\s+(?:need|want)|i(?:['’]d|\s+would)\s+like)\s+(?:a\s+)?(?:study\s+)?(?:plan|schedule)\b"
+        r"|^would\s+you\s+mind\s+(?:planning|scheduling|replanning|rescheduling)\b", clause.strip(), re.I
+    ) for clause in clauses)
 
 
 @dataclass
@@ -99,6 +124,8 @@ class Workflow:
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
     planning_context_read: bool = False
+    planning_authorized: bool = False  # An explicit request, or a reply to a pending planning question.
+    mail_checked: bool = False
     chat_creation_refused: bool = False
     lookup: dict | None = None
     not_connected: bool = False  # list_gmail_messages found no mailbox this turn.
@@ -139,8 +166,14 @@ class Workflow:
             else:
                 from secretary.sources.gmail import gmail_query, read_messages
 
+                remaining = MAX_LIST - len(self.listed) - len(self.personal)
+                if remaining <= 0:
+                    self.log("list_gmail_messages", f"{query!r}, {limit}", "batch limit reached · continue next sync")
+                    return {"mailbox": self.mailbox.label, "messages": [], "more": self.more}
+                limit = min(limit, remaining)
                 seen = seen_message_ids(self.database, self.mailbox.account)
                 seen |= {m[0] for m in self.personal}
+                seen |= {message[0] for message in self.emails.values()}
                 stats: dict = {}
                 senders: dict = {}
                 received: dict = {}
@@ -162,7 +195,7 @@ class Workflow:
                 self.received.update(received)
                 messages = [m for m in messages if school.get(m[0], True)]
                 ids = [f"gmail:{m[0]}" for m in messages]
-                self.more = self.more or bool(stats.get("more"))
+                self.more = bool(stats.get("more"))
                 if personal:
                     self.log("screen", f"{len(fresh)} new message(s)",
                              f"{len(personal)} personal set aside · {screener}")
@@ -174,6 +207,9 @@ class Workflow:
                 link = gmail_link(message[0], self.mailbox.account) if self.mailbox.kind == "gmail" else None
                 listed.append({"source_id": source_id, "subject": message[1][:120], "link": link})
             result = {"mailbox": self.mailbox.label, "messages": listed, "more": self.more}
+            self.mail_checked = True
+            if listed:
+                self.planning_context_read = False
             if self.personal:
                 result["personal_skipped"] = len(self.personal)
             self.log("list_gmail_messages", f"{query!r}, {limit}", f"{len(listed)} message(s) from {self.mailbox.label}")
@@ -278,6 +314,7 @@ class Workflow:
             else:
                 outcome = self.save_email(record)
             if outcome["status"] in ("created", "updated"):
+                self.planning_context_read = False  # A lookup made before this write is out of date.
                 known = {c["plan_id"] for c in self.conflicts}
                 fresh = [c for c in plan_conflicts(self.database) if c["plan_id"] not in known]
                 if fresh:
@@ -326,8 +363,23 @@ class Workflow:
         return outcome
 
     # 4 ───────────────────────────────────────────────────────────────────────────
+    def finish_email_before_context(self) -> None:
+        """Complete requested email ingestion before a query can supply planning context."""
+        pending = any(source_id not in self.extracted for source_id in self.listed) or any(
+            candidate["kind"] == "email" and candidate_id not in self.outcomes
+            for candidate_id, candidate in self.candidates.items()
+        )
+        requested = self.mailbox is not None and email_sync_requested(self.message) and not self.mail_checked
+        if pending or requested:
+            caller = self.driver
+            try:
+                finish_sync(self)
+            finally:
+                self.driver = caller
+
     def retrieve_context(self, task_id: str | None = None, period: Period = "all") -> dict:
         """Read saved tasks, history, and preferences before answering or planning."""
+        self.finish_email_before_context()
         with self.lock:
             preferences = load_preferences(self.database)
             prefs = {
@@ -397,6 +449,10 @@ class Workflow:
     # 5 ───────────────────────────────────────────────────────────────────────────
     def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
+        if not self.planning_authorized:
+            self.log("build_plan", f"{horizon}, {availability!r}", "refused · the student did not ask for a plan")
+            return {"status": "not_requested", "detail": "Only build or revise a plan when the student asks."}
+        self.finish_email_before_context()
         with self.lock:
             if not self.planning_context_read:
                 self.log("build_plan", f"{horizon}, {availability!r}", "refused · planning context not retrieved")
@@ -481,9 +537,6 @@ def finish_sync(workflow: Workflow) -> None:
     for candidate_id, candidate in list(workflow.candidates.items()):
         if candidate["kind"] == "email":
             workflow.upsert_task(candidate_id)
-    if workflow.conflicts and (workflow.plan is None or workflow.plan.get("status") != "draft"):
-        workflow.retrieve_context()
-        workflow.build_plan()
 
 
 def sync_report(workflow: Workflow) -> dict:

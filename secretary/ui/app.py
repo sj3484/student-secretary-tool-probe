@@ -22,7 +22,7 @@ from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_m
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE, MAX_CHAT_CHARS
 from secretary.models import model_label
-from secretary.pipeline import ASK_AFTER_DAYS, MAX_BACKFILL_DAYS, check_window
+from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
@@ -321,6 +321,8 @@ def gmail_account() -> str | None:
 def forget_gmail() -> None:
     st.session_state.pop("gmail_credentials", None)
     st.session_state.pop("gmail_account", None)
+    st.session_state.pop("gmail_auto_checked", None)
+    st.session_state.pop("gmail_continue_from", None)
 
 
 def sign_in_gmail() -> None:
@@ -340,7 +342,7 @@ def sign_in_gmail() -> None:
     st.session_state["gmail_account"] = email
     st.session_state.pop("gmail_setup_missing", None)
     log(f"Gmail · signed in as {email} · read-only")
-    start_gmail_check(email)  # Signing in checks for new mail right away.
+    start_gmail_check(email, automatic=True)  # Every sign-in checks the last seven days.
 
 
 def sign_out_gmail() -> None:
@@ -360,27 +362,30 @@ def ago(seconds: int) -> str:
     return f"{round(seconds / 86400)} days ago"
 
 
-def start_gmail_check(account: str) -> None:
-    """Check from the last check (or 14 days back the first time). After a gap of more than a week,
-    ask the student how far back to read instead of reading."""
-    kind, after = check_window(last_gmail_check(database, account), int(time.time()))
-    if kind == "ask":
-        st.session_state["gmail_ask_since"] = after
-        log(f"Gmail · last check {ago(int(time.time()) - after)} · asking how far back to read")
-        return
+def start_gmail_check(account: str, *, automatic: bool = False) -> None:
+    """Sign-in always reads seven days; a manual sync continues an unfinished selected range."""
+    # Set before I/O so a failed sync does not retry on every Streamlit widget rerun.
+    st.session_state["gmail_auto_checked"] = account
+    after = check_window(int(time.time()))
+    if not automatic:
+        after = st.session_state.get("gmail_continue_from", after)
     run_gmail_check(account, after)
 
 
 def run_gmail_check(account: str, after: int) -> None:
     """Sync Gmail: the agent lists new course emails, extracts their tasks, and saves them."""
-    st.session_state.pop("gmail_ask_since", None)
     try:
         with st.spinner("Syncing Gmail: listing new course emails, extracting tasks, saving…"):
             turn = sync_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
     except Exception as error:  # UI boundary: keep saved tasks usable whatever Google returns.
+        st.session_state["gmail_continue_from"] = after
         log(f"Gmail sync failed · {type(error).__name__} · saved tasks are still available", "error")
         st.toast("Gmail could not be read. Sign in again and retry.", icon=":material/error:")
         return
+    if turn.report["more"]:
+        st.session_state["gmail_continue_from"] = after
+    else:
+        st.session_state.pop("gmail_continue_from", None)
     after_sync(turn, "Sync · Gmail")
 
 
@@ -394,9 +399,10 @@ def after_sync(turn, heading: str) -> None:
     """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
     st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
     record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
-    if turn.plan and turn.plan.get("status") == "draft":
+    if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
-        st.session_state["panel"] = "Plan"
+        if turn.plan and turn.plan.get("status") == "draft":
+            st.session_state["panel"] = "Plan"
     summary = gmail_summary(turn.report)
     st.toast(summary, icon=":material/inbox:" if turn.report["messages"] else ":material/check:")
 
@@ -436,7 +442,7 @@ def show_report(report: dict | None, account: str | None) -> None:
             st.warning("The model was unavailable, so rules sorted school mail from personal mail this time. "
                        "They may have missed a school email: check the ones marked Not school mail.")
         if not report["messages"]:
-            st.caption("No emails arrived since the previous sync.")
+            st.caption("No unprocessed emails were found in the selected range.")
         else:
             st.caption(extractor_label(report.get("extractor", "rules")))
             if report.get("screener"):
@@ -520,7 +526,7 @@ def chat_mailbox(session) -> Mailbox | None:
     account = st.session_state.get("gmail_account")
     if session is None or account is None:
         return None
-    _, after = check_window(last_gmail_check(database, account), int(time.time()))
+    after = st.session_state.get("gmail_continue_from", check_window(int(time.time())))
     return Mailbox("gmail", session, account, after)
 
 
@@ -548,6 +554,9 @@ def run_chat(question: str) -> tuple[str, str]:
         record_seen(database, account, turn.report["messages"], now)
         if not turn.report["more"]:
             set_gmail_check(database, account, now)
+            st.session_state.pop("gmail_continue_from", None)
+        else:
+            st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
         st.session_state["gmail_report"] = turn.report
     record(database, turn, f"Chat · {question[:80]}")
     # The turn ends with a question (keep it pending) or a draft (show it), or neither.
@@ -608,6 +617,8 @@ with today.container(horizontal=True, horizontal_alignment="right"):
 with st.container(key="card-sources"):
     st.html("<p class='ss-card-title'>Data sources</p>")
     account = gmail_account()
+    if account is not None and st.session_state.get("gmail_auto_checked") != account:
+        start_gmail_check(account, automatic=True)
     with st.container(key="tile-gmail"):
         if account is None:
             st.html(
@@ -633,14 +644,14 @@ with st.container(key="card-sources"):
             with st.container(horizontal=True):
                 if st.button(
                     "Sync Gmail", icon=":material/sync:", type="primary",
-                    help="The agent lists course emails received since the last sync, extracts their tasks, "
-                    "and saves them. Already-read emails are skipped.",
+                    help="Read up to 20 emails from the last 7 days, or continue an unfinished selected range. "
+                    "Processed emails are skipped; unfinished tasks stay in To do and completed tasks stay done.",
                 ):
                     start_gmail_check(account)
                 with st.popover("Read from a date", icon=":material/history:", type="tertiary"):
                     today = date.today()
                     since_day = date_field(
-                        "Read emails received since", today - timedelta(days=14), "gmail-since",
+                        "Read emails received since", today - timedelta(days=7), "gmail-since",
                         earliest=today - timedelta(days=MAX_BACKFILL_DAYS), latest=today,
                     )
                     if st.button("Read from this date", key="gmail-since-go", type="primary", disabled=since_day is None):
@@ -653,18 +664,10 @@ with st.container(key="card-sources"):
                 if st.button("Sign out", icon=":material/logout:", type="tertiary"):
                     sign_out_gmail()
                     st.rerun()
-            if (asked := st.session_state.get("gmail_ask_since")) is not None:
-                days = round((time.time() - asked) / 86400)
-                st.info(f"Your last Gmail check was {days} days ago. Read all {days} days, or only the last {ASK_AFTER_DAYS}?")
-                read_all, read_week = st.columns(2)
-                if read_all.button(f"Read all {days} days", key="gmail-ask-all", width="stretch"):
-                    run_gmail_check(account, asked)
-                if read_week.button(f"Only the last {ASK_AFTER_DAYS} days", key="gmail-ask-week", width="stretch"):
-                    run_gmail_check(account, int(time.time()) - ASK_AFTER_DAYS * 86400)
             last = last_gmail_check(database, account)
             st.caption(
                 (f"Last checked {ago(int(time.time()) - last)}" if last else "Not checked yet")
-                + f" · filter: `{gmail_query()}`"
+                + f" · sign-in: last 7 days · filter: `{gmail_query()}`"
             )
             show_report(st.session_state.get("gmail_report"), account)
         show_report(st.session_state.get("sample_report"), None)

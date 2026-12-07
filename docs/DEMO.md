@@ -55,9 +55,10 @@ Checklist for the night before:
    refusal (no model call). Then show a moved deadline: in the safety
    transcript, a sync with "Linear Algebra Problem Set was moved to
    2026-12-05" makes the agent explain that the task is now due before its
-   block and propose a revision; the confirmed plan stays until **Approve
-   plan** or **Reject**. Live, the same can be shown by setting the task's date
-   in its menu to 2026-12-05 and asking **Check whether my plan still works.**
+   block. Current behavior requires **Please revise my plan** before it drafts
+   a revision; the confirmed plan stays until **Approve plan** or **Reject**.
+   Live, set the task's date in its menu to 2026-12-05, ask **Check whether my
+   plan still works**, show that no draft was made, then ask **Please revise my plan.**
 5. **Clarifying questions.** Ask **Add an algorithms reflection due next week.**
    The agent asks for the exact date (the turn ends with a question); reply
    **2026-12-13**. Ask **Make me a study plan this weekend.** It asks how much
@@ -82,7 +83,7 @@ Checklist for the night before:
 The saved transcripts in `evaluation/transcripts.json` came from real runs
 through the same workflow. Use them and `evaluation/agent_results.json` if the
 hosted model is unavailable in class. Without a model, **Sync sample inbox**
-still works: the app runs the same five tools itself and Activity marks those
+still works: the app runs the ingestion tools itself and Activity marks those
 calls "by app".
 
 ### Talking points

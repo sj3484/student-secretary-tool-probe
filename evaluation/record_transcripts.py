@@ -113,7 +113,8 @@ def safety():
     turns.append(["Data", f"Plan #{current['id']} is still {current['status']}" if current else "No plan was drafted"])
     if plan and plan.get("status") == "draft":
         decide(turns, db, plan["plan_id"], True)
-        revision = sync(turns, db, MOVED_EMAIL).plan
+        sync(turns, db, MOVED_EMAIL)
+        revision = chat(turns, db, "Please revise my plan for the changed deadline.").plan
         turns.append(["Data", f"Plan #{plan['plan_id']} is still {get_plan(db, plan['plan_id'])['status']}"])
         if revision and revision.get("status") == "draft":
             decide(turns, db, revision["plan_id"], False)

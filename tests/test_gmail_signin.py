@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 from streamlit.testing.v1 import AppTest
 
 from secretary.sources import gmail
+from secretary.storage.task_store import set_gmail_check
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 ACCOUNT = "4995student@gmail.com"
@@ -83,7 +85,9 @@ class SignInScreenTest(unittest.TestCase):
     def test_sign_in_shows_account_then_sign_out_revokes(self):
         with patch.object(gmail, "client_config", return_value=Path("client.json")), \
                 patch.object(gmail, "sign_in", return_value=(FakeCredentials(), ACCOUNT)), \
-                patch.object(gmail, "revoke", return_value=True) as revoke:
+                patch.object(gmail, "revoke", return_value=True) as revoke, \
+                patch.object(gmail, "read_messages", return_value=[]), \
+                patch("google.auth.transport.requests.AuthorizedSession"):
             at = self.app().run()
             next(b for b in at.button if b.label == "Sign in with Google").click().run()
             self.assertTrue(any(ACCOUNT.split("@")[0] in m.value for m in at.markdown))
@@ -93,6 +97,25 @@ class SignInScreenTest(unittest.TestCase):
         revoke.assert_called_once()
         self.assertIn("Sign in with Google", self.labels(at))
         self.assertNotIn("gmail_credentials", at.session_state)
+
+    def test_each_sign_in_automatically_reads_seven_days_regardless_of_last_check(self):
+        database = Path(os.environ["STUDENT_SECRETARY_DB"])
+        for gap in (None, 1, 30):
+            with self.subTest(gap=gap), \
+                    patch.object(gmail, "client_config", return_value=Path("client.json")), \
+                    patch.object(gmail, "sign_in", return_value=(FakeCredentials(), ACCOUNT)), \
+                    patch.object(gmail, "read_messages", return_value=[]) as read, \
+                    patch("google.auth.transport.requests.AuthorizedSession"):
+                if gap is not None:
+                    set_gmail_check(database, ACCOUNT, int(time.time()) - gap * 86400)
+                at = self.app().run()
+                at.session_state["gmail_continue_from"] = int(time.time()) - 45 * 86400
+                next(b for b in at.button if b.label == "Sign in with Google").click().run()
+                self.assertFalse(at.exception)
+                read.assert_called_once()
+                self.assertAlmostEqual(read.call_args.kwargs["after"], time.time() - 7 * 86400, delta=60)
+                self.assertIn("Read from this date", self.labels(at))
+                self.assertFalse(any("Read all" in b.label or "Only the last" in b.label for b in at.button))
 
     def test_expired_session_asks_to_sign_in_again(self):
         at = self.app()

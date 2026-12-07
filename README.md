@@ -4,8 +4,9 @@ A local study assistant that follows the workflow in the project proposal. A
 Gemini agent (Pydantic AI) works through five tools: it lists the student's
 course emails, extracts action items with a supporting excerpt, validates and
 saves them, retrieves saved tasks and preferences, and builds a study plan with
-a deterministic scheduler. Every plan, and every revision caused by a new or
-moved deadline, waits for the student's **Approve plan** or **Reject**. The
+a deterministic scheduler only when the student asks. A sync saves tasks and
+reports conflicts without planning. Every requested plan or revision waits
+for the student's **Approve plan** or **Reject**. The
 dashboard shows the chat, daily/weekly/monthly views, task steps, and an
 activity panel with every tool call.
 
@@ -20,9 +21,10 @@ flowchart LR
     SYNC["Sync button or chat"] --> L["list_gmail_messages<br/>ids, subjects, links"]
     L --> X["extract_action_items<br/>candidates + excerpt + confidence"]
     X --> U["upsert_task<br/>dates, duplicates, save"]
-    U -->|"conflicts with a confirmed plan"| R
+    U -->|"conflicts with a confirmed plan"| NOTICE(["Explain conflict; keep current plan"])
+    U -->|"student also requests planning"| R
     ASK["Question or planning request"] --> R["retrieve_context<br/>tasks, history, preferences"]
-    R --> B["build_plan<br/>deterministic scheduler"]
+    R -->|"student requests planning"| B["build_plan<br/>deterministic scheduler"]
     B --> W(["Draft or revision:<br/>Approve plan / Reject"])
     U --> Q(["Missing date: ask the student"])
     B --> Q2(["Missing time budget: ask the student"])
@@ -121,13 +123,15 @@ deleted task stays deleted.
   Activity records this as "Output check replaced".
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
-- **Planning.** "I have two hours on Saturday from 10:00", "plan my week, 2
-  hours a day", "a couple of hours Saturday afternoon". Without a time budget the agent asks for
-  one. The draft appears under the chat and in the Plan tab.
+- **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
+  or "plan my week, 2 hours a day". Planning needs an explicit request; a time
+  statement or a sync alone does not create a draft. Without a time budget the
+  agent asks for one. In a combined email-and-plan request, emails are extracted
+  and saved before context is read and the draft is built.
 - **Conflicts.** When a sync (or an edited date) moves a deadline before its
   study block, or adds a deadline inside a confirmed plan, the agent explains
-  the conflict and proposes a revision. The confirmed plan stays until the
-  student approves the revision.
+  the conflict. Only after "Please revise my plan" does it propose a revision.
+  The confirmed plan stays until the student approves the revision.
 - **Approval.** Only the **Approve plan** and **Reject** buttons change a plan.
   Asking the chat to approve is refused without calling the model. A draft
   whose tasks changed before approval becomes stale and names what changed;
@@ -189,8 +193,8 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
 
 - **Week 6, The Agentic Harness.** The agent loop chooses the next tool from
   the five; SQLite holds tasks, plans, and the activity log. A new deadline is
-  observed during a sync, so a confirmed plan enters a revision branch that
-  waits for a new approval.
+  observed during a sync is reported. A revision is created only on the
+  student's request, and waits for a new approval.
 - **Week 7, Tool Calling, Frameworks, and MCP.**
   [Pydantic AI](https://ai.pydantic.dev/agents/) runs Gemini, validates typed
   arguments, enforces request and tool-call limits, and runs the tools. The
@@ -274,15 +278,17 @@ the browser, then the bar shows the signed-in address with **Sync Gmail**,
 change, or delete it. The token stays in memory for the browser session (about
 an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
 
-**Syncing new mail.** Signing in syncs right away. The first sync reads
-the last 14 days; later checks read what arrived since the previous check, and
-emails already read are skipped (their bodies are not downloaded again). If the
-previous check is more than 7 days old, the app asks whether to read the whole
-gap or only the last 7 days. **Read from a date** reads back to any date in the
-last 60 days. Each check lists every new email with its result: new task, date
+**Syncing new mail.** Every sign-in automatically reads the last 7 days,
+regardless of when the student last signed in or synced, without asking first.
+Emails already processed are skipped (their bodies are not downloaded again).
+Unfinished tasks remain in To do; completed tasks stay completed and are not re-added.
+**Read from a date** still lets the student choose a start date within the last
+60 days. Each check lists every new email with its result: new task, date
 updated, already saved, or **No deadline found** with a link to open the email,
-so a missed deadline is visible instead of silent. One `list_gmail_messages` call returns at most 20
-new emails; if more match, the result says so and the next sync continues with the rest.
+so a missed deadline is visible instead of silent. A sync reads at most 20 new
+emails, even if the model lists mail more than once. If more match, click
+**Sync Gmail** again to continue the same range, including a manually selected
+date. A new sign-in always starts from the last 7 days again.
 
 **Which emails are read.** Teachers' and the school's emails arrive mixed with
 personal mail, with no fixed subject or sender, so the search reads the whole
