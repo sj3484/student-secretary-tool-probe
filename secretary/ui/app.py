@@ -711,12 +711,12 @@ st.html(
     + "</div>"
 )
 
-# In-app reminders: what is overdue, and what is due today or tomorrow (relative to the demo date).
+# In-app reminders: what is overdue, and what is due today or tomorrow.
+# Review notes are not flagged here or on the task rows; each task's menu shows its note.
 tomorrow = (current_date() + timedelta(days=1)).isoformat()
 overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
 due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
-to_check = [task for task in open_tasks if task["review"] and task["due"]]
-if overdue or due_soon or to_check:
+if overdue or due_soon:
     lines = []
     if due_soon:
         soon = [
@@ -728,10 +728,7 @@ if overdue or due_soon or to_check:
         shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
         more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
         lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
-    if to_check:
-        checks = [f"{html.escape(row['title'])} ({html.escape(row['review'])})" for row in to_check[:3]]
-        lines.append(f"<b>Check before acting:</b> {'; '.join(checks)}")
-    tone = "ss-remind-urgent" if due_soon or to_check else "ss-remind"
+    tone = "ss-remind-urgent" if due_soon else "ss-remind"
     st.html(f"<div class='{tone}'><span class='ss-bell'>⏰</span><div>{'<br>'.join(lines)}</div></div>")
 
 chat_col, side_col = st.columns([1, 1.15], gap="medium")
@@ -865,7 +862,6 @@ with tasks_tab:
                 tone = "red" if section == "Overdue" else "orange" if when.startswith("due ") else "gray"
                 due = f":{tone}[{when[0].upper() + when[1:]}]"
             kind = CATEGORY_BADGES.get(task["category"], "")
-            check_badge = ":orange-badge[Check]" if task["review"] and task["due"] and not task["completed"] else ""
             steps = all_steps.get(key, [])
             if task["completed"] and task["actual_minutes"]:
                 effort = f" · took {task['actual_minutes']} min"
@@ -877,7 +873,7 @@ with tasks_tab:
             else:
                 effort = ""
             by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
-            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
+            body.markdown(f"{title} {kind}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 assignment = task["category"] == "assignment"
                 tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
@@ -1229,9 +1225,6 @@ with activity_tab:
         pending.append(f"The assistant asked for the due date of “{st.session_state['pending_title']}”.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
-    flagged = [t for t in open_tasks if t["review"]]
-    if flagged:
-        pending.append(f"{len(flagged)} saved task(s) flagged for you to check (Tasks → Check).")
     if pending:
         st.markdown("**Waiting for you**")
         for line in pending:
