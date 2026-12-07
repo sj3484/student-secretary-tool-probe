@@ -64,14 +64,13 @@ the student.
 The student interacts in four ways: the sync buttons, chat, the Approve and
 Reject buttons, and panel actions (check off, edit date or time, delete).
 
-1. **Sync.** **Sync Gmail** (after a read-only Google sign-in) or **Sync
-   sample inbox** starts an agent run with a fixed prompt
-   (`sync_mailbox`, `secretary/agent/secretary_agent.py`). The agent calls
-   `list_gmail_messages`, which returns ids, subjects, and links of the
-   emails that match the configured search (the last 7 days automatically at
-   each sign-in, or a manually selected start date);
-   then `extract_action_items` for each id; then `upsert_task` for each
-   candidate. The same sync can be asked for in chat ("check my email").
+1. **Sync.** **Sync Gmail** runs a fixed sequence after read-only Google
+   sign-in. It calls `list_gmail_messages` for the configured search (the last
+   seven days automatically at sign-in, or a manually selected start date),
+   `extract_action_items` for each new course email, then `upsert_task` for
+   each candidate. Screening and extraction use separate model calls when
+   there is new mail. **Sync sample inbox** and "check my email" in chat can
+   use Gemini to choose the same tools.
 2. **Extraction.** `extract_action_items` reads the body by id inside the
    tool. A separate Gemini call with no tools proposes tasks with an evidence
    sentence; code accepts a task only if the evidence is in the email, the
@@ -92,8 +91,10 @@ Reject buttons, and panel actions (check off, edit date or time, delete).
    the conflict. Only an explicit request to revise calls `retrieve_context`
    and `build_plan` to save a *revision draft*. The confirmed plan stays in force.
 5. **Chat.** `run_turn` first applies app rules that need no model: length
-   check, refusing "approve the plan" in chat, a pending date reply, and a
-   pending availability reply. Otherwise Gemini chooses tools in a loop
+   check, refusing "approve the plan" in chat, a pending date reply, a
+   pending availability reply, and a direct weekday deadline question such as
+   "What's due this Friday?". Adding, looking up, and planning use the same New
+   York calendar for named weekdays. Otherwise Gemini chooses tools in a loop
    (at most 8 requests and 30 tool calls, 60 seconds; a sync allows 10
    requests, 80 calls, 120 seconds). Questions go through `retrieve_context`;
    adding a task goes through `extract_action_items` (`source_id="chat"`) and
@@ -102,7 +103,10 @@ Reject buttons, and panel actions (check off, edit date or time, delete).
    during a sync, the app finishes the same steps itself (`finish_sync`):
    every listed email is extracted and every candidate is saved, and the
    activity panel marks those calls "by app". Replies that state facts are
-   built by code from tool results or checked against them.
+   built by code from tool results or checked against them. Requests outside
+   the app's capabilities receive a short help message. Ordinary open-task
+   replies and counts omit overdue items. A question about overdue tasks
+   shows those items separately.
 7. **Approval.** Every plan is a draft until the student clicks **Approve
    plan** or **Reject** (under the chat or in the Plan tab). Approving
    compares the draft's task snapshot with current tasks in one transaction;
@@ -129,6 +133,7 @@ flowchart TD
     W_TASK -->|"Student also asks to plan"| CONTEXT
 
     CHAT["Chat message"] --> AGENT{"Gemini agent picks the next tool"}
+    CHAT -->|"Direct weekday deadline question"| CONTEXT
     AGENT -->|"Sync"| LIST
     AGENT -->|"Add a task"| EXTRACT
     AGENT -->|"Question or plan"| CONTEXT[("READ retrieve_context: tasks, history, preferences")]

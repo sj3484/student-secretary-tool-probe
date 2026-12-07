@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from secretary.agent.guardrails import explicit_due_date
-from secretary.agent.planner import describe_plan, make_plan
-from secretary.agent.secretary_agent import instructions
+from secretary.agent.planner import describe_plan, horizon_days, make_plan, requested_horizon
+from secretary.agent.secretary_agent import instructions, run_turn
 from secretary.config import TIMEZONE, TODAY_ENV, current_date, current_time
 from secretary.storage.task_store import import_records, period_range
 
@@ -47,6 +47,29 @@ class ClockTest(unittest.TestCase):
         with at("2026-12-04T09:00"):  # Friday
             self.assertEqual(explicit_due_date("add essay due Friday"), date(2026, 12, 4))
             self.assertIn("2026-12-04", instructions())
+
+    def test_this_and_next_friday_use_the_same_week_in_deadlines_and_plans(self):
+        for when, phrase, expected in (("2026-12-07", "this Friday", 11),
+                                       ("2026-12-07", "next Friday", 18),
+                                       ("2026-12-12", "this Friday", 11),
+                                       ("2026-12-12", "Friday", 18)):
+            with self.subTest(when=when, phrase=phrase), at(when):
+                friday = date(2026, 12, expected)
+                self.assertEqual(explicit_due_date(f"add essay due {phrase}"), friday)
+                self.assertEqual(horizon_days(requested_horizon(f"plan two hours on {phrase}")), [friday])
+
+    def test_a_weekday_deadline_lookup_uses_only_the_requested_day_without_a_model(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        import_records(database, [
+            {"source_id": "this", "source_subject": "Course", "excerpt": "Report is due Friday.",
+             "title": "Report", "due": "2026-12-11"},
+            {"source_id": "next", "source_subject": "Course", "excerpt": "Quiz is due next Friday.",
+             "title": "Quiz", "due": "2026-12-18"},
+        ])
+        with at("2026-12-07T09:00"):
+            turn = run_turn("What's due this Friday?", database, model=None)
+        self.assertEqual(turn.text, "Due 2026-12-11:\n- Report · 2026-12-11")
+        self.assertEqual(turn.trace, [("retrieve_context", "app")])
 
 
 class PastTimeTest(unittest.TestCase):

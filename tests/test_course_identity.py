@@ -80,6 +80,26 @@ class CourseIdentityTest(unittest.TestCase):
         self.assertEqual(answer.outcomes[0]["status"], "already_exists")
         self.assertEqual(self.saved(), [("COMS 4995 · HW3", "2026-12-11")])
 
+    def test_an_unassigned_match_does_not_hide_a_course_match(self):
+        import_records(self.database, [
+            {"source_id": "gmail:general", "source_subject": "Homework 3 is posted",
+             "excerpt": "Homework 3 is due Dec 10.", "title": "Homework 3", "due": "2026-12-10"},
+            {"source_id": "gmail:algebra", "source_subject": "[Linear Algebra] HW 3",
+             "excerpt": "HW 3 is due Dec 10.", "title": "Linear Algebra HW 3", "due": "2026-12-10"},
+        ])
+        turn = self.say("add a homework 3 on dec 10", "homework 3")
+        self.assertEqual(turn.outcomes[0]["status"], "needs_course")
+        self.assertIn("Which course is Homework 3 for?", turn.text)
+        self.assertIn("Linear Algebra HW 3", turn.text)
+        self.assertIn("no course", turn.text)
+        self.assertEqual(len(self.saved()), 2)
+
+        for reply, option in (("no course", "Homework 3"), ("Linear Algebra", "Linear Algebra HW 3")):
+            with self.subTest(reply=reply):
+                answer = self.say(reply, pending_course=turn.clarify)
+                self.assertEqual(answer.text, f"Already saved: {option}, due 2026-12-10.")
+                self.assertEqual(len(self.saved()), 2)
+
     def test_replies_name_the_course_and_a_date_answer_keeps_it(self):
         self.assertEqual(self.say("Add Algebra HW3 due Dec 11", "Algebra HW3").text, "Added: Algebra HW3, due 2026-12-11.")
         self.say("Add HW3 for Physics due Dec 12", "HW3")  # a second HW3, so a lost course would be asked about

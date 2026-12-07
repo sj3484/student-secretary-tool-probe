@@ -66,6 +66,15 @@ class AnyDayPlanTest(unittest.TestCase):
                         pending_horizon="2026-12-08", model=None)
         self.assertEqual(turn.plan["days"], ["2026-12-09"])
 
+    def test_a_bare_weekday_updates_a_pending_plan_before_the_time_budget(self):
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-07T09:00"}):
+            asked = run_turn("this Friday", self.database, pending_plan=True,
+                             pending_horizon="2026-12-10", model=None)
+            self.assertEqual(asked.clarify["horizon"], "2026-12-11")
+            answer = run_turn("2 hours at 3 pm", self.database, pending_plan=True,
+                              pending_horizon=asked.clarify["horizon"], model=None)
+            self.assertEqual((answer.plan["days"], answer.plan["start"]), (["2026-12-11"], "15:00"))
+
     def test_followup_preserves_the_start_time_too(self):
         asked = run_turn("Plan tomorrow from 9am", self.database, model=self.model())
         reply = run_turn("2 hours", self.database, pending_plan=True,
@@ -82,7 +91,7 @@ class AnyDayPlanTest(unittest.TestCase):
     def test_weekday_abbreviations_and_next_occurrence(self):
         self.assertEqual(horizon_days("next Friday"), [date(2026, 12, 11)])
         self.assertEqual(horizon_days("Mon"), [date(2026, 12, 7)])
-        self.assertEqual(horizon_days("this Thursday"), [date(2026, 12, 10)])
+        self.assertEqual(horizon_days("this Thursday"), [date(2026, 12, 3)])
         self.assertEqual(requested_horizon("Plan two hours on Wed"), "wednesday")
         self.assertIsNone(requested_horizon("two hours"))
 

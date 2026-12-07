@@ -457,10 +457,9 @@ class Workflow:
     def same_task(self, record: dict) -> list[dict] | dict:
         """The saved open tasks this chat task is, by course and title (docs: secretary/processing/courses.py).
 
-        Same course and title: the same task, whatever the date. Two known courses: different tasks. One
-        course known and the other not: a question for the student (returned as a needs_course outcome),
-        unless they already answered it this turn (`course_choice`). A title without a number ("Reading")
-        repeats, so it is the same task only on the same date or while the saved one has no date."""
+        A known course and title identify the task. An omitted course needs clarification when any matching
+        task has a course, even if another match has no course. A title without a number ("Reading") repeats,
+        so it matches only on the same date or while the saved one has no date."""
         course, work = identity(record)
         named = [t for t in list_tasks(self.database, include_completed=False) if identity(t)[1] == work]
         if not numbered(work) and record["due"] is not None:
@@ -474,10 +473,11 @@ class Workflow:
             return chosen
         same = [t for t in named if identity(t)[0] == course]
         unsure = [t for t in named if bool(identity(t)[0]) != bool(course)]
-        if same or not unsure:
+        if not unsure or (course and same):
             return same
+        options = unsure if course else named
         choices = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]}
-                   for t in unsure]
+                   for t in options]
         if not (self.clarify and self.clarify.get("kind") == "course"):
             self.clarify = {"kind": "course", "title": record["title"], "due": record["due"],
                             "course": record.get("course"), "choices": choices}
@@ -730,7 +730,7 @@ def finish_sync(workflow: Workflow) -> None:
     still handled. The calls are logged as made by the app.
     """
     workflow.driver = "app"
-    if not workflow.listed and not workflow.personal and workflow.mailbox is not None:
+    if not workflow.mail_checked and workflow.mailbox is not None:
         workflow.list_gmail_messages("", MAX_LIST)
     for source_id in list(workflow.listed):
         workflow.extract_action_items("", source_id)

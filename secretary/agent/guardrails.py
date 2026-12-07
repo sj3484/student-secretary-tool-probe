@@ -4,7 +4,7 @@ import re
 from datetime import date, timedelta
 
 from secretary.config import current_date
-from secretary.processing.dates import infer_year
+from secretary.processing.dates import infer_year, resolve_weekday
 from secretary.processing.email_parser import names_task
 from secretary.storage.task_store import period_range
 
@@ -16,10 +16,22 @@ DAY_MONTH_DATE = r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(MONTHS) + r")[a-z
 # "the 10th": that day of this month, or of next month once it has passed.
 ORDINAL_DAY = r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:" + "|".join(MONTHS) + r"))"
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-WEEKDAY_DATE = r"\b(this|next|last)?\s*(" + "|".join(WEEKDAYS) + r")\b"
+WEEKDAY_DATE = r"\b(?:(this|next|last)\s+)?(" + "|".join(WEEKDAYS) + r")\b"
+WEEKDAY_LOOKUP = re.compile(
+    rf"(?:what(?:'s|’s| is)|(?:what|which) (?:open )?tasks are|(?:(?:is there|is) )?anything)"
+    rf" due (?:on )?{WEEKDAY_DATE}[?.!]?", re.I,
+)
 # Words a casual message may start with before the request ("yo add ...", "ugh can u ..."). From PR #29.
 OPENER = r"(?:(?:yo|hey|hi|hello|ok(?:ay)?|um+|uh+|ugh|so|oh|well)[\s,!.]+)*"
 PERIOD_WORDS = {"today": "today", "this_week": "this week", "next_week": "next week", "this_month": "this month"}
+LOOKUP_REQUEST = re.compile(
+    r"\b(?:due|deadlines?|overdue|late|hand in|turn in|need to submit|study preferences|plan conflicts?|"
+    r"(?:show|list|(?:what|which)(?: are| is|['’]s)?|how many|do i have|any)\s+"
+    r"(?:(?:me|all|of|my|the|any|open|saved|pending|upcoming|remaining|unfinished|completed|finished)\s+)*"
+    r"(?:tasks?|assignments?|homework)"
+    r"|what (?:i have|have i) (?:completed|finished|done)|what(?:['’]s| is) (?:left|next|not done)"
+    r"|(?:check|whether|does)\b[^.!?]*\bplan\b[^.!?]*\b(?:works?|conflicts?))\b", re.I,
+)
 # Words that say nothing about which task the student means.
 FILLER = frozenset(
     "what which when where that this there they them their about have need still really sure right isnt doesnt "
@@ -309,14 +321,9 @@ def due_for(title: str, message: str) -> date | None:
 def named_dates(text: str) -> set[date | None]:
     """Calendar dates and weekdays ("Friday", "next Monday") in the student's message."""
     dates = mentioned_dates(text)
-    monday = current_date() - timedelta(days=current_date().weekday())
+    today = current_date()
     for week, weekday in re.findall(WEEKDAY_DATE, text, re.I):
-        offset = WEEKDAYS.index(weekday.lower())
-        if week.lower() == "next" or (not week and offset < current_date().weekday()):
-            offset += 7
-        elif week.lower() == "last" and offset >= current_date().weekday():  # "last Friday": the latest one before today
-            offset -= 7
-        dates.add(monday + timedelta(days=offset))
+        dates.add(resolve_weekday(today, WEEKDAYS.index(weekday.lower()), week.lower()))
     return dates
 
 
@@ -350,7 +357,8 @@ def mentioned_dates(text: str) -> set[date | None]:
 
 def content_words(text: str) -> set[str]:
     """Words that name a task: "chemistry", "quiz", "algebra"; not dates, weekdays, or filler."""
-    words = {word.rstrip("s") for word in re.findall(r"[a-z]+", text.lower().replace("'", "")) if len(word) >= 4}
+    words = {word.rstrip("s") for word in re.findall(r"[a-z]+", text.lower().replace("'", ""))
+             if len(word) >= 4 and word not in FILLER}
     calendar = {name.rstrip("s") for name in WEEKDAYS} | set(MONTHS)
     return {w for w in words if w not in FILLER and w[:3] not in calendar and w not in calendar}
 
@@ -395,6 +403,15 @@ def asks_completed(message: str) -> bool:
     """'Show completed tasks', 'what have I finished?'; not 'what is not done yet?'."""
     return bool(re.search(r"\b(?:completed|finished|done)\b", message, re.I)) and not re.search(
         r"\b(?:not|un\w+|still|left|open|remaining|yet|need to|have to)\b", message, re.I)
+
+
+def task_lookup_requested(message: str, lookup: dict | None = None) -> bool:
+    """A task question can use a saved title or ask for deadlines, a list, or plan conflicts."""
+    if LOOKUP_REQUEST.search(message) or asks_completed(message):
+        return True
+    context = lookup or {}
+    name = context.get("ambiguous") or (context.get("task") or {}).get("title")
+    return bool(name and names_task(name, message))
 
 
 def asked_day(message: str, lookup: dict) -> date | None:
@@ -449,17 +466,19 @@ def render_lookup(lookup: dict, message: str = "") -> str:
         rows = [f"- {row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] == day.isoformat()]
         if rows:
             return "\n".join([f"Due {day.isoformat()}:", *rows])
-        if not lead:  # "What's due tomorrow?" with nothing due then: say so before the list.
+        if WEEKDAY_LOOKUP.fullmatch(message):
+            return f"Nothing in your saved open tasks is due {day.isoformat()}."
+        if not lead:
             lead = [f"Nothing in your saved open tasks is due {day.isoformat()}."]
-    if re.search(r"\b(?:overdue|past\s+due|late)\b", message, re.I):  # "Is X still overdue?": answer that first
-        today = current_date().isoformat()
+    today = current_date().isoformat()
+    if re.search(r"\b(?:overdue|past\s+due|late)\b", message, re.I):
         late = [f"{row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] < today]
-        lead = [*lead, f"Overdue: {', '.join(late)}." if late else "None of these open tasks is overdue."]
-    lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
-    pending =", ".join(row["title"] for row in lookup["needs_review"])
-    head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
+        return "\n".join([*lead, f"Overdue: {', '.join(late)}." if late else "None of these open tasks is overdue."])
+    lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] >= today]
+    pending = ", ".join(row["title"] for row in lookup["needs_review"])
+    head = "Open tasks from your saved list:" if lines or pending else "No open tasks were found for this period."
     if re.search(r"\bhow many\b", message, re.I):
-        count = len(lookup["dated"]) + len(lookup["needs_review"])
+        count = len(lines) + len(lookup["needs_review"])
         head = (f"You have {count} open task{'s' if count != 1 else ''}"
                 + (f" ({len(lookup['needs_review'])} without a due date)" if lookup["needs_review"] else "")
                 + (":" if count else "."))

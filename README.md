@@ -39,9 +39,13 @@ flowchart LR
 | `build_plan(horizon, availability)` | A multi-day plan (today, any weekday, several days such as "Tuesday and Thursday" or "Monday to Wednesday", the weekend, weekdays, the next 7 days, next week, or a date; the next 7 days when no day is named), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
-clarifying question. If the model is unavailable, stops early, or hits a limit
-during a sync, the app runs the remaining steps with the same tools and the
-activity panel marks them "by app".
+clarifying question. **Sync Gmail** runs the tools in order and uses the model
+to screen and extract new mail. The sample inbox and chat sync can also use
+the agent to select the tools. If it stops early, the app completes the same
+steps and marks them "by app" in Activity. A direct question like "What's due
+this Friday?" reads saved tasks locally. The app uses New York time, with
+"this Friday" in the current Monday–Sunday week and "next Friday" in the
+following week.
 
 ## Project structure
 

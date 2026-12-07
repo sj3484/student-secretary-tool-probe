@@ -389,7 +389,7 @@ def start_gmail_check(account: str, *, automatic: bool = False) -> None:
 
 
 def run_gmail_check(account: str, after: int) -> None:
-    """Sync Gmail: the agent lists new course emails, extracts their tasks, and saves them."""
+    """Run the fixed Gmail sync workflow and display the result."""
     try:
         with st.spinner("Syncing Gmail: listing new course emails, extracting tasks, saving…"):
             turn = sync_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
@@ -414,7 +414,7 @@ def run_sample_sync() -> None:
 def after_sync(turn, heading: str) -> None:
     """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
     st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
-    record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
+    record(database, turn, heading + (" · agent" if turn.model_requests else " · app"))
     if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
         if turn.plan and turn.plan.get("status") == "draft":

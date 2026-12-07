@@ -1,8 +1,10 @@
 """The ten chat cases from team testing on 2026-12-07, one test (or more) each. The tests fix today at
 Friday 2026-12-04, 08:00."""
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from secretary.agent.guardrails import due_for, retracted
 from secretary.agent.planner import day_budgets, make_plan, revise_plan
@@ -120,6 +122,26 @@ class LookupTest(unittest.TestCase):
     def test_how_many(self):
         turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
         self.assertTrue(turn.text.startswith("You have 2 open tasks (1 without a due date):"))
+
+    def test_an_off_topic_request_gets_help_instead_of_the_task_list(self):
+        for model in (lookup(), scripted(text="Here's the weather forecast.")):
+            with self.subTest(model=model):
+                turn = run_turn("What's the weather tomorrow?", self.database, model=model)
+                self.assertTrue(turn.text.startswith("I can’t help with that request in Student Secretary."))
+                self.assertIn("check deadlines, add a task, or make a study plan", turn.text)
+                self.assertNotIn("Databases Reading", turn.text)
+
+    def test_open_tasks_and_counts_exclude_overdue_tasks(self):
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-10T09:00"}):
+            turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
+            overdue = run_turn("What tasks are overdue?", self.database, model=lookup())
+        self.assertTrue(turn.text.startswith("You have 1 open task (1 without a due date):"))
+        self.assertNotIn("Databases Reading", turn.text)
+        self.assertIn("Homework 3", turn.text)
+        self.assertIn("Databases Reading · 2026-12-09", overdue.text)
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-09T09:00"}):
+            today = run_turn("List my open tasks", self.database, model=lookup())
+        self.assertIn("Databases Reading · 2026-12-09", today.text)
 
     # 7
     def test_one_day(self):
