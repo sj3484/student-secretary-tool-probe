@@ -4,6 +4,8 @@ import re
 from datetime import date, timedelta
 
 from secretary.config import current_date
+from secretary.processing.dates import infer_year
+from secretary.processing.email_parser import names_task
 from secretary.storage.task_store import period_range
 
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
@@ -95,6 +97,24 @@ def unsupported_change(text: str) -> str | None:
     return f"Chat can't {action} yet. To do it yourself, {CHANGE_VERBS[verb]}. {CAPABILITIES}"
 
 
+# The student takes back what they just asked ("add HW due Dec 9, actually forget it", "plan tomorrow for
+# 2 hours, actually I am not free"). Nothing is written.
+RETRACTION = re.compile(
+    r"\b(?:forget (?:it|that|about it)|never\s?mind|nvm|scratch that|cancel that|ignore that|don['’]?t bother|"
+    r"actually,?\s+(?:no[.!]?$|don['’]?t\s+(?:add|plan|do)|do not\s+(?:add|plan|do))|"
+    # "I'm busy" alone takes the request back; "busy on Sunday morning" is a constraint, not a refusal.
+    r"i(?:['’]m| am)\s+(?:actually\s+)?(?:not free|not available|busy)\b(?!\s+(?:on|in|at|from|until|till|before|after|"
+    r"this|next|during|between|until|\w+day|morning|afternoon|evening|tonight|tomorrow|today)\b)|"
+    r"i\s+(?:can['’]?t|cannot)\s+(?:make it|do it))",
+    re.I,
+)
+
+
+def retracted(text: str) -> bool:
+    """The message takes back a request it made (or a pending one): see RETRACTION."""
+    return bool(RETRACTION.search(" ".join(text.split())))
+
+
 def email_sync_requested(text: str) -> bool:
     """Return whether the student clearly asked the app to read email now.
 
@@ -163,10 +183,31 @@ def explicit_due_date(text: str) -> date | None:
         dates.add(current_date() + timedelta(days=RELATIVE_OFFSETS.get(word, 2)))
     for month, day in re.findall(DOT_DATE, text, re.I):
         try:
-            dates.add(date(current_date().year, int(month), int(day)))
+            dates.add(infer_year(int(month), int(day)))
         except ValueError:
             dates.add(None)
     return dates.pop() if len(dates) == 1 and None not in dates else None
+
+
+# Clauses of a message that adds several tasks ("HW due Dec 9 and Quiz due Dec 11"). A comma before a
+# year ("Dec 9, 2026") does not split.
+CLAUSE_SPLIT = r"\s*(?:[;]|,(?!\s*\d{4}\b)|\band\b|\balso\b|\bplus\b)\s*"
+
+
+def due_for(title: str, message: str) -> date | None:
+    """The due date the student gave for this one task.
+
+    Its own clause's date ("HW due Dec 9 and Quiz due Dec 11" → Dec 9 for HW). A clause without a date
+    shares the first date after it ("HW and Quiz due Dec 11" → both Dec 11), never one before it, which
+    belongs to another task. A title the clauses do not name falls back to the whole message."""
+    clauses = [part for part in re.split(CLAUSE_SPLIT, message, flags=re.I) if part.strip()]
+    own = next((index for index, clause in enumerate(clauses) if names_task(title, clause)), None)
+    if own is None or len(clauses) == 1:
+        return explicit_due_date(message)
+    for clause in clauses[own:]:
+        if named_dates(clause) or re.search(RELATIVE_DAY, clause, re.I) or re.search(DOT_DATE, clause, re.I):
+            return explicit_due_date(clause)
+    return None
 
 
 def named_dates(text: str) -> set[date | None]:
@@ -187,7 +228,7 @@ def mentioned_dates(text: str) -> set[date | None]:
 
     def add(year, month, day):
         try:
-            found.add(date(int(year or current_date().year), int(month), int(day)))
+            found.add(date(int(year), int(month), int(day)) if year else infer_year(int(month), int(day)))
         except ValueError:
             found.add(None)
 

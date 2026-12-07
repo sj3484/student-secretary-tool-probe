@@ -546,6 +546,7 @@ def run_chat(question: str) -> tuple[str, str]:
             database,
             mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
+            pending_queue=st.session_state.get("pending_queue"),
             pending_plan=st.session_state.get("pending_plan", False),
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
@@ -567,8 +568,10 @@ def run_chat(question: str) -> tuple[str, str]:
     clarify = turn.clarify or {}
     if clarify.get("kind") == "due_date":
         st.session_state["pending_title"] = clarify["title"]
+        st.session_state["pending_queue"] = clarify.get("queue", [])
     else:
         st.session_state.pop("pending_title", None)
+        st.session_state.pop("pending_queue", None)
     st.session_state["pending_plan"] = clarify.get("kind") == "availability"
     st.session_state["pending_plan_horizon"] = clarify.get("horizon")
     st.session_state["pending_plan_start"] = clarify.get("start_time")

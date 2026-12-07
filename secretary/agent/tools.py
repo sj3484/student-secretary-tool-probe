@@ -33,6 +33,7 @@ from secretary.agent.guardrails import (
     DOT_DATE,
     RELATIVE_DAY,
     WEEKDAY_DATE,
+    due_for,
     email_sync_requested,
     explicit_due_date,
     task_creation_requested,
@@ -47,6 +48,7 @@ from secretary.agent.planner import (
     plan_conflicts,
     revise_plan,
 )
+from secretary.config import current_date
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
 from secretary.processing.email_parser import (
@@ -336,7 +338,7 @@ class Workflow:
         if not title or not title_in(title, message):
             self.log("extract_action_items", f"chat {text!r}", "rejected · title is not in the student's message")
             return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
-        due = explicit_due_date(message)  # The date comes from the student's words, never from the model.
+        due = due_for(title, message)  # The date comes from the student's words, never from the model.
         record = {
             "title": title[0].upper() + title[1:],
             "due": due.isoformat() if due else None,
@@ -379,11 +381,15 @@ class Workflow:
     def save_chat(self, record: dict) -> dict:
         key = title_key(record["title"])
         same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
+        if record["due"] is not None and record["due"] < current_date().isoformat():
+            # A date that has passed ("due 2026-01-10" in December) is a slip: ask again, save nothing.
+            self.ask_due_date(record["title"])
+            return {"status": "past_date", "title": record["title"], "due": record["due"]}
         if record["due"] is None:
             # Saved under "Needs a date"; a bare date in the next message fills it in.
             if same:
                 return {"status": "already_exists", "title": same[0]["title"], "due": same[0]["due"]}
-            self.clarify = {"kind": "due_date", "title": record["title"]}
+            self.ask_due_date(record["title"])
             try:
                 return save_manual_task(self.database, record["title"], None)
             except ValueError:
@@ -397,6 +403,14 @@ class Workflow:
             return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
         except ValueError:
             return {"status": "needs_title"}
+
+    def ask_due_date(self, title: str) -> None:
+        """Ask for this task's date; with several in one message, the next ones wait in a queue."""
+        if self.clarify and self.clarify.get("kind") == "due_date":
+            if title != self.clarify["title"] and title not in self.clarify.get("queue", []):
+                self.clarify["queue"] = [*self.clarify.get("queue", []), title]
+        else:
+            self.clarify = {"kind": "due_date", "title": title}
 
     def save_email(self, record: dict) -> dict:
         if record.get("cancels"):  # A cancellation notice: flag the saved task, never create one.
