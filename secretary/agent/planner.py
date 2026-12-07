@@ -24,7 +24,7 @@ from secretary.config import (
     PARTS_OF_DAY,
 )
 from secretary.config import STUDY_CATEGORIES
-from secretary.processing.dates import day_name
+from secretary.processing.dates import day_name, month_name
 from secretary.storage.task_store import (
     confirmed_plans,
     get_plan,
@@ -281,7 +281,16 @@ def place(
 
 DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 DAY_PATTERN = r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
-HORIZONS = ("today", "tomorrow", *DAY_NAMES, "weekend", "week")
+HORIZONS = ("today", "tomorrow", *DAY_NAMES, "weekend", "weekdays", "week", "next week")
+# A plan request that names no day covers the next 7 days, weekdays included; the planner fills the
+# earliest days first, so "plan 2 hours" starts as soon as possible.
+DEFAULT_HORIZON = "week"
+COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "a few": 3, "few": 3, "couple of": 2}
+
+
+def day_list(days: list[date]) -> str:
+    """Several days as one horizon string ("2026-12-08,2026-12-10"), read back by horizon_days."""
+    return ",".join(day.isoformat() for day in sorted(set(days)))
 
 
 def requested_horizon(text: str) -> str | None:
@@ -315,6 +324,16 @@ def requested_horizon(text: str) -> str | None:
         return "today"
     if re.search(r"\byesterday\b", text):
         return (today - timedelta(days=1)).isoformat()
+    # "the next 3 days", "next few days"
+    if count := re.search(r"\bnext\s+(\d|" + "|".join(COUNTS) + r")\s+days\b", text):
+        n = int(count[1]) if count[1].isdigit() else COUNTS[count[1]]
+        return day_list([today + timedelta(days=offset) for offset in range(max(1, min(n, 14)))])
+    # "Monday to Wednesday", "tue-thu"
+    span = re.search(r"\b(" + DAY_PATTERN + r")\s*(?:to|through|thru|until|till|-|–)\s*(" + DAY_PATTERN + r")\b", text)
+    if span:
+        first = horizon_days(DAY_NAMES[WEEKDAYS.index(span[1][:3])])[0]
+        length = (WEEKDAYS.index(span[2][:3]) - first.weekday()) % 7 + 1
+        return day_list([first + timedelta(days=offset) for offset in range(length)])
     weekdays = list(re.finditer(r"\b(?:(this|next)\s+)?(" + DAY_PATTERN + r")\b", text))
     indices = {WEEKDAYS.index(m[2][:3]) for m in weekdays}
     if indices == {5, 6}:
@@ -322,28 +341,46 @@ def requested_horizon(text: str) -> str | None:
     if len(indices) == 1:
         match = weekdays[0]
         return ("next " if match[1] == "next" else "") + DAY_NAMES[next(iter(indices))]
+    if len(indices) > 1:  # "Tuesday and Thursday": those days, not the weekend
+        return day_list([
+            horizon_days(("next " if m[1] == "next" else "") + DAY_NAMES[WEEKDAYS.index(m[2][:3])])[0] for m in weekdays
+        ])
     if re.search(r"\bweekend\b", text):
         return "weekend"
+    if re.search(r"\bweekdays?\b", text):
+        return "weekdays"
+    if re.search(r"\bnext week\b", text):
+        return "next week"
     if re.search(r"\b(?:this week|next 7 days|week)\b", text):
         return "week"
     return None
 
 
 def horizon_days(horizon: str | None) -> list[date] | None:
-    """Resolve any weekday, today/tomorrow, weekend, next 7 days, or an ISO date.
+    """Resolve any weekday, today/tomorrow, weekend, weekdays, next 7 days, next week, an ISO date, or
+    several ISO dates separated by commas. No horizon means the next 7 days.
 
     A bare weekday means its next occurrence including today; 'next Friday' is strictly later.
     """
-    name = (horizon or "weekend").strip().lower().replace("this ", "").replace("next 7 days", "week")
+    name = (horizon or DEFAULT_HORIZON).strip().lower().replace("this ", "").replace("next 7 days", "week")
     monday = current_date() - timedelta(days=current_date().weekday())
+    # On a Saturday or Sunday, "weekdays" means the coming Monday to Friday.
+    weekdays_from = monday if current_date().weekday() < 5 else monday + timedelta(days=7)
     fixed = {
         "today": [current_date()],
         "tomorrow": [current_date() + timedelta(days=1)],
         "saturday": [monday + timedelta(days=5)],
         "sunday": [monday + timedelta(days=6)],
         "weekend": [monday + timedelta(days=5), monday + timedelta(days=6)],
+        "weekdays": [weekdays_from + timedelta(days=offset) for offset in range(5)],
         "week": [current_date() + timedelta(days=offset) for offset in range(7)],
+        "next week": [monday + timedelta(days=7 + offset) for offset in range(7)],
     }
+    if "," in name:
+        try:
+            return sorted({date.fromisoformat(part.strip()) for part in name.split(",") if part.strip()}) or None
+        except ValueError:
+            return None
     weekday = re.fullmatch(r"(?:(next)\s+)?(" + DAY_PATTERN + r")", name)
     if weekday:
         today = fixed["today"][0]
@@ -540,7 +577,7 @@ def make_plan(
     if not blocks:
         return {"status": "no_fit", "conflicts": conflicts}
     proposal = {
-        "horizon": (horizon or "weekend").strip().lower() if horizon_days(horizon) == days else "days",
+        "horizon": (horizon or DEFAULT_HORIZON).strip().lower() if horizon_days(horizon) == days else "days",
         "days": [day.isoformat() for day in days],
         "day": days[0].isoformat(),
         "start": start_time,
@@ -686,12 +723,17 @@ def describe_plan(result: dict) -> str:
     limits = f"Give a start time and a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
     if status == "invalid_availability" and "reason" in result:
         return f"That time doesn't work: {result['reason']} {limits}"
-    if status == "needs_availability" and result.get("horizon", "weekend") not in ("weekend", "this weekend"):
-        horizon = result["horizon"]
+    if status == "needs_availability" and result.get("horizon", DEFAULT_HORIZON) not in ("weekend", "this weekend"):
+        horizon = result.get("horizon", DEFAULT_HORIZON)
         days = horizon_days(horizon)
-        label = "over the next 7 days" if horizon == "week" else f"on {days[0].strftime('%a, %b %d')}" if days else f"for {horizon}"
-        return (f"How much time is available {label}? For example, “2 hours from 14:00” "
-                f"or “all day” (up to {hours} hours a day).")
+        if horizon == "week":
+            label = "each day over the next 7 days"
+        elif days and len(days) > 1:
+            label = "on " + ", ".join(f"{day_name(day)} {month_name(day)} {day.day}" for day in days)
+        else:
+            label = f"on {day_name(days[0])}, {month_name(days[0])} {days[0].day}" if days else f"for {horizon}"
+        return (f"How much time is available {label}? For example, “2 hours from 14:00”, "
+                f"“Monday 2 hours and Wednesday 3 hours”, or “all day” (up to {hours} hours a day).")
     prompts = {
         "needs_availability": "How much time is available this weekend? For example, “2 hours on Saturday from 14:00” "
                               f"or “all day Sunday” (up to {hours} hours a day).",

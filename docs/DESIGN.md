@@ -405,7 +405,7 @@ earlier steps of the same turn:
   `availability` phrase is used only if it appears in the message, otherwise
   the message itself is parsed. The model cannot invent "all day". When the
   message gives two or more days their own budgets ("Saturday for 2 hours and
-  Sunday for 4 hours"), `day_budgets` reads each one; the draft stores them
+  Sunday for 4 hours", "Monday 2 hours and Wednesday 3 hours"), `day_budgets` reads each one; the draft stores them
   (`budgets`), its reply lists them ("Study time: Saturday 2 h from 14:00,
   Sunday 4 h from 14:00"), and a revision keeps them.
 - A chat task's date comes from its own clause of the student's message
@@ -420,7 +420,11 @@ message ("Add HW due Dec 9, actually forget it", "plan tomorrow, actually I'm
 not free"), which writes nothing.
 
 **Planner** (`agent/planner.py`). Ordinary code, earliest deadline first,
-over one day, a weekend, a week, or a date. A block is never placed after its
+over one day, several named days ("Tuesday and Thursday", "Monday to Wednesday",
+"the next 3 days"), weekdays, a weekend, a week, next week, or a date. When the
+student names no day, the plan covers the next 7 days starting today, weekdays
+included; a day the model passes that the student never said ("weekend" for
+"plan 2 hours") is ignored. A block is never placed after its
 task's due date. Estimates: the student's own, else the median recorded time
 of at least two finished tasks of the same category, else 60 minutes. Tasks
 with steps are scheduled step by step. Protected times (meals, class, work)
@@ -787,7 +791,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-283 unittest tests (`python evaluate.py --tests`) run with scripted models
+289 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

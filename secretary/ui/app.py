@@ -193,7 +193,7 @@ PERIODS = {"All": "all", "Today": "today", "This week": "this_week", "This month
 SUGGESTIONS = [
     "List my assignments and due dates",
     "What is due this week?",
-    "Plan two hours on Saturday",
+    "Plan 2 hours a day this week",
     "Add a quiz due 2026-12-11",
     "Check my email for new deadlines",
 ]

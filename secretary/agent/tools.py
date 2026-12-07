@@ -39,6 +39,7 @@ from secretary.agent.guardrails import (
     task_creation_requested,
 )
 from secretary.agent.planner import (
+    DEFAULT_HORIZON,
     day_budgets,
     estimate,
     make_plan,
@@ -531,7 +532,7 @@ class Workflow:
         return {"task": view, "similar": similar}
 
     # 5 ───────────────────────────────────────────────────────────────────────────
-    def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
+    def build_plan(self, horizon: str = DEFAULT_HORIZON, availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
         if not self.planning_authorized:
             self.log("build_plan", f"{horizon}, {availability!r}", "refused · the student did not ask for a plan")
@@ -545,7 +546,13 @@ class Workflow:
             # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
             # model quoted from it.
             requested = requested_horizon(self.message)
-            horizon = requested or horizon or "weekend"
+            # The days come from the student's words too: a day the model names but the student did not
+            # ("weekend" for "plan 2 hours") is replaced by the next 7 days. The app passes the days of a
+            # pending question, which the student gave in an earlier message.
+            chosen = " ".join(str(horizon or "").split()).casefold()
+            if self.driver != "app" and chosen not in self.message.casefold():
+                chosen = ""
+            horizon = requested or chosen or DEFAULT_HORIZON
             budget = parse_availability(self.message)
             words = " ".join(str(availability or "").split())
             if budget is None and words and normalize(words) in normalize(self.message):
@@ -569,7 +576,7 @@ class Workflow:
             self.plan = result
             if result["status"] in ("needs_availability", "invalid_availability"):
                 self.clarify = {"kind": "availability"}
-                if horizon not in ("weekend", "this weekend"):
+                if horizon != DEFAULT_HORIZON:
                     days = horizon_days(horizon)
                     self.clarify["horizon"] = days[0].isoformat() if days and len(days) == 1 else horizon
                 start, _, _ = read_clock(self.message.casefold())

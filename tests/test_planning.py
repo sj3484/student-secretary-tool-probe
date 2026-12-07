@@ -34,7 +34,7 @@ class PlanningTest(unittest.TestCase):
     def test_missing_time_budget_asks_instead_of_drafting(self):
         turn = self.plan("Help me plan this weekend.")
         self.assertEqual(turn.plan["status"], "needs_availability")
-        self.assertEqual(turn.clarify, {"kind": "availability"})
+        self.assertEqual(turn.clarify, {"kind": "availability", "horizon": "weekend"})
         self.assertIn("all day Sunday", turn.text)
         self.assertIsNone(latest_plan(self.database))
 
@@ -49,7 +49,8 @@ class PlanningTest(unittest.TestCase):
         turn = run_turn("make me a study plan", self.database, model=stops)
         self.assertEqual(turn.trace, [("retrieve_context", "agent"), ("build_plan", "app")])
         self.assertEqual(turn.clarify, {"kind": "availability"})
-        self.assertIn("all day Sunday", turn.text)
+        # No day named: the next 7 days, weekdays included, not the weekend.
+        self.assertIn("each day over the next 7 days", turn.text)
 
         drafted = run_turn("Make a study plan, I have 2 hours on Saturday", self.database, model=stops)
         self.assertEqual(drafted.plan["status"], "draft")
@@ -106,7 +107,7 @@ class PlanningTest(unittest.TestCase):
         cases = [
             ("I have 10 minutes", "saturday", "10 minutes is shorter than the 30-minute minimum."),
             ("I have 1 hour on Dec 32", "Dec 32", "'2026-12-32' is not a plan horizon"),
-            ("I have 1 hour", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
+            ("I have 1 hour on 2026-12-01", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
             ("I have 2 hours from 23:00", "saturday", "23:00 plus 120 minutes runs past midnight"),
         ]
         for message, horizon, reason in cases:
@@ -175,7 +176,7 @@ class PlanningTest(unittest.TestCase):
 
     def test_all_day_reply_makes_a_draft_without_the_model(self):
         self.change_due("Homework 3", date(2026, 12, 8))
-        turn = run_turn("all day", self.database, pending_plan=True, model=None)
+        turn = run_turn("all day", self.database, pending_plan=True, pending_horizon="weekend", model=None)
         self.assertEqual(turn.plan["status"], "draft")
         self.assertEqual(turn.plan["days"], ["2026-12-05", "2026-12-06"])
         self.assertEqual(turn.plan["start"], "09:00")

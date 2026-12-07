@@ -41,7 +41,7 @@ from secretary.agent.guardrails import (
     task_creation_requested,
     unsupported_change,
 )
-from secretary.agent.planner import describe_plan, parse_availability
+from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
 from secretary.models import configured_model, model_label
@@ -109,7 +109,7 @@ def instructions() -> str:
     "conflicts. Call it before answering about tasks. For build_plan, first retrieve the task list "
     "and preferences by calling it without a task_id.\n"
     "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, any weekday "
-    "(Monday through Sunday), weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
+    "(Monday through Sunday), weekend, weekdays, week (the next 7 days; the default when the student names no day), next week, a YYYY-MM-DD date, or several dates separated by commas; availability is the student's own "
     "words for their time, copied from the message (for example 'two hours', 'all day from 10:00').\n"
     "Workflows: a sync = list, then extract every message (you may call tools for several messages at "
     "once), then upsert every candidate. Finish saving the emails before retrieving planning context. "
@@ -158,7 +158,7 @@ def build_agent(model) -> Agent:
         return ctx.deps.retrieve_context(task_id, period)
 
     @agent.tool
-    def build_plan(ctx: RunContext[Workflow], horizon: str = "weekend", availability: str = "") -> dict:
+    def build_plan(ctx: RunContext[Workflow], horizon: str = DEFAULT_HORIZON, availability: str = "") -> dict:
         """Propose study blocks with the deterministic scheduler; the draft waits for the student's approval."""
         ctx.deps.calls.append(("build_plan", {"horizon": horizon, "availability": availability}))
         return ctx.deps.build_plan(horizon, availability)
@@ -264,7 +264,7 @@ def run_turn(
         workflow.retrieve_context()
         if pending_start and parse_availability(message).get("start_time") is None:
             workflow.message = f"{message} from {pending_start}"
-        workflow.build_plan(pending_horizon or "weekend", message)
+        workflow.build_plan(pending_horizon or DEFAULT_HORIZON, message)
         return finish(Turn("", workflow), message)
 
     model = chat_model() if model == "auto" else model
@@ -298,7 +298,7 @@ def run_turn(
         workflow.driver = "app"
         if not workflow.planning_context_read:
             workflow.retrieve_context()
-        workflow.build_plan(pending_horizon or "weekend", "")
+        workflow.build_plan(pending_horizon or DEFAULT_HORIZON, "")
     return finish(turn, message)
 
 

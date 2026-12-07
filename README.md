@@ -36,7 +36,7 @@ flowchart LR
 | `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
 | `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
 | `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones, estimate, and steps), finished-task history, preferences, plan state, and conflicts. |
-| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
+| `build_plan(horizon, availability)` | A multi-day plan (today, any weekday, several days such as "Tuesday and Thursday" or "Monday to Wednesday", the weekend, weekdays, the next 7 days, next week, or a date; the next 7 days when no day is named), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
 clarifying question. If the model is unavailable, stops early, or hits a limit
