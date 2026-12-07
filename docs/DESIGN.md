@@ -66,7 +66,8 @@ Reject buttons, and panel actions (check off, edit date or steps, delete).
    sample inbox** starts an agent run with a fixed prompt
    (`sync_mailbox`, `secretary/agent/secretary_agent.py`). The agent calls
    `list_gmail_messages`, which returns ids, subjects, and links of the
-   emails that match the configured search and arrived since the last sync;
+   emails that match the configured search (the last 7 days automatically at
+   each sign-in, or a manually selected start date);
    then `extract_action_items` for each id; then `upsert_task` for each
    candidate. The same sync can be asked for in chat ("check my email").
 2. **Extraction.** `extract_action_items` reads the body by id inside the
@@ -210,10 +211,13 @@ the limitations.
   is `gmail.readonly`. `list_gmail_messages` searches the inbox for the
   configured query (default: the inbox outside Promotions and Social, since
   course mail has no fixed subject or sender;
-  `STUDENT_SECRETARY_GMAIL_QUERY` changes it), only for mail since the last
-  sync (14 days the first time), skipping messages already read
-  (`seen_messages`). At most 20 messages per call; the result says when more
-  are waiting. The token stays in memory and is revoked on **Sign out**.
+  `STUDENT_SECRETARY_GMAIL_QUERY` changes it). Every sign-in automatically
+  reads the last 7 days without asking, independent of the previous check.
+  Students can also choose a manual start date in the last 60 days. Already
+  processed messages are skipped (`seen_messages`); unfinished tasks remain
+  open and completed tasks stay completed. A sync reads at most 20 emails;
+  the next sync continues the selected range when more are waiting. The token
+  stays in memory and is revoked on **Sign out**.
 - **School-mail screen** (`processing/email_screen.py`). Inside
   `list_gmail_messages`, each new email's sender, subject, and first 300
   characters go to Gemini, which says whether it is school mail (rules decide
@@ -708,7 +712,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-201 unittest tests (`python evaluate.py --tests`) run with scripted models
+207 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

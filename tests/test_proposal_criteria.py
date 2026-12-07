@@ -183,7 +183,9 @@ class ScreenTest(unittest.TestCase):
         if signed_in:
             at.session_state["gmail_credentials"] = MagicMock(valid=True)
             at.session_state["gmail_account"] = "4995student@gmail.com"
-        return at.run()
+        with patch("secretary.sources.gmail.read_messages", return_value=[]), \
+                patch("google.auth.transport.requests.AuthorizedSession"):
+            return at.run()
 
     @staticmethod
     def text(at):

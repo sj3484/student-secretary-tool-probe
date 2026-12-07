@@ -62,7 +62,7 @@ from secretary.storage.task_store import (
     update_task_due,
 )
 
-MAX_LIST = 20  # Messages one list_gmail_messages call may return.
+MAX_LIST = 20  # At most this many emails per Gmail sync, including multiple list calls.
 
 
 @dataclass
@@ -139,8 +139,14 @@ class Workflow:
             else:
                 from secretary.sources.gmail import gmail_query, read_messages
 
+                remaining = MAX_LIST - len(self.listed) - len(self.personal)
+                if remaining <= 0:
+                    self.log("list_gmail_messages", f"{query!r}, {limit}", "batch limit reached · continue next sync")
+                    return {"mailbox": self.mailbox.label, "messages": [], "more": self.more}
+                limit = min(limit, remaining)
                 seen = seen_message_ids(self.database, self.mailbox.account)
                 seen |= {m[0] for m in self.personal}
+                seen |= {message[0] for message in self.emails.values()}
                 stats: dict = {}
                 senders: dict = {}
                 received: dict = {}
@@ -162,7 +168,7 @@ class Workflow:
                 self.received.update(received)
                 messages = [m for m in messages if school.get(m[0], True)]
                 ids = [f"gmail:{m[0]}" for m in messages]
-                self.more = self.more or bool(stats.get("more"))
+                self.more = bool(stats.get("more"))
                 if personal:
                     self.log("screen", f"{len(fresh)} new message(s)",
                              f"{len(personal)} personal set aside · {screener}")

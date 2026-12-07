@@ -274,15 +274,17 @@ the browser, then the bar shows the signed-in address with **Sync Gmail**,
 change, or delete it. The token stays in memory for the browser session (about
 an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
 
-**Syncing new mail.** Signing in syncs right away. The first sync reads
-the last 14 days; later checks read what arrived since the previous check, and
-emails already read are skipped (their bodies are not downloaded again). If the
-previous check is more than 7 days old, the app asks whether to read the whole
-gap or only the last 7 days. **Read from a date** reads back to any date in the
-last 60 days. Each check lists every new email with its result: new task, date
+**Syncing new mail.** Every sign-in automatically reads the last 7 days,
+regardless of when the student last signed in or synced, without asking first.
+Emails already processed are skipped (their bodies are not downloaded again).
+Unfinished tasks remain in To do; completed tasks stay completed and are not re-added.
+**Read from a date** still lets the student choose a start date within the last
+60 days. Each check lists every new email with its result: new task, date
 updated, already saved, or **No deadline found** with a link to open the email,
-so a missed deadline is visible instead of silent. One `list_gmail_messages` call returns at most 20
-new emails; if more match, the result says so and the next sync continues with the rest.
+so a missed deadline is visible instead of silent. A sync reads at most 20 new
+emails, even if the model lists mail more than once. If more match, click
+**Sync Gmail** again to continue the same range, including a manually selected
+date. A new sign-in always starts from the last 7 days again.
 
 **Which emails are read.** Teachers' and the school's emails arrive mixed with
 personal mail, with no fixed subject or sender, so the search reads the whole
