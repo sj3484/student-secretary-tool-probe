@@ -140,6 +140,8 @@ def parse_availability(text: str) -> dict | None:
         minutes = finish - clock_start  # "from 1pm, done by 5pm"
     else:
         return None
+    if re.search(r"(?<![\w:])[-−]\s*\d+(?:\.\d+)?\s*(?:hours?|hrs?|h\b|minutes?|mins?)", lowered):
+        minutes = -abs(minutes)  # "-2 hours" is refused, not read as 2 hours.
     if finish is not None:
         # The session ends by this time: start early enough, or shorten a part of the day to fit.
         begin = clock_start if clock_start is not None else None
@@ -294,37 +296,77 @@ def day_list(days: list[date]) -> str:
     return ",".join(day.isoformat() for day in sorted(set(days)))
 
 
+# A clause that says when the student cannot study: "I'm busy Thursday", "except Friday", "not on Sunday".
+BUSY = (r"\b(?:busy|not free|not available|unavailable|except|but not|not on|no time|"
+        r"can['’]?t (?:study|do it|make it)|cannot (?:study|do it|make it))\b[^.;!?]*")
+
+
+def relative_days(text: str) -> str:
+    """Write "the day after tomorrow" (and "tomorrow ... and the day after") as dates."""
+    today = current_date()
+    text = re.sub(r"\b(?:the\s+)?day\s+after\s+tomorrow\b", (today + timedelta(days=2)).isoformat(), text, flags=re.I)
+    if re.search(r"\btomorrow\b", text, re.I):
+        text = re.sub(r"\bthe\s+day\s+after\b", (today + timedelta(days=2)).isoformat(), text, flags=re.I)
+    return text
+
+
 def requested_horizon(text: str) -> str | None:
-    """Read the student's requested day independently of their available time.
+    """Read the student's requested days independently of their available time, leaving out days the
+    student says they are busy ("Plan Wednesday 2 hours. I'm busy Thursday" → Wednesday only)."""
+    text = relative_days(text.casefold())
+    busy = [match.group() for match in re.finditer(BUSY, text)]
+    horizon = days_named(re.sub(BUSY, " ", text))
+    if not busy:
+        return horizon
+    excluded = set()
+    for clause in busy:
+        named = days_named(clause)
+        excluded |= set(horizon_days(named) or []) if named else set()
+    if not excluded:
+        return horizon
+    days = [day for day in (horizon_days(horizon) or []) if day not in excluded]
+    return day_list(days) if days else horizon
+
+
+def days_named(text: str) -> str | None:
+    """The days a planning request names, as a horizon string (see horizon_days).
 
     Use the project's existing date provider through horizon_days('today'); do not introduce
     another reference clock. Restrict mixed requests to the planning clause when one is present.
     """
-    text = text.casefold()
     clauses = list(re.finditer(r"\b(?:plan|schedule|replan|reschedule)\b", text))
     if clauses:
         # A date can precede the request: "Saturday afternoon, can you plan my studying?"
         # Prefer a day in the planning clause; otherwise read the full student message.
-        after = requested_horizon(text[clauses[-1].end():])
+        after = days_named(text[clauses[-1].end():])
         if after is not None:
             return after
-    if match := re.search(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)", text):
-        return match[1]
     today = horizon_days("today")[0]
-    numeric = re.search(r"(?<![\d./])(\d{1,2})[/.](\d{1,2})(?:[/.](\d{4}))?(?![\d./]|\s*(?:hours?|hrs?|h\b))", text)
     months = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-    named = re.search(r"\b(" + "|".join(months) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b", text)
-    if numeric or named:
-        match = numeric or named
-        month = int(match[1]) if numeric else months.index(match[1]) + 1
-        # Keep an impossible or past date explicit so validation rejects it instead of using a weekend.
-        return f"{int(match[3] or today.year):04d}-{month:02d}-{int(match[2]):02d}"
+    found: list[tuple[str, str]] = []  # (ISO day, the name to return when it is the only one)
+    for match in re.finditer(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)", text):
+        found.append((match[1], match[1]))
+    # 12/10 anywhere; a dotted 12.10 only after "on", "for" or "by" ("from 10.30" is a time, not October 30).
+    slashed = r"(?<![\d./-])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d./:]|\s*(?:hours?|hrs?|h\b))"
+    dotted = r"\b(?:on|for|by)\s+(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?(?![\d./:]|\s*(?:hours?|hrs?|h\b))"
+    named = r"\b(" + "|".join(months) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b"
+    for pattern, is_named in ((slashed, False), (dotted, False), (named, True)):
+        for match in re.finditer(pattern, text):
+            month = months.index(match[1]) + 1 if is_named else int(match[1])
+            # Keep an impossible or past date explicit so validation rejects it instead of using a weekend.
+            day = f"{int(match[3] or today.year):04d}-{month:02d}-{int(match[2]):02d}"
+            found.append((day, day))
     if re.search(r"\btomorrow\b", text):
-        return "tomorrow"
+        found.append(((today + timedelta(days=1)).isoformat(), "tomorrow"))
     if re.search(r"\b(?:today|tonight)\b", text):
-        return "today"
+        found.append((today.isoformat(), "today"))
     if re.search(r"\byesterday\b", text):
-        return (today - timedelta(days=1)).isoformat()
+        found.append(((today - timedelta(days=1)).isoformat(),) * 2)
+    distinct = sorted({day for day, _ in found})
+    if len(distinct) > 1:  # "Plan Dec 25 and Dec 26": both days
+        return ",".join(distinct)
+    if found:
+        return found[0][1]
     # "the next 3 days", "next few days"
     if count := re.search(r"\bnext\s+(\d|" + "|".join(COUNTS) + r")\s+days\b", text):
         n = int(count[1]) if count[1].isdigit() else COUNTS[count[1]]
@@ -405,7 +447,7 @@ def day_budgets(message: str) -> dict[date, tuple[int, str | None]] | None:
     """Each day's own budget when the student gives two or more ("Plan Saturday for 2 hours and Sunday
     for 4 hours" → Saturday 120, Sunday 240 minutes). None for one shared budget."""
     found = {}
-    for clause in re.split(BUDGET_CLAUSES, message, flags=re.I):
+    for clause in re.split(BUDGET_CLAUSES, relative_days(message), flags=re.I):
         name = requested_horizon(clause) if clause.strip() else None
         budget = parse_availability(clause) if name else None
         days = horizon_days(name) if name not in (None, "weekend", "week") else None
@@ -443,6 +485,8 @@ def make_plan(
             minutes, day_start = budgets[day]
             day_start = (day_start or preferences["default_start"]).strip()
             label = f"{day_name(day, short=False)} {day.isoformat()}"
+            if minutes <= 0:
+                return invalid(f"{minutes} minutes on {label} is not an amount of study time; give a positive amount.")
             if minutes < MIN_SESSION_MINUTES:
                 return invalid(f"{minutes} minutes on {label} is shorter than the {MIN_SESSION_MINUTES}-minute minimum.")
             if minutes > daily_max:  # Only a day over the daily maximum counts as capped.
@@ -459,6 +503,8 @@ def make_plan(
     else:
         if available_minutes is None:
             return {"status": "needs_availability"}
+        if available_minutes <= 0:
+            return invalid(f"{available_minutes} minutes is not an amount of study time; give a positive amount.")
         if available_minutes < MIN_SESSION_MINUTES:
             return invalid(
                 f"{available_minutes} minutes is shorter than the {MIN_SESSION_MINUTES}-minute minimum.",

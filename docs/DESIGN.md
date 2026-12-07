@@ -255,7 +255,11 @@ and the evidence sentence copied from the email. Code then checks each task:
   HW 4") is rejected, by the prompt, by `verify()`, and by the rule parser; if
   that task is already saved, it is flagged ("The email … says this is
   cancelled; delete it in Tasks if that is right") and kept, never deleted, so
-  the student decides;
+  the student decides. Only a stated cancellation counts: "is not cancelled"
+  is not one, "cancelled on Dec 10 and moved to Dec 12" is a move (saved with
+  Dec 12), and a sentence is read in parts, so "Quiz 2 is cancelled, but HW 5
+  is still due Dec 10" keeps HW 5. "Will not take place" and "you no longer
+  need to submit" also count;
 - links are taken from the evidence by code (the email's only link goes to a
   task only when it is the email's only task) and checked: missing, http, bare
   IP, shortened, look-alike, or off the trusted list makes a payment
@@ -414,10 +418,24 @@ earlier steps of the same turn:
 
 **Rules before the model.** `run_turn` answers some messages in code, with no
 model call: approving or rejecting a plan in chat (G7), a change the five tools
-cannot make ("delete", "rename", "move", "mark done": the reply says where in
-the dashboard to do it), and a request the student takes back in the same
-message ("Add HW due Dec 9, actually forget it", "plan tomorrow, actually I'm
-not free"), which writes nothing.
+cannot make ("delete", "cancel", "rename", "move", "reschedule", "set … due",
+"mark done", and statements such as "I finished HW 3" or "HW 3 got
+cancelled": the reply says where in the dashboard to do it), deleting a
+confirmed plan (the reply says a new plan for those days replaces them), and a
+request the student takes back in the same message ("Add HW due Dec 9,
+actually forget it", "… Wait, no.", "plan tomorrow, actually I'm not free"),
+which writes nothing.
+
+Before any rule, `final_request` reads a correction at the end of the message:
+"Add HW due Dec 9, no wait, Dec 10" (also "actually make it", "I mean",
+"change it to") saves Dec 10, "Plan tomorrow 2 hours, never mind, make it 3
+hours" plans 3 hours, and "Add HW due Dec 9… never mind, add Quiz due Dec 10"
+adds only Quiz. A task named twice with two dates is saved undated and asked. A
+reply to the date question may carry a time ("Dec 10 at 5pm"); tasks are saved
+by day. Planning leaves out days the student says they are busy ("Plan
+Wednesday 2 hours. I'm busy Thursday", "this week except Thursday"), reads
+several dates ("Dec 25 and Dec 26", "tomorrow … and the day after"), and refuses
+a negative time ("-2 hours").
 
 **Planner** (`agent/planner.py`). Ordinary code, earliest deadline first,
 over one day, several named days ("Tuesday and Thursday", "Monday to Wednesday",
@@ -548,10 +566,10 @@ the app run on the same computer.
 | G4 | Payment links that are missing, http, bare IP, shortened, look-alike, or untrusted are flagged and shown as text | Input validation | `link_problem` |
 | G5 | Merges on normalized title; dates change on "moved to", a first clear date, or a newer notice from the same sender (flagged); another source's different date is kept as a flagged possible duplicate, never dropped; a cancellation flags the saved task and never deletes it | Memory integrity | `processing/dedupe.py`, `Workflow.cancellations` |
 | G6 | Chat input of 1–1000 characters | Input validation | `run_turn` |
-| G7 | "Approve/confirm/reject the plan", a change chat cannot make (delete, rename, move, mark done), and a request taken back ("actually forget it") are answered by a rule, without the model | Approval boundary, tool restriction | `run_turn`, `unsupported_change`, `retracted` |
+| G7 | "Approve/confirm/reject the plan", a change chat cannot make (delete, cancel, rename, move, reschedule, mark done, "I finished X", deleting a confirmed plan), and a request taken back ("actually forget it", "wait, no") are answered by a rule, without the model; a trailing correction ("no wait, Dec 10") is applied before anything else | Approval boundary, tool restriction | `run_turn`, `unsupported_change`, `retracted` |
 | G8 | Five tools only; no delete, complete, or approve tool; request, call, and time limits per turn | Tool restriction | `build_agent`, `CHAT_LIMITS`, `SYNC_LIMITS` |
 | G9 | `upsert_task` takes only a candidate id from this turn | Tool precondition | `Workflow.upsert_task` |
-| G10 | Chat tasks need an explicit, non-negated add request; each task's date comes from its own clause of the student's text, and a past date is refused; with no date the task is saved undated and the date is asked. Asking how to add stays read-only | Tool precondition | `task_creation_requested`, `extract_chat`, `due_for` |
+| G10 | Chat tasks need an explicit, non-negated add request; each task's date comes from its own clause of the student's text, and a past date is refused; with no date, or two dates for one task, the task is saved undated and the date is asked. Asking how to add stays read-only | Tool precondition | `task_creation_requested`, `extract_chat`, `due_for` |
 | G11 | `build_plan` needs a successful task-list lookup in the same turn and a time budget in the student's words (one shared, or one per day) | Tool precondition | `Workflow.build_plan`, `day_budgets` |
 | G12 | Subjects and titles are data: the instructions say so | Prompt policy | `INSTRUCTIONS` |
 | G13 | Lookup replies are rendered from the task records returned by `retrieve_context`. The reply pairs each task with its own date and addresses false premises and dates outside the retrieved period | Grounded response | `premise_notes`, `render_lookup` |
@@ -804,7 +822,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-294 unittest tests (`python evaluate.py --tests`) run with scripted models
+310 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

@@ -340,6 +340,10 @@ class Workflow:
         if not title or not title_in(title, message):
             self.log("extract_action_items", f"chat {text!r}", "rejected · title is not in the student's message")
             return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
+        for known_id, known in self.candidates.items():  # The same task named twice in one message is one task.
+            if known["kind"] == "chat" and title_key(known["record"]["title"]) == title_key(title):
+                self.log("extract_action_items", f"chat {title!r}", f"{known_id} · same task as before")
+                return {"source_id": "chat", "candidates": [candidate_view(known_id, known["record"])]}
         due = due_for(title, message)  # The date comes from the student's words, never from the model.
         record = {
             "title": title[0].upper() + title[1:],

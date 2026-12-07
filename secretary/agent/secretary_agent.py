@@ -27,14 +27,17 @@ from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.usage import UsageLimits
 
 from secretary.agent.guardrails import (
+    DAY_MONTH_DATE,
     ISO_DATE,
     MONTH_DATE,
+    ORDINAL_DAY,
     SLASH_DATE,
     DOT_DATE,
     RELATIVE_DAY,
     WEEKDAY_DATE,
     STATE_CLAIM,
     explicit_due_date,
+    final_request,
     mentioned_dates,
     render_lookup,
     retracted,
@@ -197,7 +200,10 @@ ERRORS = {
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
     "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
-DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|{RELATIVE_DAY}|\d{{1,2}}\.\d{{1,2}})[.!]?"
+# A time after the date is allowed and ignored: tasks are saved by day ("Dec 10 at 5pm", "tomorrow by 11:59pm").
+REPLY_TIME = r"(?:,?\s+(?:at|by|before)?\s*(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|noon|midnight|end of (?:the )?day))?"
+DATE_REPLY = (rf"(?:(?:it'?s|on|due|by)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|"
+              rf"{RELATIVE_DAY}|{ORDINAL_DAY}|\d{{1,2}}\.\d{{1,2}}){REPLY_TIME}[.!]?")
 
 
 def run_turn(
@@ -218,6 +224,9 @@ def run_turn(
     message = message.strip()
     if not message or len(message) > MAX_CHAT_CHARS:
         return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
+    # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
+    # "..., never mind, add Quiz due Dec 10" adds only Quiz.
+    message = final_request(message)
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
     # Rule: chat cannot delete, rename, move, or complete saved tasks; say so instead of listing tasks.
