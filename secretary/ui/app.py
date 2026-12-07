@@ -900,41 +900,10 @@ with tasks_tab:
                 effort = ""
             by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
             body.markdown(f"{title} {kind}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
-            with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
+            with menu.popover("", icon=":material/more_horiz:", type="tertiary"), st.container(width=480):
                 assignment = task["category"] == "assignment"
                 tabs = st.tabs(["Details", "Time", "Correct"])
                 with tabs[0]:
-                    st.caption(f"Source: {source_label(task)}")
-                    if task["source_subject"] != "Manual entry" and task.get("excerpt"):
-                        with st.expander("Source email"):
-                            st.caption(task["excerpt"])
-                    if task["review"]:
-                        st.warning(task["review"], icon=":material/flag:")
-                    if task.get("duplicate_of") and "Possible duplicate" in (task["review"] or ""):
-                        saved = next((t for t in all_tasks if t["source_id"] == task["duplicate_of"]), {})
-                        senders = [parseaddr(t.get("source_sender") or "")[0] or parseaddr(t.get("source_sender") or "")[1]
-                                   for t in (saved, task)]
-                        if all(senders):
-                            st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
-                        st.caption("Same assignment? Merge with Same task, or keep both with Different task.")
-                        same_col, other_col = st.columns(2)
-                        same_col.button(
-                            "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
-                            on_click=settle_duplicate, args=(task, True),
-                        )
-                        other_col.button(
-                            "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
-                            on_click=settle_duplicate, args=(task, False),
-                        )
-                    if task["link"]:
-                        if link_problem(task["link"], task["category"]):
-                            # Shown as text, never as a button: the student checks it before visiting.
-                            st.caption("Link in the email (not opened by the app):")
-                            st.code(task["link"], language=None, wrap_lines=True)
-                        else:
-                            st.link_button("Open link from email", task["link"], icon=":material/link:")
-                    if link := source_link(task):
-                        st.link_button(link[0], link[1], icon=":material/open_in_new:")
                     current = date.fromisoformat(task["due"]) if task["due"] else None
                     new_due = date_field("Due date", current, f"due-{key}")
                     if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
@@ -942,6 +911,38 @@ with tasks_tab:
                             log(f"Deadline updated · {task['title']} · {new_due}")
                             st.rerun()
                         st.warning("The task changed or would duplicate an existing task.")
+                    with st.expander("Source details"):
+                        st.caption(f"Source: {source_label(task)}")
+                        if task["source_subject"] != "Manual entry" and task.get("excerpt"):
+                            st.caption(task["excerpt"])
+                        if task["link"]:
+                            if link_problem(task["link"], task["category"]):
+                                # Shown as text, never as a button: the student checks it before visiting.
+                                st.caption("Link in the email (not opened by the app):")
+                                st.code(task["link"], language=None, wrap_lines=True)
+                            else:
+                                st.link_button("Open link from email", task["link"], icon=":material/link:")
+                        if link := source_link(task):
+                            st.link_button(link[0], link[1], icon=":material/open_in_new:")
+                    if task["review"]:
+                        with st.expander("Needs review", expanded=False):
+                            st.warning(task["review"], icon=":material/flag:")
+                            if task.get("duplicate_of") and "Possible duplicate" in (task["review"] or ""):
+                                saved = next((t for t in all_tasks if t["source_id"] == task["duplicate_of"]), {})
+                                senders = [parseaddr(t.get("source_sender") or "")[0] or parseaddr(t.get("source_sender") or "")[1]
+                                           for t in (saved, task)]
+                                if all(senders):
+                                    st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
+                                st.caption("Same assignment? Merge with Same task, or keep both with Different task.")
+                                same_col, other_col = st.columns(2)
+                                same_col.button(
+                                    "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
+                                    on_click=settle_duplicate, args=(task, True),
+                                )
+                                other_col.button(
+                                    "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
+                                    on_click=settle_duplicate, args=(task, False),
+                                )
                     st.divider()
                     # Two steps, so one stray click never removes a task.
                     if st.session_state.get("confirm_delete") != key:
