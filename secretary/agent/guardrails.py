@@ -9,7 +9,6 @@ from secretary.storage.task_store import period_range
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 MONTH_DATE = r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"
-DOT_DATE = r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?(?![\d.])"
 SLASH_DATE = r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])"
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 WEEKDAY_DATE = r"\b(this|next)?\s*(" + "|".join(WEEKDAYS) + r")\b"
@@ -138,7 +137,7 @@ def mentioned_dates(text: str) -> set[date | None]:
         add(*value.split("-"))
     for month, day, year in re.findall(MONTH_DATE, text, re.I):
         add(year, MONTHS.index(month.lower()) + 1, day)
-    for month, day, year in re.findall(SLASH_DATE, text) + re.findall(DOT_DATE, text):
+    for month, day, year in re.findall(SLASH_DATE, text):
         add(year, month, day)
     return found
 

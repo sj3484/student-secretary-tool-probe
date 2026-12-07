@@ -28,15 +28,6 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
   - Three live transcripts (successful, ambiguous, safety including a plan conflict) in `evaluation/transcripts.json` and design document section 7.
 - Docs describe the new workflow: `docs/DESIGN.md`, `README.md`, `docs/DEMO.md`, and each folder's README.
 
-## Course labels and duplicate cleanup
-
-- Tasks have an optional `course` column, added automatically when an older SQLite database is opened. Existing task IDs and rows are retained. The model may copy a course from an email; code validates that it occurs in the email. Rule extraction also reads explicit course codes, subject tags and course prefixes. Unknown courses stay unknown.
-- The task list, calendar, lookup context and new plan drafts include course labels. In a task menu, **Correct → Course → Save course** lets the student correct or fill one in. A lookup for a shared name such as HW3 asks which task instead of choosing the first.
-- Different known courses stay separate even when task names and deadlines match. Existing same-course, same-assignment, same-date copies are consolidated; completion and steps are retained. A task explicitly marked **Different task** is kept separate.
-- Unknown courses or conflicting dates require confirmation. **Details → Same assignment? Choose the task to keep → Merge and remove duplicate** keeps the selected task's date and removes the other entry from views. The removed source remains as a hidden import marker. Ambiguous entries receive a Check explanation; unrelated date/link Check reasons still apply.
-- `HW3`, `HW 3` and `Homework 3` share an assignment key only within the course/source checks. Chat dates such as `12.9` are parsed as dates rather than left in the title. This change does not alter the project's reference clock or scheduling rules.
-- Offline tests cover migration, different courses, unknown-course ambiguity, explicit separation, completed tasks/steps, re-imports, lookup labels and actual course-save/merge UI actions. These are automated checks, not additional live Gmail/model evidence.
-
 ## Architecture at a glance
 
 - **UI** `secretary/ui/app.py`: chat with the approval bar; Tasks, Calendar, Plan, and Activity tabs.
