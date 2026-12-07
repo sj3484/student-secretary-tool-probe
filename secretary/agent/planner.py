@@ -17,7 +17,8 @@ from pathlib import Path
 from statistics import median
 
 from secretary.config import (
-    DEMO_DATE,
+    current_date,
+    current_time,
     MAX_DAILY_STUDY_MINUTES,
     MIN_SESSION_MINUTES,
     PARTS_OF_DAY,
@@ -333,14 +334,14 @@ def horizon_days(horizon: str | None) -> list[date] | None:
     A bare weekday means its next occurrence including today; 'next Friday' is strictly later.
     """
     name = (horizon or "weekend").strip().lower().replace("this ", "").replace("next 7 days", "week")
-    monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
+    monday = current_date() - timedelta(days=current_date().weekday())
     fixed = {
-        "today": [DEMO_DATE],
-        "tomorrow": [DEMO_DATE + timedelta(days=1)],
+        "today": [current_date()],
+        "tomorrow": [current_date() + timedelta(days=1)],
         "saturday": [monday + timedelta(days=5)],
         "sunday": [monday + timedelta(days=6)],
         "weekend": [monday + timedelta(days=5), monday + timedelta(days=6)],
-        "week": [DEMO_DATE + timedelta(days=offset) for offset in range(7)],
+        "week": [current_date() + timedelta(days=offset) for offset in range(7)],
     }
     weekday = re.fullmatch(r"(?:(next)\s+)?(" + DAY_PATTERN + r")", name)
     if weekday:
@@ -350,7 +351,7 @@ def horizon_days(horizon: str | None) -> list[date] | None:
             offset = 7
         return [today + timedelta(days=offset)]
     if name in fixed:
-        return [day for day in fixed[name] if day >= DEMO_DATE] or None
+        return [day for day in fixed[name] if day >= current_date()] or None
     try:
         return [date.fromisoformat(name)]
     except ValueError:
@@ -386,22 +387,38 @@ def make_plan(
 
     days = days or horizon_days(horizon)
     if days is None:
-        if horizon and re.fullmatch(r"\d{4}-\d{2}-\d{2}", horizon.strip()) and horizon.strip() < DEMO_DATE.isoformat():
+        if horizon and re.fullmatch(r"\d{4}-\d{2}-\d{2}", horizon.strip()) and horizon.strip() < current_date().isoformat():
             return invalid(
-                f"{horizon.strip()} is before today ({DEMO_DATE}); choose today or later.",
+                f"{horizon.strip()} is before today ({current_date()}); choose today or later.",
             )
         return invalid(
             f"{horizon!r} is not a plan horizon: use {', '.join(HORIZONS)}, or a date in YYYY-MM-DD format.",
         )
-    if days[0] < DEMO_DATE:
+    if days[0] < current_date():
         return invalid(
-            f"{days[0]} is before today ({DEMO_DATE}); choose today or later.",
+            f"{days[0]} is before today ({current_date()}); choose today or later.",
         )
     start_assumed = not start_time
     start_time = (start_time or preferences["default_start"]).strip()
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
         return invalid(
             f"{start_time!r} is not a start time in HH:MM format.",
+        )
+    # Never schedule into time that has already passed today.
+    now = current_time()
+    moved_from = None
+    today_passed = days[0] == now.date() and datetime.combine(days[0], time.fromisoformat(start_time)) < now
+    if today_passed and len(days) > 1:
+        days = days[1:]  # Today's window is over: the plan starts on the next day of the horizon.
+        moved_from = "today"
+    elif today_passed and start_assumed:
+        later = now.replace(second=0) + timedelta(minutes=30 - now.minute % 30)  # The next :00 or :30.
+        if later.date() != now.date():
+            return invalid(f"It is {now:%H:%M}, too late to start today; choose tomorrow or a later day.")
+        moved_from, start_time = start_time, later.strftime("%H:%M")
+    elif today_passed:
+        return invalid(
+            f"{start_time} today has already passed (it is {now:%H:%M}); choose a later time or another day.",
         )
     first_start = datetime.combine(days[0], time.fromisoformat(start_time))
     if (first_start + timedelta(minutes=available_minutes)).date() != days[0]:
@@ -492,6 +509,8 @@ def make_plan(
         proposal["capped_from"] = requested_minutes
     if start_assumed:
         proposal["start_assumed"] = True
+    if moved_from:
+        proposal["moved_from"] = moved_from
     if replaces is not None:
         proposal["replaces_plan_id"] = replaces
     if because:
@@ -513,11 +532,11 @@ def revise_plan(
     previous = get_plan(database, plan_id)
     if previous is None or previous["status"] not in ("stale", "confirmed"):
         return {"status": "plan_changed"}
-    days = [date.fromisoformat(day) for day in previous.get("days", [previous["day"]]) if day >= DEMO_DATE.isoformat()]
+    days = [date.fromisoformat(day) for day in previous.get("days", [previous["day"]]) if day >= current_date().isoformat()]
     if not days:
         return {"status": "plan_changed"}
     if earliest and earliest < days[0].isoformat():
-        first = max(date.fromisoformat(earliest), DEMO_DATE)
+        first = max(date.fromisoformat(earliest), current_date())
         days = [first + timedelta(days=offset) for offset in range((days[0] - first).days)] + days
     if because is None and previous.get("changed_tasks"):
         because = [f"These tasks changed: {', '.join(previous['changed_tasks'])}"]
@@ -547,7 +566,7 @@ def plan_conflicts(database: Path) -> list[dict]:
     found = []
     for plan in confirmed_plans(database):
         days = sorted(plan.get("days") or [plan["day"]])
-        if days[-1] < DEMO_DATE.isoformat() or plan["id"] == revising:
+        if days[-1] < current_date().isoformat() or plan["id"] == revising:
             continue
         before = {row[0]: row for row in plan["snapshot"] if not row[0].startswith("~")}
         scheduled: dict[str, list[str]] = {}
@@ -565,7 +584,7 @@ def plan_conflicts(database: Path) -> list[dict]:
             if late:
                 reasons.append(f"{task['title']} is now due {due}, before its study block on {late[0]}")
                 earliest = min(earliest or due, due)
-            elif task["title"] not in scheduled and DEMO_DATE.isoformat() <= due <= days[-1]:
+            elif task["title"] not in scheduled and current_date().isoformat() <= due <= days[-1]:
                 kind = "New deadline" if old is None else "Newly dated"
                 reasons.append(f"{kind}: {task['title']} is due {due}, inside this plan but not scheduled")
         if reasons:
@@ -590,7 +609,12 @@ def describe_plan(result: dict) -> str:
         if because:
             text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
                     "The current plan stays in place until you approve. ") + text
-        if result.get("start_assumed"):
+        if result.get("moved_from") == "today":
+            text += f" Today's {result['start']} start has already passed, so the plan starts {result['day']}."
+        elif result.get("moved_from"):
+            text += (f" {result['moved_from']} has already passed today, so it starts at {result['start']};"
+                     " tell me another time to change it.")
+        elif result.get("start_assumed"):
             text += f" You didn't give a start time, so it starts at {result['start']}; tell me another time to change it."
         if result.get("capped_from"):
             text += f" Study time is capped at {hours} hours a day, so the session is {hours} hours."

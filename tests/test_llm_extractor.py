@@ -190,10 +190,10 @@ class WrittenDateTest(unittest.TestCase):
         self.assertEqual(alone["link"], "https://ssol.columbia.edu/pay")
 
     def test_instructions_keep_a_named_task_without_a_usable_date(self):
-        from secretary.processing.llm_extractor import INSTRUCTIONS
+        from secretary.processing.llm_extractor import instructions
 
-        self.assertIn("TBD", INSTRUCTIONS)
-        self.assertIn("due null", INSTRUCTIONS)
+        self.assertIn("TBD", instructions())
+        self.assertIn("due null", instructions())
 
 
 class WorkflowTest(unittest.TestCase):

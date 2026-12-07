@@ -20,7 +20,7 @@ import streamlit as st
 from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
-from secretary.config import DEFAULT_DATABASE, DEMO_DATE, MAX_CHAT_CHARS
+from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
 from secretary.models import model_label
 from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
 from secretary.processing.dates import day_name, month_name, short_date
@@ -263,7 +263,7 @@ def source_label(task: dict) -> str:
 
 def relative_due(value: str) -> str:
     """How far the deadline is from today, in words."""
-    days = (date.fromisoformat(value) - DEMO_DATE).days
+    days = (date.fromisoformat(value) - current_date()).days
     if days == 0:
         return "due today"
     if days == 1:
@@ -278,9 +278,9 @@ def task_section(task: dict) -> str:
         return "Done"
     if not task["due"]:
         return "Needs a date"
-    if task["due"] < DEMO_DATE.isoformat():
+    if task["due"] < current_date().isoformat():
         return "Overdue"
-    if task["due"] <= (DEMO_DATE + timedelta(days=7)).isoformat():
+    if task["due"] <= (current_date() + timedelta(days=7)).isoformat():
         return "Next 7 days"
     return "Later"
 
@@ -613,7 +613,7 @@ head.html(
 with today.container(horizontal=True, horizontal_alignment="right"):
     st.html(
         f"<span class='ss-today'><span class='ss-dot'></span>Today · "
-        f"{short_date(DEMO_DATE)}, {DEMO_DATE.year}</span>"
+        f"{short_date(current_date())}, {current_date().year}</span>"
     )
 
 # Data source: Gmail (each student signs in with their own Google account, read-only). The synthetic
@@ -697,7 +697,7 @@ for label, slot in saved_slots.items():
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
-    ("Overdue", sum(bool(task["due"]) and task["due"] < DEMO_DATE.isoformat() for task in open_tasks), "#FA5252"),
+    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#FA5252"),
     ("Need a date", sum(not task["due"] for task in open_tasks), "#FD7E14"),
     ("Completed", len(all_tasks) - len(open_tasks), "#12B886"),
 ]
@@ -712,15 +712,15 @@ st.html(
 )
 
 # In-app reminders: what is overdue, and what is due today or tomorrow (relative to the demo date).
-tomorrow = (DEMO_DATE + timedelta(days=1)).isoformat()
-overdue = [task for task in open_tasks if task["due"] and task["due"] < DEMO_DATE.isoformat()]
-due_soon = [task for task in open_tasks if task["due"] and DEMO_DATE.isoformat() <= task["due"] <= tomorrow]
+tomorrow = (current_date() + timedelta(days=1)).isoformat()
+overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
+due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
 to_check = [task for task in open_tasks if task["review"] and task["due"]]
 if overdue or due_soon or to_check:
     lines = []
     if due_soon:
         soon = [
-            f"{html.escape(row['title'])} ({'today' if row['due'] == DEMO_DATE.isoformat() else 'tomorrow'})"
+            f"{html.escape(row['title'])} ({'today' if row['due'] == current_date().isoformat() else 'tomorrow'})"
             for row in due_soon
         ]
         lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
@@ -840,9 +840,9 @@ with tasks_tab:
                 title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
                 colors = ("#FFF4E6", "#E8590C")
-            elif task["due"] < DEMO_DATE.isoformat():
+            elif task["due"] < current_date().isoformat():
                 colors = ("#FFF5F5", "#E03131")
-            elif task["due"] <= (DEMO_DATE + timedelta(days=1)).isoformat():
+            elif task["due"] <= (current_date() + timedelta(days=1)).isoformat():
                 colors = ("#FFF9DB", "#E67700")
             else:
                 colors = ("#EDF2FF", "#3B5BDB")
@@ -1024,13 +1024,13 @@ def block_lines(blocks: list[dict], default_day: str) -> None:
 with calendar_tab:
     scale = st.segmented_control("Range", ["Day", "Week", "Month"], default="Week", key="cal-scale",
                                  label_visibility="collapsed") or "Week"
-    focus = st.session_state.setdefault("cal-focus", DEMO_DATE)
+    focus = st.session_state.setdefault("cal-focus", current_date())
 
     def move(step: int) -> None:
         """Previous / Next by one day, week, or month; 0 returns to today."""
         current = st.session_state["cal-focus"]
         if step == 0:
-            st.session_state["cal-focus"] = DEMO_DATE
+            st.session_state["cal-focus"] = current_date()
         elif scale == "Month":
             month = current.month - 1 + step
             st.session_state["cal-focus"] = date(current.year + month // 12, month % 12 + 1, 1)
@@ -1061,7 +1061,7 @@ with calendar_tab:
             for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
         ]
         more = f"<span style='color:#475467'>+{len(items) - limit} more</span>" if len(items) > limit else ""
-        classes = "ss-cal-day" + (" today" if day == DEMO_DATE else "") + (" out" if out else "")
+        classes = "ss-cal-day" + (" today" if day == current_date() else "") + (" out" if out else "")
         return f"<div class='{classes}'><span class='ss-cal-n'>{day.day}</span>{''.join(items[:limit])}{more}</div>"
 
     if scale == "Day":

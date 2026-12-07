@@ -4,9 +4,12 @@
 
 Start the app using the README. Verify the free Gemini project works and use only
 public or synthetic data. For a clean demo, start the app with
-`STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses
-December 4, 2026 as the reference date so the prompts reproduce the documented
-week and deadlines.
+`STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses the real
+date and time unless `STUDENT_SECRETARY_TODAY` is set. For the sample inbox and
+the cases below, start it with `$env:STUDENT_SECRETARY_TODAY = "2026-12-04"` so
+the prompts reproduce the documented week and deadlines. The time of day stays
+real, so a plan for "today" never starts before the current time; add a time
+(`2026-12-04T09:00`) to fix it as well.
 
 Checklist for the night before:
 

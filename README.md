@@ -96,7 +96,10 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps 
 
 Open [localhost:8730](http://127.0.0.1:8730), click **Sync sample inbox**, and
 ask **What is due this week?**, then **I have two hours on Saturday from 10:00.
-Make a study plan.** The demo uses December 4, 2026 as its reference date.
+Make a study plan.** "Today" is the real date and time in New York. The sample
+inbox was written for December 4, 2026: to replay it, start the app with
+`$env:STUDENT_SECRETARY_TODAY = "2026-12-04"` (the date is fixed, the time of day
+stays real; `2026-12-04T09:00` fixes the time too).
 
 The agent needs `GEMINI_API_KEY` from a Gemini Developer API free-tier project
 (Gemini 3.5 Flash-Lite, falling back to 3.1 Flash-Lite). Without a key the

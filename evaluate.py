@@ -3,13 +3,17 @@ and the offline test suite (--tests)."""
 
 import argparse
 import json
+import os
 import re
 import unittest
 from pathlib import Path
 
+from secretary.config import DEMO_DATE, TODAY_ENV
 from secretary.processing.dedupe import title_key
 from secretary.processing.email_parser import extract_tasks
 
+# The benchmark and the live cases were labeled on the demo day; set the variable to run them on another.
+os.environ.setdefault(TODAY_ENV, DEMO_DATE.isoformat())
 BENCHMARK = Path(__file__).with_name("evaluation") / "benchmark.json"
 # Proposal section 6: recall ≥ 0.90, precision ≥ 0.85, explicit dates and source links ≥ 0.90.
 TARGETS = {"recall": 0.90, "precision": 0.85, "explicit_date_accuracy": 0.90, "link_accuracy": 0.90}

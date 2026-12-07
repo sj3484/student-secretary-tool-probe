@@ -38,7 +38,7 @@ from secretary.agent.guardrails import (
 )
 from secretary.agent.planner import describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
-from secretary.config import DEMO_DATE, MAX_CHAT_CHARS
+from secretary.config import MAX_CHAT_CHARS, current_date, current_time
 from secretary.models import configured_model, model_label
 from secretary.processing.llm_extractor import default_model, extract_mode
 from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
@@ -89,8 +89,10 @@ def chat_model():
     return configured_model()
 
 
-INSTRUCTIONS = (
-    f"You are a student's secretary. Today is {DEMO_DATE} (America/New_York). You work only through "
+def instructions() -> str:
+    """The agent's rules, with today's date read when the agent is built (each turn)."""
+    return (
+    f"You are a student's secretary. Today is {current_time():%A %Y-%m-%d}, and it is {current_time():%H:%M} (America/New_York). You work only through "
     "these tools, in this order:\n"
     "1. list_gmail_messages(query, limit) lists the authorized emails (ids, subjects, links). Call it only "
     "when the student asks to sync or check email; it does not answer questions about saved tasks.\n"
@@ -116,11 +118,11 @@ INSTRUCTIONS = (
     "with the buttons. If a tool returns needs_date or needs_availability, ask the student that one "
     "question and stop. If the student states a task or due date that retrieve_context does not return, "
     "say it is not in their saved tasks; do not add it unless they ask. Always reply briefly in English and keep task titles as they are."
-)
+    )
 
 
 def build_agent(model) -> Agent:
-    agent = Agent(model, deps_type=Workflow, instructions=INSTRUCTIONS, retries=0)
+    agent = Agent(model, deps_type=Workflow, instructions=instructions(), retries=0)
 
     @agent.tool
     def list_gmail_messages(ctx: RunContext[Workflow], query: str = "", limit: int = 10) -> dict:
@@ -288,7 +290,7 @@ def finish(turn: Turn, message: str) -> Turn:
                          "From your saved tasks:\n" + turn.text)
     elif turn.error:
         turn.text = ERRORS[turn.error]
-    elif mentioned_dates(turn.text) - {DEMO_DATE} or re.search(STATE_CLAIM, turn.text, re.I):
+    elif mentioned_dates(turn.text) - {current_date()} or re.search(STATE_CLAIM, turn.text, re.I):
         turn.check = "blocked"
         turn.text = "I can only state dates from your saved tasks. Ask about your tasks, add one, or plan study time."
     if not turn.text.strip():

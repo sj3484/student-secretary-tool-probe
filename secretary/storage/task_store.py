@@ -10,7 +10,7 @@ from typing import Literal
 
 from secretary.config import (
     DEFAULT_START,
-    DEMO_DATE,
+    current_date,
     MAX_DAILY_STUDY_MINUTES,
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
@@ -202,10 +202,11 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     }
 
 
-def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] | None:
+def period_range(period: Period, today: date | None = None) -> tuple[date, date] | None:
     """Start and exclusive end of a period (weeks start on Monday); None for "all"."""
     if period == "all":
         return None
+    today = today or current_date()
     start = today - timedelta(days=today.weekday())
     end = start + timedelta(days=7)
     if period == "today":
@@ -221,7 +222,7 @@ def period_range(period: Period, today: date = DEMO_DATE) -> tuple[date, date] |
 def list_tasks(
     path: Path,
     period: Period = "all",
-    today: date = DEMO_DATE,
+    today: date | None = None,
     *,
     include_completed: bool = True,
     categories: tuple[str, ...] | None = None,

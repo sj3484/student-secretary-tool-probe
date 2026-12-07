@@ -40,7 +40,7 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
 - **Agent** `secretary/agent/`: `tools.py` (the five tools), `secretary_agent.py` (loop, app rules, sync, replies), `planner.py` (deterministic scheduling, conflict detection, revisions), `guardrails.py` (output checks). Pydantic AI with Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite`). Per chat turn at most 8 requests, 30 tool calls, 60 seconds; per sync 10, 80, 120 seconds.
 - **Data** `secretary/sources/` → `secretary/processing/` → `secretary/storage/task_store.py` (SQLite: tasks, plans, steps, preferences, corrections, seen_messages, sync_state, activity).
 - Scheduling: earliest deadline first, over a day, the weekend, or a week; a block is never placed after its due date; steps or an estimate (the student's own > median of finished tasks in the same category > 60 minutes); protected times kept free; at most 8 hours a day.
-- The demo reference date is fixed at 2026-12-04.
+- "Today" is the real New York date and time (`config.current_date()` / `current_time()`); `STUDENT_SECRETARY_TODAY=2026-12-04` fixes the demo day (the tests fix `2026-12-04T08:00`). A plan never starts at a time that has already passed today.
 
 ## Running on Windows
 

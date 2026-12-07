@@ -3,7 +3,7 @@
 import re
 from datetime import date, timedelta
 
-from secretary.config import DEMO_DATE
+from secretary.config import current_date
 from secretary.storage.task_store import period_range
 
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
@@ -114,10 +114,10 @@ def explicit_due_date(text: str) -> date | None:
 def named_dates(text: str) -> set[date | None]:
     """Calendar dates and weekdays ("Friday", "next Monday") in the student's message."""
     dates = mentioned_dates(text)
-    monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
+    monday = current_date() - timedelta(days=current_date().weekday())
     for week, weekday in re.findall(WEEKDAY_DATE, text, re.I):
         offset = WEEKDAYS.index(weekday.lower())
-        if week.lower() == "next" or (not week and offset < DEMO_DATE.weekday()):
+        if week.lower() == "next" or (not week and offset < current_date().weekday()):
             offset += 7
         dates.add(monday + timedelta(days=offset))
     return dates
@@ -129,7 +129,7 @@ def mentioned_dates(text: str) -> set[date | None]:
 
     def add(year, month, day):
         try:
-            found.add(date(int(year or DEMO_DATE.year), int(month), int(day)))
+            found.add(date(int(year or current_date().year), int(month), int(day)))
         except ValueError:
             found.add(None)
 
