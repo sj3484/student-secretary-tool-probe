@@ -15,7 +15,6 @@ from secretary.config import (
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
-from secretary.processing.courses import assignment_title, clean_course, course_key, display_title, prepare_task, task_course, split_course_title as split_course_title_for_storage
 from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes, title_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
@@ -119,7 +118,6 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
-    connection.execute("CREATE TABLE IF NOT EXISTS task_separations (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b))")
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
     if not set(ADDED_COLUMNS).issubset(columns):
         with connection:
@@ -133,7 +131,6 @@ def open_tasks(path: Path) -> sqlite3.Connection:
 
 # Columns added after the first version; older databases gain them on open.
 ADDED_COLUMNS = {
-    "course": "TEXT",
     "source_url": "TEXT",
     "source_due": "TEXT",
     "completed": "INTEGER NOT NULL DEFAULT 0",
@@ -150,7 +147,7 @@ ADDED_COLUMNS = {
     "duplicate_of": "TEXT",  # the saved task a "Possible duplicate" note means, until the student answers
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
-RECORD_DEFAULTS = {"course": None, "source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
+RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
                    "source_sender": None, "source_received": None, "duplicate_of": None}
 
 
@@ -161,43 +158,40 @@ def import_records(path: Path, records: list[dict]) -> int:
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
                                category, link, review, source_title, extracted_by, source_sender, source_received,
-                               duplicate_of, course)
+                               duplicate_of)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
                     :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received,
-                    :duplicate_of, :course)
+                    :duplicate_of)
             ON CONFLICT(source_id) DO NOTHING
             """,
-            [{**RECORD_DEFAULTS, "source_title": record["title"], **prepare_task(record)} for record in records],
+            [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
         )
         return connection.total_changes
 
 
-def save_manual_task(path: Path, title: str, due: date, *, course: str | None = None) -> dict:
+def save_manual_task(path: Path, title: str, due: date) -> dict:
     """Insert one chat task. A retry with the same title and date is safe."""
     title = " ".join(title.split())
     if not 1 <= len(title) <= 160:
         raise ValueError("Task title must have 1 to 160 characters.")
 
-    course = clean_course(course) or task_course({"title": title})
     deadline = due.isoformat()
-    scope = f"{course_key(course)}:" if course else ""
-    source_id = f"manual:{deadline}:{scope}{title.casefold()}"
+    source_id = f"manual:{deadline}:{title.casefold()}"
     with closing(open_tasks(path)) as connection, connection:
         # Serialise the duplicate check with the insert across chat turns/sessions.
         connection.execute("BEGIN IMMEDIATE")
         existing = next((row for row in connection.execute(
-            "SELECT title, due, course, source_subject FROM tasks WHERE due = ? AND deleted = 0", (deadline,)
-        ) if course and title_key(row["title"]) == title_key(title)
-            and course_key(task_course(dict(row))) == course_key(course)), None)
+            "SELECT title, due FROM tasks WHERE due = ? AND deleted = 0", (deadline,)
+        ) if title_key(row["title"]) == title_key(title)), None)
         if existing is not None:
             return {"status": "already_exists", **dict(existing)}
         cursor = connection.execute(
             """
-            INSERT INTO tasks (source_id, source_subject, excerpt, title, due, course)
-            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?, ?)
-            ON CONFLICT(source_id) DO UPDATE SET deleted = 0 WHERE deleted = 1 AND duplicate_of IS NULL
+            INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
+            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?)
+            ON CONFLICT(source_id) DO UPDATE SET deleted = 0 WHERE deleted = 1
             """,
-            (source_id, title, deadline, course),
+            (source_id, title, deadline),
         )
         saved = connection.execute(
             "SELECT title, due FROM tasks WHERE source_id = ?", (source_id,)
@@ -234,7 +228,7 @@ def list_tasks(
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of, course "
+        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of "
         "FROM tasks"
     )
     filters = ["deleted = 0"]
@@ -295,7 +289,8 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
     deadline = due.isoformat()
     source_id = task["source_id"]
     updated_id = source_id
-    # Retain the task ID so course labels, steps, and duplicate links stay attached.
+    if source_id.startswith("manual:"):
+        updated_id = f"manual:{deadline}:{task['title'].casefold()}"
     # A date set by the student or by a later notice settles any date question; link warnings stay.
     notes = [note for note in split_notes(task.get("review")) if not note.startswith(DATE_NOTES)]
     with closing(open_tasks(path)) as connection, connection:
@@ -327,15 +322,14 @@ def study_snapshot(connection: sqlite3.Connection) -> list[list]:
     Rows are [source_id, title, due, inputs as JSON]. Any change to them marks a draft stale on confirm.
     """
     rows = connection.execute(
-        "SELECT source_id, title, due, estimate_minutes, course FROM tasks WHERE completed = 0 AND deleted = 0 "
+        "SELECT source_id, title, due, estimate_minutes FROM tasks WHERE completed = 0 AND deleted = 0 "
         f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
         STUDY_CATEGORIES,
     ).fetchall()
     steps = open_steps(connection)
     snapshot = [
         [row["source_id"], row["title"], row["due"],
-         json.dumps({"estimate": row["estimate_minutes"], "steps": steps.get(row["source_id"], []),
-                     **({"course": row["course"]} if row["course"] else {})})]
+         json.dumps({"estimate": row["estimate_minutes"], "steps": steps.get(row["source_id"], [])})]
         for row in rows
     ]
     snapshot.append(["~preferences", "Study preferences", None, json.dumps(read_preferences(connection), sort_keys=True)])
@@ -353,7 +347,7 @@ def planning_inputs(path: Path) -> dict:
     """One consistent read of what the planner needs, with the snapshot to save alongside the draft."""
     with closing(open_tasks(path)) as connection:
         query = (
-            "SELECT source_id, title, due, category, estimate_minutes, course FROM tasks WHERE completed = 0 AND deleted = 0 "
+            "SELECT source_id, title, due, category, estimate_minutes FROM tasks WHERE completed = 0 AND deleted = 0 "
             f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))}) ORDER BY due IS NULL, due, title"
         )
         tasks = [dict(row) for row in connection.execute(query, STUDY_CATEGORIES)]
@@ -364,7 +358,7 @@ def planning_inputs(path: Path) -> dict:
             )
         ]
         return {
-            "tasks": [{**t, "title": display_title(t)} for t in tasks],
+            "tasks": tasks,
             "steps": open_steps(connection),
             "history": history,
             "preferences": read_preferences(connection),
@@ -600,35 +594,39 @@ def correct_task(path: Path, task: dict, *, title: str | None = None, category: 
 
 # Possible duplicates: the student says once whether two senders' same-title tasks are one task.
 def resolve_duplicate(path: Path, task: dict, *, same: bool) -> dict:
-    """Settle a duplicate, retaining task-level decisions even when no sender is known."""
-    with closing(open_tasks(path)) as connection:
+    """Settle a "Possible duplicate" task and remember the answer for its two senders.
+
+    same=True merges it into the saved task it may repeat: that task keeps the newer email's date and the
+    flagged copy is deleted. same=False keeps both and clears the flag. Either way, the two senders are
+    remembered (unless one is unknown or a platform), so their later notices are merged or kept apart
+    without asking. Returns {"status": "merged" | "kept" | "changed", "title", "due", "remembered"}."""
+    with closing(open_tasks(path)) as connection, connection:
         row = connection.execute(
-            "SELECT * FROM tasks WHERE source_id = ? AND deleted = 0 AND review IS ?",
-            (task["source_id"], task["review"]),
+            "SELECT * FROM tasks WHERE source_id = ? AND deleted = 0 AND review IS ?", (task["source_id"], task["review"])
         ).fetchone()
         if row is None:
             return {"status": "changed"}
-        other = connection.execute("SELECT * FROM tasks WHERE source_id = ? AND deleted = 0",
-                                   (row["duplicate_of"],)).fetchone() if row["duplicate_of"] else None
+        other = connection.execute(
+            "SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (row["duplicate_of"],)
+        ).fetchone() if row["duplicate_of"] else None
         pair = answer_pair(dict(row), dict(other)) if other is not None else None
-    if same and other is not None:
-        result = merge_duplicate_task(path, row["source_id"], other["source_id"], newer_date=True)
-        if result["status"] != "merged":
-            return {"status": "changed"}
-    else:
+        if pair:
+            connection.execute(
+                "INSERT INTO sender_answers (a, b, same) VALUES (?, ?, ?) "
+                "ON CONFLICT(a, b) DO UPDATE SET same = excluded.same",
+                (*pair, int(same)),
+            )
+        if same and other is not None:
+            due = row["due"] if row["due"] and is_newer(dict(row), dict(other)) else other["due"] or row["due"]
+            connection.execute("UPDATE tasks SET due = ? WHERE source_id = ?", (due, other["source_id"]))
+            connection.execute("UPDATE tasks SET deleted = 1 WHERE source_id = ?", (row["source_id"],))
+            return {"status": "merged", "title": other["title"], "due": due, "remembered": pair}
         notes = [n for n in split_notes(row["review"]) if not n.startswith("Possible duplicate")]
-        with closing(open_tasks(path)) as connection, connection:
-            connection.execute("UPDATE tasks SET review = ?, duplicate_of = NULL WHERE source_id = ?",
-                               ("; ".join(notes) or None, row["source_id"]))
-            if other is not None:
-                connection.execute("INSERT OR IGNORE INTO task_separations (a, b) VALUES (?, ?)",
-                                   tuple(sorted((row["source_id"], other["source_id"]))))
-        result = {"status": "kept", "title": row["title"], "due": row["due"]}
-    if pair:
-        with closing(open_tasks(path)) as connection, connection:
-            connection.execute("INSERT INTO sender_answers (a, b, same) VALUES (?, ?, ?) "
-                               "ON CONFLICT(a, b) DO UPDATE SET same = excluded.same", (*pair, int(same)))
-    return {**result, "remembered": pair}
+        connection.execute(
+            "UPDATE tasks SET review = ?, duplicate_of = NULL WHERE source_id = ?",
+            ("; ".join(notes) or None, row["source_id"]),
+        )
+        return {"status": "kept", "title": row["title"], "due": row["due"], "remembered": pair}
 
 
 def load_sender_answers(path: Path) -> dict[tuple[str, str], bool]:
@@ -698,98 +696,3 @@ def recent_activity(path: Path, limit: int = 200) -> list[dict]:
     with closing(open_tasks(path)) as connection:
         return [dict(row) for row in connection.execute(
             "SELECT id, at, kind, text FROM activity ORDER BY id DESC LIMIT ?", (limit,))]
-
-
-def merge_duplicate_task(path: Path, source_id: str, target_id: str, *, newer_date: bool = False) -> dict:
-    """Keep one task and hide its duplicate, preserving completion, steps and both source rows."""
-    if source_id == target_id:
-        return {"status": "changed"}
-    with closing(open_tasks(path)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        rows = {r["source_id"]: dict(r) for r in connection.execute(
-            "SELECT * FROM tasks WHERE source_id IN (?, ?) AND deleted = 0", (source_id, target_id))}
-        if len(rows) != 2:
-            return {"status": "changed"}
-        source, target = rows[source_id], rows[target_id]
-        courses = course_key(task_course(source)), course_key(task_course(target))
-        if all(courses) and courses[0] != courses[1]:
-            return {"status": "different_courses"}
-        course = task_course(target) or task_course(source)
-        due = source["due"] if newer_date and source["due"] and is_newer(source, target) else target["due"] or source["due"]
-        notes = [n for n in split_notes(target["review"]) if not n.startswith("Possible duplicate")]
-        connection.execute(
-            "UPDATE tasks SET completed = ?, course = ?, due = ?, review = ?, duplicate_of = NULL, "
-            "estimate_minutes = COALESCE(estimate_minutes, ?), actual_minutes = COALESCE(actual_minutes, ?), "
-            "source_url = COALESCE(source_url, ?) WHERE source_id = ?",
-            (int(source["completed"] or target["completed"]), course, due, "; ".join(notes) or None,
-             source["estimate_minutes"], source["actual_minutes"], source["source_url"], target_id),
-        )
-        # Keep the deleted source as an import marker; it cannot reappear on a later sync.
-        connection.execute("UPDATE tasks SET deleted = 1, duplicate_of = ? WHERE source_id = ?", (target_id, source_id))
-        connection.execute("UPDATE tasks SET duplicate_of = ? WHERE duplicate_of = ? AND deleted = 0", (target_id, source_id))
-        existing = {r[0] for r in connection.execute("SELECT title FROM steps WHERE source_id = ?", (target_id,))}
-        for step in connection.execute("SELECT id, title FROM steps WHERE source_id = ?", (source_id,)).fetchall():
-            if step["title"] not in existing:
-                connection.execute("UPDATE steps SET source_id = ? WHERE id = ?", (target_id, step["id"]))
-                existing.add(step["title"])
-        return {"status": "merged", "title": display_title({**target, "course": course}), "due": due}
-
-
-def set_task_course(path: Path, task: dict, course: str | None) -> bool:
-    course = clean_course(course) or ""
-    with closing(open_tasks(path)) as connection, connection:
-        result = connection.execute("UPDATE tasks SET course = ? WHERE source_id = ? AND deleted = 0 AND course IS ?",
-                                    (course, task["source_id"], task.get("course")))
-        return result.rowcount == 1
-
-
-def reconcile_task_duplicates(path: Path) -> dict:
-    """Backfill explicit course evidence; merge only same-course, same-date duplicates.
-
-    Unknown courses are never inferred from a matching homework number or date. Ambiguous rows
-    remain visible with a per-task confirmation link. No model or external service is called.
-    """
-    with closing(open_tasks(path)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        apart = {frozenset(r) for r in connection.execute("SELECT a, b FROM task_separations")}
-        rows = connection.execute("SELECT * FROM tasks WHERE deleted = 0").fetchall()
-        for row in rows:
-            task = dict(row)
-            course = "" if task.get("course") == "" else task_course(task)
-            title = assignment_title(task["title"]) if not split_course_title_for_storage(task["title"])[0] else task["title"]
-            if course != task.get("course") or title != task["title"]:
-                connection.execute("UPDATE tasks SET course = ?, title = ? WHERE source_id = ?", (course, title, task["source_id"]))
-    groups: dict[tuple[str, str, str], list[dict]] = {}
-    for task in list_tasks(path):
-        if course := course_key(task.get("course")):
-            if task["due"]:
-                groups.setdefault((course, title_key(task["title"]), task["due"]), []).append(task)
-    merged = 0
-    for group in groups.values():
-        # Prefer an email source for its evidence and link, without losing a completed state.
-        group.sort(key=lambda t: (not t["source_id"].startswith("gmail:"), t["source_id"]))
-        for task in group[1:]:
-            if frozenset((task["source_id"], group[0]["source_id"])) in apart:
-                continue
-            merged += merge_duplicate_task(path, task["source_id"], group[0]["source_id"])["status"] == "merged"
-    tasks = list_tasks(path, include_completed=False)
-    by_name: dict[str, list[dict]] = {}
-    for task in tasks:
-        by_name.setdefault(title_key(task["title"]), []).append(task)
-    with closing(open_tasks(path)) as connection, connection:
-        apart = {frozenset(r) for r in connection.execute("SELECT a, b FROM task_separations")}
-        ambiguous = 0
-        for task in tasks:
-            other = next((t for t in by_name[title_key(task["title"])] if t["source_id"] != task["source_id"]
-                          and frozenset((task["source_id"], t["source_id"])) not in apart
-                          and not (task.get("course") and t.get("course")
-                                   and course_key(task["course"]) != course_key(t["course"]))), None)
-            notes = [n for n in split_notes(task["review"]) if not n.startswith("Possible duplicate")]
-            if other:
-                notes.append(f"Possible duplicate: {display_title(other)} (due {other['due'] or 'not set'}); confirm the course and task")
-                ambiguous += 1
-            review, duplicate = "; ".join(notes) or None, other["source_id"] if other else None
-            if review != task["review"] or duplicate != task["duplicate_of"]:
-                connection.execute("UPDATE tasks SET review = ?, duplicate_of = ? WHERE source_id = ? AND deleted = 0 AND review IS ?",
-                                   (review, duplicate, task["source_id"], task["review"]))
-    return {"merged": merged, "needs_confirmation": ambiguous}

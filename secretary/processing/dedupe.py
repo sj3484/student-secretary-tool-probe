@@ -24,8 +24,6 @@ professor count as one source too. A platform sender is never remembered this wa
 
 import re
 
-from secretary.processing.courses import assignment_title, course_key, task_course
-
 ALIASES = [
     (r"\bhw\b", "homework"), (r"\bpset\b|\bps\b", "problem set"), (r"\bproj\b", "project"),
     (r"\bassn\b|\basgmt\b", "assignment"), (r"\bmidterm exam\b", "midterm"), (r"\bfinal exam\b", "final"),
@@ -39,7 +37,7 @@ CHANGE_WORDS = r"\b(?:extend(?:ed|s)?|extension|postpone[ds]?|delay(?:ed|s)?|pus
 def title_key(title: str) -> str:
     """Normalized title used to recognize the same task across notices and sources."""
     # Letters and digits apart first, so "HW3" reads like "HW 3" and becomes "homework 3".
-    key = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", assignment_title(title).casefold())
+    key = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", title.casefold())
     for pattern, word in ALIASES:
         key = re.sub(pattern, word, key)
     key = re.sub(r"[#№]", " ", key)
@@ -75,7 +73,7 @@ def is_platform(address: str) -> bool:
 
 def source_scope(task: dict) -> str:
     """What a student's fix to this task is tied to: its course, else its sender, else nothing."""
-    return course_key(task_course(task)) or sender_address(task.get("source_sender"))
+    return course_of(task.get("source_subject")) or sender_address(task.get("source_sender"))
 
 
 def correction_key(task: dict) -> str:
@@ -95,11 +93,9 @@ def same_source(record: dict, existing: dict, answers: "Answers | None" = None) 
     """Both notices come from one source: the same course when both subjects name one, else the same
     personal sender (not a platform that serves many courses), or the sample inbox. Two Gmail notices
     without a known sender are not assumed to share one."""
-    courses = course_key(task_course(record)), course_key(task_course(existing))
+    courses = course_of(record.get("source_subject")), course_of(existing.get("source_subject"))
     if all(courses):
         return courses[0] == courses[1]
-    if any(courses):
-        return False  # One unknown course cannot be assumed to be the known one.
     mine, theirs = sender_address(record.get("source_sender")), sender_address(existing.get("source_sender"))
     if mine or theirs:
         return (mine == theirs or bool(answers and answers.same(mine, theirs))) and not is_platform(mine)
@@ -110,7 +106,7 @@ def same_source(record: dict, existing: dict, answers: "Answers | None" = None) 
 def known_apart(record: dict, existing: dict) -> bool:
     """Something says the two notices come from different sources: two different courses, two different
     senders, or a platform sender, which serves many courses."""
-    courses = course_key(task_course(record)), course_key(task_course(existing))
+    courses = course_of(record.get("source_subject")), course_of(existing.get("source_subject"))
     if all(courses):
         return courses[0] != courses[1]
     senders = sender_address(record.get("source_sender")), sender_address(existing.get("source_sender"))
@@ -209,31 +205,17 @@ def merge_records(
             known[key] = [record]
             fresh.append(record)
             continue
-        courses = [course_key(task_course(task)) for task in matches]
-        mine_course = course_key(task_course(record))
-        if mine_course and all(c and c != mine_course for c in courses):
-            matches.append(record)
-            fresh.append(record)
-            continue
         ours = [task for task in matches if same_source(record, task, memory)]
         # Tasks this notice may change: its own source's, else the one task nothing says is from elsewhere.
-        near = ours or [task for task in matches if not known_apart(record, task)
-                        and bool(task_course(task)) == bool(task_course(record))]
+        near = ours or [task for task in matches if not known_apart(record, task)]
         pool = near if ours or len(near) == 1 else []
-        if record["due"] is None and not pool:
-            other = matches[0]
-            record = add_note(record, f"Possible duplicate: {other['title']}; course not established; check")
-            record["duplicate_of"] = other["source_id"]
-            matches.append(record)
-            fresh.append(record)
-            continue
         if record["due"] is None:
             # A vaguer repeat, unless it hints that the date changed ("extended by two days").
             dated = [task for task in pool if task["due"] is not None]
             if dated and re.search(CHANGE_WORDS, record.get("excerpt") or "", re.I):
                 flag(dated[0], f"Date may have changed: “{(record.get('excerpt') or '')[:120]}”; check")
             continue
-        if any(task["due"] == record["due"] for task in ours):
+        if any(task["due"] == record["due"] for task in matches):
             continue  # A repeat.
         undated = [task for task in pool if task["due"] is None]
         if record.get("change") and pool or undated:

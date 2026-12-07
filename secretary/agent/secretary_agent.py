@@ -30,7 +30,6 @@ from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
     SLASH_DATE,
-    DOT_DATE,
     WEEKDAY_DATE,
     STATE_CLAIM,
     explicit_due_date,
@@ -191,7 +190,7 @@ ERRORS = {
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
     "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
-DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{DOT_DATE}|{WEEKDAY_DATE})[.!]?"
+DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE})[.!]?"
 
 
 def run_turn(
