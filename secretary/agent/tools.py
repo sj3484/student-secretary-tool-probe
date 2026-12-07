@@ -136,6 +136,7 @@ class Workflow:
     events: list[dict] = field(default_factory=list)
     calls: list[tuple[str, dict]] = field(default_factory=list)  # what the model asked for, with arguments
     lock: threading.Lock = field(default_factory=threading.Lock)
+    extraction_locks: dict[str, threading.Lock] = field(default_factory=dict)
 
     def log(self, tool: str, args: str, result: str) -> None:
         self.events.append({"tool": tool, "args": args, "result": result, "by": self.driver})
@@ -236,6 +237,14 @@ class Workflow:
         return {"status": "unknown_source", "detail": "List messages first, or use source_id 'chat' for a task the student typed."}
 
     def extract_email(self, source_id: str) -> dict:
+        # Agent tool calls can run concurrently. Keep the cache check and extraction
+        # together for one message, without blocking extraction of other messages.
+        with self.lock:
+            source_lock = self.extraction_locks.setdefault(source_id, threading.Lock())
+        with source_lock:
+            return self._extract_email(source_id)
+
+    def _extract_email(self, source_id: str) -> dict:
         if source_id in self.extracted:
             return self.extracted[source_id]
         message_id, subject, body = self.emails[source_id]
