@@ -545,6 +545,8 @@ def run_chat(question: str) -> tuple[str, str]:
             mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
             pending_plan=st.session_state.get("pending_plan", False),
+            pending_horizon=st.session_state.get("pending_plan_horizon"),
+            pending_start=st.session_state.get("pending_plan_start"),
         )
     finally:
         if session is not None:
@@ -566,6 +568,8 @@ def run_chat(question: str) -> tuple[str, str]:
     else:
         st.session_state.pop("pending_title", None)
     st.session_state["pending_plan"] = clarify.get("kind") == "availability"
+    st.session_state["pending_plan_horizon"] = clarify.get("horizon")
+    st.session_state["pending_plan_start"] = clarify.get("start_time")
     if turn.plan and turn.plan.get("status") == "draft":
         st.session_state["panel"] = "Plan"
     tools = list(dict.fromkeys(event["tool"] for event in turn.events))

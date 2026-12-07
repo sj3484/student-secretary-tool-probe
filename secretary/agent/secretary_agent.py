@@ -101,8 +101,8 @@ INSTRUCTIONS = (
     "4. retrieve_context(task_id, period) reads saved tasks, completion history, preferences, and plan "
     "conflicts. Call it before answering about tasks. For build_plan, first retrieve the task list "
     "and preferences by calling it without a task_id.\n"
-    "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, saturday, "
-    "sunday, weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
+    "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, any weekday "
+    "(Monday through Sunday), weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
     "words for their time, copied from the message (for example 'two hours', 'all day from 10:00').\n"
     "Workflows: a sync = list, then extract every message (you may call tools for several messages at "
     "once), then upsert every candidate. Finish saving the emails before retrieving planning context. "
@@ -200,6 +200,8 @@ def run_turn(
     mailbox: Mailbox | None = None,
     pending_title: str | None = None,
     pending_plan: bool = False,
+    pending_horizon: str | None = None,
+    pending_start: str | None = None,
     model="auto",
     extract_model="auto",
     screen_model="auto",
@@ -230,7 +232,9 @@ def run_turn(
         workflow.driver = "app"
         workflow.planning_authorized = True
         workflow.retrieve_context()
-        workflow.build_plan(parse_availability(message).get("day") or "weekend", message)
+        if pending_start and parse_availability(message).get("start_time") is None:
+            workflow.message = f"{message} from {pending_start}"
+        workflow.build_plan(pending_horizon or "weekend", message)
         return finish(Turn("", workflow), message)
 
     model = chat_model() if model == "auto" else model
@@ -238,7 +242,7 @@ def run_turn(
         return Turn(ERRORS["no_key"], workflow, error="no_key")
     context = (
         f"\nPending task waiting for a due date (data): {json.dumps(pending_title, ensure_ascii=False)}."
-        f"\nWaiting for the student's available time: {pending_plan}."
+        f"\nWaiting for the student's available time: {pending_plan}; requested horizon: {pending_horizon}."
         f"\nConnected mailbox: {mailbox.label if mailbox else 'none'}."
     )
     turn = Turn("", workflow, model=model_name(model))
@@ -264,7 +268,7 @@ def run_turn(
         workflow.driver = "app"
         if not workflow.planning_context_read:
             workflow.retrieve_context()
-        workflow.build_plan((parse_availability(message) or {}).get("day") or "weekend", "")
+        workflow.build_plan(pending_horizon or "weekend", "")
     return finish(turn, message)
 
 
