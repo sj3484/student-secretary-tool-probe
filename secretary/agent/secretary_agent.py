@@ -205,6 +205,10 @@ ERRORS = {
 REPLY_TIME = r"(?:,?\s+(?:at|by|before)?\s*(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|noon|midnight|end of (?:the )?day))?"
 DATE_REPLY = (rf"(?:(?:it'?s|on|due|by)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|"
               rf"{RELATIVE_DAY}|{ORDINAL_DAY}|\d{{1,2}}\.\d{{1,2}}){REPLY_TIME}[.!]?")
+# "approve", "Approve it", "Looks good, confirm it": a decision with nothing else in the message (PR #29).
+BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\s+good)[,.!\s]+)?(?:please\s+)?"
+                 r"(?:go\s+ahead\s+and\s+)?(?:confirm|approve|accept|reject|cancel)(?:\s+(?:it|this|that|that\s+one))?"
+                 r"(?:\s+please)?[.!\s]*")
 
 
 def run_turn(
@@ -231,7 +235,10 @@ def run_turn(
     # "Cancel my plan" asks to delete a confirmed plan, which chat cannot do: say how to change it instead.
     if PLAN_REMOVAL.match(" ".join(message.split())):
         return Turn(unsupported_change(message))
-    if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
+    # A quoted task title ("Add 'approve plan review' due Dec 10") is not a decision (PR #29).
+    unquoted = re.sub(r"(['\"“‘]).*?(['\"”’])", " ", message)
+    if (re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft|schedule)\b", unquoted, re.I)
+            or re.fullmatch(BARE_DECISION, message, re.I)):
         return Turn("Use the Approve or Reject button under the draft.")
     # Rule: chat cannot delete, rename, move, or complete saved tasks; say so instead of listing tasks.
     if not pending_plan and not planning_requested(message) and (refusal := unsupported_change(message)):
@@ -351,7 +358,7 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
     chat = [workflow.outcomes[c] for c, candidate in workflow.candidates.items()
             if candidate["kind"] == "chat" and c in workflow.outcomes]
     undated = [o["title"] for o in chat if o["status"] == "created" and o.get("due") is None]
-    waiting = [o["title"] for o in chat if o["status"] == "past_date" or o["title"] in undated]
+    waiting = [o["title"] for o in chat if o["status"] in ("past_date", "too_far") or o["title"] in undated]
     if waiting and workflow.clarify and workflow.clarify.get("kind") == "due_date":
         workflow.clarify = {"kind": "due_date", "title": waiting[0], **({"queue": waiting[1:]} if waiting[1:] else {})}
     for outcome in chat:
@@ -389,6 +396,8 @@ def describe_creation(outcome: dict) -> str:
         return f"{title} is already saved, due {outcome['due']}. If the date changed, edit it in Tasks."
     if status == "past_date":
         return f"{outcome['due']} has already passed, so {title} was not saved."
+    if status == "too_far":
+        return f"{outcome['due']} is more than a year away, so {title} was not saved."
     if outcome.get("due") is None:
         return f"{title} is already saved and still needs a due date; reply with one or set it in Tasks."
     action = {"created": "Added", "updated": "Updated", "flagged": "Flagged to check"}.get(status, "Already saved")

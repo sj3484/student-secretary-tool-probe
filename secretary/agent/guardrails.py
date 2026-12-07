@@ -16,7 +16,9 @@ DAY_MONTH_DATE = r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(MONTHS) + r")[a-z
 # "the 10th": that day of this month, or of next month once it has passed.
 ORDINAL_DAY = r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:" + "|".join(MONTHS) + r"))"
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-WEEKDAY_DATE = r"\b(this|next)?\s*(" + "|".join(WEEKDAYS) + r")\b"
+WEEKDAY_DATE = r"\b(this|next|last)?\s*(" + "|".join(WEEKDAYS) + r")\b"
+# Words a casual message may start with before the request ("yo add ...", "ugh can u ..."). From PR #29.
+OPENER = r"(?:(?:yo|hey|hi|hello|ok(?:ay)?|um+|uh+|ugh|so|oh|well)[\s,!.]+)*"
 PERIOD_WORDS = {"today": "today", "this_week": "this week", "next_week": "next week", "this_month": "this month"}
 # Words that say nothing about which task the student means.
 FILLER = frozenset(
@@ -27,7 +29,8 @@ FILLER = frozenset(
 )
 STATE_CLAIM = (
     r"\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+"
-    r"(?:added|created|confirmed|scheduled|completed|deleted)\b"
+    r"(?:added|created|confirmed|approved|rejected|cancell?ed|scheduled|completed|deleted|removed|saved|updated|"
+    r"changed|moved|sent|emailed)\b"
 )
 EMAIL_TARGET = r"(?:e-?mails?|mail(?:box)?|inbox|gmail)"
 EMAIL_ACTION = (
@@ -39,10 +42,10 @@ EMAIL_ACTION_FORM = (
     r"fetch(?:ing)?|pull(?:ing)?|search(?:ing)?|open(?:ing)?|"
     r"look(?:ing)?\s+(?:at|through)|go(?:ing)?\s+through)"
 )
-TASK_ACTION = r"(?:add|create|put|remind\s+me)"
+TASK_ACTION = r"(?:add|create|put|remind\s+me)(?!-)"  # not "add-on"
 TASK_REQUEST = re.compile(
-    rf"^(?:please[\s,]+)?(?:"
-    rf"(?:(?:can|could|would|will)\s+you\s+(?:please[\s,]+)?|"
+    rf"^{OPENER}(?:(?:please|pls|plz)[\s,]+)?(?:"
+    rf"(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please[\s,]+)?(?:just\s+)?|"
     rf"(?:i(?:['’]d|\s+would)\s+like|i\s+(?:want|need))\s+you\s+to\s+)?{TASK_ACTION}|"
     r"would\s+you\s+mind\s+(?:adding|creating|putting|reminding\s+me))\b",
     re.I,
@@ -257,9 +260,9 @@ def email_sync_requested(text: str) -> bool:
 
 # Due dates a student types that the other patterns miss: today, tonight, tomorrow, the day after
 # tomorrow, and a dotted month.day after "due/by/on" ("due 12.9"; a bare "3.5" may be a version or a score).
-RELATIVE_DAY = r"\b(?:(?:the\s+)?day\s+after\s+tomorrow|tomorrow|tonight|today)\b(?!['’]s)"
+RELATIVE_DAY = r"\b(?:(?:the\s+)?day\s+after\s+tomorrow|tomorrow|tonight|today|yesterday)\b(?!['’]s)"
 DOT_DATE = r"(?:\b(?:due|by|on|before)\s+|^\s*)(\d{1,2})\.(\d{1,2})(?![\d.])"
-RELATIVE_OFFSETS = {"today": 0, "tonight": 0, "tomorrow": 1}
+RELATIVE_OFFSETS = {"today": 0, "tonight": 0, "tomorrow": 1, "yesterday": -1}
 
 
 def explicit_due_date(text: str) -> date | None:
@@ -311,6 +314,8 @@ def named_dates(text: str) -> set[date | None]:
         offset = WEEKDAYS.index(weekday.lower())
         if week.lower() == "next" or (not week and offset < current_date().weekday()):
             offset += 7
+        elif week.lower() == "last" and offset >= current_date().weekday():  # "last Friday": the latest one before today
+            offset -= 7
         dates.add(monday + timedelta(days=offset))
     return dates
 
@@ -441,8 +446,12 @@ def render_lookup(lookup: dict, message: str = "") -> str:
             return "\n".join([f"Due {day.isoformat()}:", *rows])
         if not lead:  # "What's due tomorrow?" with nothing due then: say so before the list.
             lead = [f"Nothing in your saved open tasks is due {day.isoformat()}."]
+    if re.search(r"\b(?:overdue|past\s+due|late)\b", message, re.I):  # "Is X still overdue?": answer that first
+        today = current_date().isoformat()
+        late = [f"{row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] < today]
+        lead = [*lead, f"Overdue: {', '.join(late)}." if late else "None of these open tasks is overdue."]
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
-    pending = ", ".join(row["title"] for row in lookup["needs_review"])
+    pending =", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
     if re.search(r"\bhow many\b", message, re.I):
         count = len(lookup["dated"]) + len(lookup["needs_review"])
