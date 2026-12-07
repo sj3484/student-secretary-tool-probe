@@ -15,7 +15,7 @@ from secretary.config import (
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
-from secretary.processing.dedupe import correction_key
+from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -78,6 +78,17 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
+    # The student's answers to "Possible duplicate": two senders (sorted) teach the same course, or not.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sender_answers (
+          a TEXT NOT NULL,
+          b TEXT NOT NULL,
+          same INTEGER NOT NULL,
+          PRIMARY KEY (a, b)
+        )
+        """
+    )
     # Every Gmail message the app has read, with what came of it, so a check only processes new mail
     # and the student can see which emails produced no task.
     connection.execute(
@@ -133,10 +144,11 @@ ADDED_COLUMNS = {
     "extracted_by": "TEXT NOT NULL DEFAULT 'rules'",  # rules (regex or schedule parser) or model (Gemini, verified)
     "source_sender": "TEXT",  # an email task's From header; tells one course's notices from another's
     "source_received": "INTEGER",  # when that email arrived (Unix seconds), so the newer notice wins
+    "duplicate_of": "TEXT",  # the saved task a "Possible duplicate" note means, until the student answers
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
 RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
-                   "source_sender": None, "source_received": None}
+                   "source_sender": None, "source_received": None, "duplicate_of": None}
 
 
 def import_records(path: Path, records: list[dict]) -> int:
@@ -145,9 +157,11 @@ def import_records(path: Path, records: list[dict]) -> int:
         connection.executemany(
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
-                               category, link, review, source_title, extracted_by, source_sender, source_received)
+                               category, link, review, source_title, extracted_by, source_sender, source_received,
+                               duplicate_of)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
-                    :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received)
+                    :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received,
+                    :duplicate_of)
             ON CONFLICT(source_id) DO NOTHING
             """,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
@@ -207,7 +221,8 @@ def list_tasks(
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received FROM tasks"
+        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of "
+        "FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -270,7 +285,7 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
     if source_id.startswith("manual:"):
         updated_id = f"manual:{deadline}:{task['title'].casefold()}"
     # A date set by the student or by a later notice settles any date question; link warnings stay.
-    notes = [note for note in (task.get("review") or "").split("; ") if note and not note.startswith(DATE_NOTES)]
+    notes = [note for note in split_notes(task.get("review")) if not note.startswith(DATE_NOTES)]
     with closing(open_tasks(path)) as connection, connection:
         result = connection.execute(
             "UPDATE OR IGNORE tasks SET source_id = ?, due = ?, review = ? WHERE source_id = ? AND due IS ?",
@@ -289,7 +304,7 @@ def add_task_note(path: Path, source_id: str, note: str) -> bool:
         row = connection.execute("SELECT review FROM tasks WHERE source_id = ?", (source_id,)).fetchone()
         if row is None:
             return False
-        notes = [n for n in (row["review"] or "").split("; ") if n and n != note]
+        notes = [n for n in split_notes(row["review"]) if n != note]
         connection.execute("UPDATE tasks SET review = ? WHERE source_id = ?", ("; ".join([*notes, note]), source_id))
         return True
 
@@ -568,6 +583,53 @@ def correct_task(path: Path, task: dict, *, title: str | None = None, category: 
                 (key, new_title, new_category),
             )
         return True
+
+
+# Possible duplicates: the student says once whether two senders' same-title tasks are one task.
+def resolve_duplicate(path: Path, task: dict, *, same: bool) -> dict:
+    """Settle a "Possible duplicate" task and remember the answer for its two senders.
+
+    same=True merges it into the saved task it may repeat: that task keeps the newer email's date and the
+    flagged copy is deleted. same=False keeps both and clears the flag. Either way, the two senders are
+    remembered (unless one is unknown or a platform), so their later notices are merged or kept apart
+    without asking. Returns {"status": "merged" | "kept" | "changed", "title", "due", "remembered"}."""
+    with closing(open_tasks(path)) as connection, connection:
+        row = connection.execute(
+            "SELECT * FROM tasks WHERE source_id = ? AND deleted = 0 AND review IS ?", (task["source_id"], task["review"])
+        ).fetchone()
+        if row is None:
+            return {"status": "changed"}
+        other = connection.execute(
+            "SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (row["duplicate_of"],)
+        ).fetchone() if row["duplicate_of"] else None
+        pair = answer_pair(dict(row), dict(other)) if other is not None else None
+        if pair:
+            connection.execute(
+                "INSERT INTO sender_answers (a, b, same) VALUES (?, ?, ?) "
+                "ON CONFLICT(a, b) DO UPDATE SET same = excluded.same",
+                (*pair, int(same)),
+            )
+        if same and other is not None:
+            due = row["due"] if row["due"] and is_newer(dict(row), dict(other)) else other["due"] or row["due"]
+            connection.execute("UPDATE tasks SET due = ? WHERE source_id = ?", (due, other["source_id"]))
+            connection.execute("UPDATE tasks SET deleted = 1 WHERE source_id = ?", (row["source_id"],))
+            return {"status": "merged", "title": other["title"], "due": due, "remembered": pair}
+        notes = [n for n in split_notes(row["review"]) if not n.startswith("Possible duplicate")]
+        connection.execute(
+            "UPDATE tasks SET review = ?, duplicate_of = NULL WHERE source_id = ?",
+            ("; ".join(notes) or None, row["source_id"]),
+        )
+        return {"status": "kept", "title": row["title"], "due": row["due"], "remembered": pair}
+
+
+def load_sender_answers(path: Path) -> dict[tuple[str, str], bool]:
+    with closing(open_tasks(path)) as connection:
+        return {(r["a"], r["b"]): bool(r["same"]) for r in connection.execute("SELECT a, b, same FROM sender_answers")}
+
+
+def forget_sender_answer(path: Path, a: str, b: str) -> bool:
+    with closing(open_tasks(path)) as connection, connection:
+        return connection.execute("DELETE FROM sender_answers WHERE a = ? AND b = ?", (a, b)).rowcount == 1
 
 
 def load_corrections(path: Path) -> dict[str, dict]:

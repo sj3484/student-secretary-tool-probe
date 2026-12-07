@@ -8,7 +8,14 @@ from datetime import date
 from pathlib import Path
 
 from secretary.processing.dedupe import apply_corrections, merge_records
-from secretary.storage.task_store import add_task_note, import_records, list_tasks, load_corrections, update_task_due
+from secretary.storage.task_store import (
+    add_task_note,
+    import_records,
+    list_tasks,
+    load_corrections,
+    load_sender_answers,
+    update_task_due,
+)
 
 
 def save_merged(database: Path, records: list[dict]) -> int:
@@ -22,7 +29,9 @@ def save_merged(database: Path, records: list[dict]) -> int:
     # Rows already saved under the same source go straight to storage, where they are skipped.
     known = [record for record in records if record["source_id"] in saved_ids]
     notes: list[tuple[dict, str]] = []
-    fresh, updates = merge_records([r for r in records if r["source_id"] not in saved_ids], saved, notes)
+    fresh, updates = merge_records(
+        [r for r in records if r["source_id"] not in saved_ids], saved, notes, load_sender_answers(database)
+    )
     changed = import_records(database, known + fresh)
     changed += sum(update_task_due(database, task, date.fromisoformat(due)) for task, due in updates)
     for task, note in notes:  # After the date updates, which clear older date notes.

@@ -16,7 +16,7 @@ from secretary.processing.dedupe import apply_corrections, correction_key, merge
 from secretary.processing.email_parser import strip_quoted
 from secretary.processing.llm_extractor import extract_with_model
 from secretary.sources.gmail import plain_text, read_messages
-from secretary.storage.task_store import list_tasks
+from secretary.storage.task_store import list_tasks, load_sender_answers, resolve_duplicate
 from tests.test_gmail_check import DAY, NOW, FakeGmail
 from tests.test_llm_extractor import scripted, task
 
@@ -157,6 +157,74 @@ class CrossCourseTest(unittest.TestCase):
         self.assertEqual([r["title"] for r in renamed], ["Databases HW 3", "HW 3"])
         # A fix saved before fixes were tied to a source still applies by title.
         self.assertEqual(apply_corrections([other], {"homework 3": fix})[0]["title"], "Databases HW 3")
+
+
+PROF, TA, TA2 = "Prof. Lee <lee@cs.columbia.edu>", "TA Kim <kim@columbia.edu>", "TA Ray <ray@columbia.edu>"
+
+
+class RememberedAnswerTest(Sync):
+    """The student answers a possible duplicate once; later notices from the same two senders follow it."""
+
+    def flagged(self):
+        return next(t for t in list_tasks(self.database) if t["duplicate_of"])
+
+    def first_two(self):
+        self.sync(DatedGmail({"a": ("Lab", "HW 3 is due Dec 11.", PROF)}, {"a": NOW - 3 * DAY}))
+        self.sync(DatedGmail({"b": ("Reminder", "HW 3 is due Dec 12.", TA)}, {"b": NOW - 2 * DAY}))
+        self.assertIn("Possible duplicate", self.flagged()["review"])
+
+    def test_same_task_merges_and_later_notices_from_either_sender_update_it(self):
+        self.first_two()
+        result = resolve_duplicate(self.database, self.flagged(), same=True)
+        self.assertEqual((result["status"], result["due"]), ("merged", "2026-12-12"))  # the newer email's date
+        self.assertEqual(load_sender_answers(self.database), {("kim@columbia.edu", "lee@cs.columbia.edu"): True})
+        self.sync(DatedGmail({"c": ("Update", "HW 3 was moved to Dec 15.", TA)}, {"c": NOW - DAY}))
+        [(title, due, review)] = self.tasks()
+        self.assertEqual((title, due), ("HW 3", "2026-12-15"))
+        self.assertNotIn("Possible duplicate", review)
+
+    def test_a_second_ta_matched_to_the_professor_joins_the_same_group(self):
+        self.first_two()
+        resolve_duplicate(self.database, self.flagged(), same=True)
+        self.sync(DatedGmail({"d": ("Reminder", "Lab 2 is due Dec 9.", TA2)}, {"d": NOW - 2 * DAY}))
+        self.sync(DatedGmail({"e": ("Lab", "Lab 2 is due Dec 10.", PROF)}, {"e": NOW - DAY}))
+        resolve_duplicate(self.database, self.flagged(), same=True)
+        # Kim and Ray were each matched only to Lee, but count as one source with each other too.
+        self.sync(DatedGmail({"f": ("Update", "HW 3 was moved to Dec 16.", TA2)}, {"f": NOW}))
+        self.assertIn(("HW 3", "2026-12-16", ""), self.tasks())
+
+    def test_different_task_keeps_both_and_does_not_ask_again(self):
+        self.first_two()
+        result = resolve_duplicate(self.database, self.flagged(), same=False)
+        self.assertEqual(result["status"], "kept")
+        self.assertEqual([(t, d, r) for t, d, r in self.tasks()], [("HW 3", "2026-12-11", ""), ("HW 3", "2026-12-12", "")])
+        self.sync(DatedGmail({"g": ("Lab", "Lab 4 is due Dec 20.", PROF)}, {"g": NOW - DAY}))
+        self.sync(DatedGmail({"h": ("Lab", "Lab 4 is due Dec 21.", TA)}, {"h": NOW}))
+        self.assertEqual([r for t, _, r in self.tasks() if t == "Lab 4"], ["", ""])
+
+    def test_a_platform_answer_settles_the_task_but_is_not_remembered(self):
+        self.sync(DatedGmail({"a": ("Lab", "HW 3 is due Dec 11.", PROF)}, {"a": NOW - 3 * DAY}))
+        self.sync(DatedGmail({"b": ("New", "HW 3 is due Dec 12.", GRADESCOPE)}, {"b": NOW - 2 * DAY}))
+        result = resolve_duplicate(self.database, self.flagged(), same=True)
+        self.assertEqual((result["status"], result["remembered"]), ("merged", None))
+        self.assertEqual(load_sender_answers(self.database), {})
+
+    def test_an_answer_on_an_out_of_date_screen_changes_nothing(self):
+        self.first_two()
+        stale = {**self.flagged(), "review": "something else"}
+        self.assertEqual(resolve_duplicate(self.database, stale, same=True)["status"], "changed")
+        self.assertEqual(len(self.tasks()), 2)
+
+class NoteTest(Sync):
+    def test_saving_a_date_clears_a_date_note_without_leaving_part_of_it(self):
+        from datetime import date
+        from secretary.storage.task_store import update_task_due
+        self.sync(DatedGmail({"a": ("Lab", "Lab 6 is due Dec 9.", LINALG)}, {"a": NOW - 3 * DAY}))
+        self.sync(DatedGmail({"b": ("Correction", "Lab 6 is due Dec 12.", LINALG)}, {"b": NOW - DAY}))
+        [task] = list_tasks(self.database)
+        self.assertTrue(task["review"].endswith("; check"))
+        self.assertTrue(update_task_due(self.database, task, date(2026, 12, 13)))
+        self.assertIsNone(list_tasks(self.database)[0]["review"])
 
 class QuotedReplyTest(Sync):
     def test_a_deadline_quoted_in_a_reply_is_not_saved(self):

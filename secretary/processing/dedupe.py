@@ -15,6 +15,11 @@ A platform address (Gradescope, CourseWorks, no-reply) sends for many courses, s
 A "moved to" notice, or a first date for an undated task, changes a task from the same source, or the one
 task that nothing says is from elsewhere. From another course, another sender or a platform it is kept apart
 and flagged, so one course's notice never moves another course's deadline.
+
+The student settles a possible duplicate once ("same task" or "different task"). The answer is remembered
+for the two senders (a TA and the professor of one course, say), so later notices from them are merged, or
+kept apart without asking again. Senders answered "same" form one group: two TAs both matched to one
+professor count as one source too. A platform sender is never remembered this way.
 """
 
 import re
@@ -84,7 +89,7 @@ def sender_address(sender: str | None) -> str:
     return match[0].casefold() if match else ""
 
 
-def same_source(record: dict, existing: dict) -> bool:
+def same_source(record: dict, existing: dict, answers: "Answers | None" = None) -> bool:
     """Both notices come from one source: the same course when both subjects name one, else the same
     personal sender (not a platform that serves many courses), or the sample inbox. Two Gmail notices
     without a known sender are not assumed to share one."""
@@ -93,7 +98,7 @@ def same_source(record: dict, existing: dict) -> bool:
         return courses[0] == courses[1]
     mine, theirs = sender_address(record.get("source_sender")), sender_address(existing.get("source_sender"))
     if mine or theirs:
-        return mine == theirs and not is_platform(mine)
+        return (mine == theirs or bool(answers and answers.same(mine, theirs))) and not is_platform(mine)
     family = record["source_id"].split(":")[0].split("-")[0]
     return family not in ("gmail", "manual") and family == existing["source_id"].split(":")[0].split("-")[0]
 
@@ -108,26 +113,72 @@ def known_apart(record: dict, existing: dict) -> bool:
     return any(map(is_platform, filter(None, senders))) or all(senders) and senders[0] != senders[1]
 
 
+class Answers:
+    """The student's remembered answers about senders: which belong to one course, which do not."""
+
+    def __init__(self, answers: dict[tuple[str, str], bool] | None = None):
+        self.parent: dict[str, str] = {}
+        pairs = (answers or {}).items()
+        for (a, b), same in pairs:
+            if same:
+                self.parent[self.root(a)] = self.root(b)
+        self.apart = {frozenset((self.root(a), self.root(b))) for (a, b), same in pairs if not same}
+
+    def root(self, address: str) -> str:
+        while self.parent.get(address, address) != address:
+            address = self.parent[address]
+        return address
+
+    def same(self, one: str, other: str) -> bool:
+        return bool(one and other) and self.root(one) == self.root(other)
+
+    def different(self, one: str, other: str) -> bool:
+        return bool(one and other) and frozenset((self.root(one), self.root(other))) in self.apart
+
+
+def answer_pair(one: dict, other: dict) -> tuple[str, str] | None:
+    """The two sender addresses a student's answer about these tasks is remembered for, or None
+    (a sender is unknown, both are the same address, or one is a platform that serves many courses)."""
+    senders = sender_address(one.get("source_sender")), sender_address(other.get("source_sender"))
+    if not all(senders) or senders[0] == senders[1] or any(map(is_platform, senders)):
+        return None
+    return tuple(sorted(senders))
+
+
 def is_newer(record: dict, existing: dict) -> bool:
     """The record's email arrived after the existing task's; unknown times count as newer (read later)."""
     mine, theirs = record.get("source_received"), existing.get("source_received")
     return mine is None or theirs is None or mine > theirs
 
 
+def split_notes(review: str | None) -> list[str]:
+    """A task's review notes. Notes are joined with "; ", and a note may itself end in "; check"."""
+    notes: list[str] = []
+    for part in (review or "").split("; "):
+        if part == "check" and notes:
+            notes[-1] += "; check"
+        elif part:
+            notes.append(part)
+    return notes
+
+
 def add_note(record: dict, note: str) -> dict:
-    notes = [n for n in (record.get("review") or "").split("; ") if n and n != note]
+    notes = [n for n in split_notes(record.get("review")) if n != note]
     return {**record, "review": "; ".join([*notes, note])}
 
 
 def merge_records(
-    records: list[dict], saved_tasks: list[dict], notes: list[tuple[dict, str]] | None = None
+    records: list[dict], saved_tasks: list[dict], notes: list[tuple[dict, str]] | None = None,
+    answers: dict[tuple[str, str], bool] | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str]]]:
     """Split a batch into (new records, deadline updates as (saved task, new due date)).
 
     Records are read in order, so a later notice in the same batch can update an earlier one.
     notes, if given, receives (saved task, note) for saved tasks the student should check.
+    answers are the student's remembered answers about senders (see task_store.load_sender_answers).
     """
     notes = notes if notes is not None else []
+    memory = Answers(answers)
     known: dict[str, list[dict]] = {}
     for task in saved_tasks:
         known.setdefault(title_key(task["title"]), []).append(dict(task))
@@ -154,7 +205,7 @@ def merge_records(
             known[key] = [record]
             fresh.append(record)
             continue
-        ours = [task for task in matches if same_source(record, task)]
+        ours = [task for task in matches if same_source(record, task, memory)]
         # Tasks this notice may change: its own source's, else the one task nothing says is from elsewhere.
         near = ours or [task for task in matches if not known_apart(record, task)]
         pool = near if ours or len(near) == 1 else []
@@ -178,10 +229,17 @@ def merge_records(
             changed = f"Date changed by a later notice (was {target['due']}); check"
         else:
             # Another source, another date: maybe another course's task with the same name. Keep both.
+            mine = sender_address(record.get("source_sender"))
+            if all(memory.different(mine, sender_address(task.get("source_sender"))) for task in matches):
+                # The student said these senders teach different courses: keep it without asking again.
+                matches.append(record)
+                fresh.append(record)
+                continue
             other = next((task for task in matches if task["due"]), matches[0])
             origin = (other.get("source_subject") or "another source")[:60]
             due = f"is due {other['due']}" if other["due"] else "has no date yet"
             record = add_note(record, f"Possible duplicate: “{other['title']}” {due} from {origin}; check")
+            record["duplicate_of"] = other["source_id"]
             matches.append(record)
             fresh.append(record)
             continue
