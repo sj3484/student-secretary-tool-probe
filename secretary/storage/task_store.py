@@ -15,6 +15,7 @@ from secretary.config import (
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
+from secretary.processing.courses import clean_course, course_key, identity, task_course
 from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes, title_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
@@ -145,10 +146,13 @@ ADDED_COLUMNS = {
     "source_sender": "TEXT",  # an email task's From header; tells one course's notices from another's
     "source_received": "INTEGER",  # when that email arrived (Unix seconds), so the newer notice wins
     "duplicate_of": "TEXT",  # the saved task a "Possible duplicate" note means, until the student answers
+    # The course the student gave ("COMS 4995", "Algebra"). NULL: not set, so an email task's subject line is
+    # read instead; "": the student cleared it. Existing rows are never rewritten when the column is added.
+    "course": "TEXT",
 }
 CATEGORIES = ("assignment", "payment", "appointment", "deadline")
 RECORD_DEFAULTS = {"source_url": None, "category": "assignment", "link": None, "review": None, "extracted_by": "rules",
-                   "source_sender": None, "source_received": None, "duplicate_of": None}
+                   "source_sender": None, "source_received": None, "duplicate_of": None, "course": None}
 
 
 def import_records(path: Path, records: list[dict]) -> int:
@@ -158,10 +162,10 @@ def import_records(path: Path, records: list[dict]) -> int:
             """
             INSERT INTO tasks (source_id, source_subject, source_url, excerpt, title, due, source_due,
                                category, link, review, source_title, extracted_by, source_sender, source_received,
-                               duplicate_of)
+                               duplicate_of, course)
             VALUES (:source_id, :source_subject, :source_url, :excerpt, :title, :due, :due,
                     :category, :link, :review, :source_title, :extracted_by, :source_sender, :source_received,
-                    :duplicate_of)
+                    :duplicate_of, :course)
             ON CONFLICT(source_id) DO NOTHING
             """,
             [{**RECORD_DEFAULTS, "source_title": record["title"], **record} for record in records],
@@ -169,30 +173,38 @@ def import_records(path: Path, records: list[dict]) -> int:
         return connection.total_changes
 
 
-def save_manual_task(path: Path, title: str, due: date | None) -> dict:
+def manual_id(deadline: str | None, title: str, course: str | None) -> str:
+    """A chat task's source_id: its date, its course when known, and its title."""
+    scope = f"{course_key(course)}:" if course_key(course) else ""
+    return f"manual:{deadline or 'undated'}:{scope}{title.casefold()}"
+
+
+def save_manual_task(path: Path, title: str, due: date | None, course: str | None = None) -> dict:
     """Insert one chat task; without a date it waits under "Needs a date". A retry with the same
-    title and date is safe."""
+    title, course, and date is safe. The same homework of two courses ("Algebra" and "Physics" HW3) is two tasks."""
     title = " ".join(title.split())
     if not 1 <= len(title) <= 160:
         raise ValueError("Task title must have 1 to 160 characters.")
+    course = clean_course(course)
 
     deadline = due.isoformat() if due else None
-    source_id = f"manual:{deadline or 'undated'}:{title.casefold()}"
+    source_id = manual_id(deadline, title, course)
+    mine = identity({"title": title, "course": course, "source_subject": "Manual entry"})
     with closing(open_tasks(path)) as connection, connection:
         # Serialise the duplicate check with the insert across chat turns/sessions.
         connection.execute("BEGIN IMMEDIATE")
         existing = next((row for row in connection.execute(
-            "SELECT title, due FROM tasks WHERE due IS ? AND deleted = 0", (deadline,)
-        ) if title_key(row["title"]) == title_key(title)), None)
+            "SELECT title, due, course, source_subject FROM tasks WHERE due IS ? AND deleted = 0", (deadline,)
+        ) if identity(dict(row)) == mine), None)
         if existing is not None:
-            return {"status": "already_exists", **dict(existing)}
+            return {"status": "already_exists", "title": existing["title"], "due": existing["due"]}
         cursor = connection.execute(
             """
-            INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
-            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?)
+            INSERT INTO tasks (source_id, source_subject, excerpt, title, due, course)
+            VALUES (?, 'Manual entry', 'Added in chat.', ?, ?, ?)
             ON CONFLICT(source_id) DO UPDATE SET deleted = 0 WHERE deleted = 1
             """,
-            (source_id, title, deadline),
+            (source_id, title, deadline, course),
         )
         saved = connection.execute(
             "SELECT title, due FROM tasks WHERE source_id = ?", (source_id,)
@@ -230,8 +242,8 @@ def list_tasks(
 ) -> list[dict]:
     query = (
         "SELECT source_id, source_subject, source_url, excerpt, title, due, completed, category, link, review, "
-        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of "
-        "FROM tasks"
+        "source_title, estimate_minutes, actual_minutes, extracted_by, source_sender, source_received, duplicate_of, "
+        "course FROM tasks"
     )
     filters = ["deleted = 0"]
     dates = ()
@@ -292,7 +304,7 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
     source_id = task["source_id"]
     updated_id = source_id
     if source_id.startswith("manual:"):
-        updated_id = f"manual:{deadline}:{task['title'].casefold()}"
+        updated_id = manual_id(deadline, task["title"], task.get("course"))
     # A date set by the student or by a later notice settles any date question; link warnings stay.
     notes = [note for note in split_notes(task.get("review")) if not note.startswith(DATE_NOTES)]
     with closing(open_tasks(path)) as connection, connection:
@@ -643,6 +655,27 @@ def correct_task(path: Path, task: dict, *, title: str | None = None, category: 
                 (key, new_title, new_category),
             )
         return True
+
+
+def set_task_course(path: Path, task: dict, course: str | None) -> bool:
+    """Set or clear a task's course if the task still shows the course the student saw. Clearing stores "",
+    so an email task's subject line is no longer read as its course."""
+    value = clean_course(course) or ""
+    with closing(open_tasks(path)) as connection, connection:
+        result = connection.execute(
+            "UPDATE tasks SET course = ? WHERE source_id = ? AND deleted = 0 AND course IS ?",
+            (value, task["source_id"], task.get("course")),
+        )
+        return result.rowcount == 1
+
+
+def known_courses(path: Path) -> tuple[str, ...]:
+    """Courses of the saved open tasks, as labels ("Algebra", "COMS 4995"), one per course."""
+    labels: dict[str, str] = {}
+    for task in list_tasks(path, include_completed=False):
+        if course := task_course(task):
+            labels.setdefault(course_key(course), course)
+    return tuple(labels.values())
 
 
 # Possible duplicates: the student says once whether two senders' same-title tasks are one task.

@@ -49,6 +49,7 @@ from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availa
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
 from secretary.models import configured_model, model_label
+from secretary.processing.courses import NOT_COURSE_WORDS, clean_course, course_key
 from secretary.processing.llm_extractor import default_model, extract_mode
 from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
 
@@ -219,6 +220,7 @@ def run_turn(
     mailbox: Mailbox | None = None,
     pending_title: str | None = None,
     pending_queue: list[str] | None = None,
+    pending_course: dict | None = None,
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
@@ -247,8 +249,8 @@ def run_turn(
     # Rule: a request taken back in the same message ("..., actually forget it"), or a pending question
     # answered with "never mind", writes nothing.
     adding, planning = task_creation_requested(message), planning_requested(message)
-    if retracted(message) and (adding or planning or pending_title or pending_plan):
-        if adding:
+    if retracted(message) and (adding or planning or pending_title or pending_plan or pending_course):
+        if adding or pending_course:
             return Turn("OK, I didn't add anything.")
         if planning or pending_plan:
             return Turn("OK, no plan was made.")
@@ -256,6 +258,21 @@ def run_turn(
 
     workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
     workflow.planning_authorized = planning_requested(message)
+    # Rule: a short answer to "which course is HW3 for?" settles which task it is, through the same two tools.
+    if pending_course and len(message) <= 80 and not adding and not planning:
+        choice, course = course_answer(message, pending_course)
+        if choice is None:
+            workflow.clarify = pending_course
+            return Turn(course_question(pending_course), workflow)
+        workflow.driver = "app"
+        workflow.course_choice = choice
+        title, due = pending_course["title"], pending_course.get("due")
+        workflow.message = f"add {title}" + (f" due {due}" if due else "")
+        extracted = workflow.extract_action_items(title, "chat")
+        for candidate in extracted.get("candidates", []):
+            workflow.candidates[candidate["candidate_id"]]["record"]["course"] = course
+            workflow.upsert_task(candidate["candidate_id"])
+        return finish(Turn("", workflow), message)
     # Rule: a bare date answers the pending "which date?" question, through the same two tools.
     if pending_title and re.fullmatch(DATE_REPLY, message, re.I):
         due = explicit_due_date(message)
@@ -359,7 +376,8 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
     chat = [workflow.outcomes[c] for c, candidate in workflow.candidates.items()
             if candidate["kind"] == "chat" and c in workflow.outcomes]
     undated = [o["title"] for o in chat if o["status"] == "created" and o.get("due") is None]
-    waiting = [o["title"] for o in chat if o["status"] in ("past_date", "too_far") or o["title"] in undated]
+    # The question keeps the words that find the task again ("HW4 for Physics"); replies show "Physics · HW4".
+    waiting = [o.get("asked", o["title"]) for o in chat if o["status"] in ("past_date", "too_far") or o["title"] in undated]
     if waiting and workflow.clarify and workflow.clarify.get("kind") == "due_date":
         workflow.clarify = {"kind": "due_date", "title": waiting[0], **({"queue": waiting[1:]} if waiting[1:] else {})}
     for outcome in chat:
@@ -386,9 +404,52 @@ def conflict_notice(workflow: Workflow) -> str:
     return f"Plan conflict: {reasons}. Your confirmed plan is unchanged. Ask me to replan if you want a revision."
 
 
+COURSE_NEW = (r"(?:no|nope|new|a\s+new\s+one|neither|none(?:\s+of\s+them)?|different|another(?:\s+one|\s+course)?|"
+              r"separate|it(?:['’]s|\s+is)\s+(?:a\s+)?(?:new|different|another)(?:\s+(?:one|task|course))?)")
+COURSE_SAME = r"(?:yes|yeah|yep|yup|same|correct|right|that\s+one|it\s+is|the\s+same(?:\s+one|\s+task)?)"
+
+
+def course_answer(message: str, question: dict) -> tuple[str | None, str | None]:
+    """Read a reply to "which course?": (the saved task it is, or "new"; the course to save), or (None, None).
+
+    "yes" picks the one saved task offered; a course name picks the saved task of that course; "no" or
+    "new" saves another task. When the new task's course was unknown, naming another course ("Chemistry")
+    saves a new task for that course."""
+    text = " ".join(message.split()).strip(" .!")
+    choices = question.get("choices", [])
+    mine = question.get("course")
+    for choice in choices:
+        if choice.get("course") and course_key(choice["course"]) and course_key(choice["course"]) in course_key(text):
+            return choice["task_id"], mine or choice["course"]
+    if re.fullmatch(rf"{COURSE_SAME}(?:[,!.]\s*.*)?", text, re.I):
+        # "yes" fits only a question about one saved task; with several, ask again.
+        return (choices[0]["task_id"], mine or choices[0].get("course")) if len(choices) == 1 else (None, None)
+    new = re.match(rf"{COURSE_NEW}\b[\s,.!-]*(?:it(?:['’]s|\s+is)\s+)?(?:for\s+|in\s+)?(.*)$", text, re.I)
+    if new:
+        named = re.sub(r"\s+(?:class|course)$", "", new[1], flags=re.I).strip(" .!")
+        return "new", mine or (clean_course(named) if named and len(named.split()) <= 4 else None)
+    if not mine and (bare := re.fullmatch(r"(?:(?:it['’]s|it\s+is|for|in)\s+)?([A-Za-z][\w&]*(?:\s+[\w&]+){0,3}?)"
+                                         r"(?:\s+(?:class|course))?", text, re.I)):
+        if not any(word.casefold() in NOT_COURSE_WORDS for word in bare[1].split()):  # not "tomorrow"
+            return "new", clean_course(bare[1])
+    return None, None
+
+
+def course_question(question: dict) -> str:
+    """Ask which saved task a new chat task is, when one has a course and the other does not."""
+    title, course = question["title"], question.get("course")
+    saved = ", ".join(f"{c['title']} (due {c['due'] or 'not set'})" for c in question["choices"])
+    if course:
+        return (f"Is {title} for {course} the saved {saved}, which has no course? "
+                f"Reply yes, or new if it is a different task.")
+    return f"Which course is {title} for? Saved: {saved}. Reply with the course, or new if it is another one."
+
+
 def describe_creation(outcome: dict) -> str:
     status = outcome["status"]
     title = outcome.get("title", "")
+    if status == "needs_course":
+        return course_question(outcome)
     if status == "needs_date":
         return f"What is the exact due date for {title}?"
     if status == "needs_title":
@@ -510,5 +571,5 @@ def record(database: Path, turn: Turn, heading: str) -> None:
     if turn.plan and turn.plan.get("status") == "draft":
         entries.append(("approval", f"Waiting for your approval · plan #{turn.plan['plan_id']}"))
     if turn.clarify:
-        entries.append(("question", "Waiting for your answer · " + ("due date for " + turn.clarify["title"] if turn.clarify["kind"] == "due_date" else "available time")))
+        entries.append(("question", "Waiting for your answer · " + {"due_date": "due date for ", "course": "course of "}.get(turn.clarify["kind"], "available time") + (turn.clarify["title"] if turn.clarify["kind"] in ("due_date", "course") else "")))
     log_activity(database, entries)
