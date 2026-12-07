@@ -822,7 +822,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-310 unittest tests (`python evaluate.py --tests`) run with scripted models
+311 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

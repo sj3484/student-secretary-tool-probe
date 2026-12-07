@@ -144,6 +144,12 @@ class LookupAndRefusalTest(unittest.TestCase):
         self.assertIn("HW A · 2026-12-09", both)
         self.assertIn("Completed:\n- HW C · 2026-12-20", both)
 
+    def test_cancel_my_plan_is_not_sent_to_the_draft_buttons(self):
+        reply = run_turn("cancel my plan", self.database, model=None).text
+        self.assertTrue(reply.startswith("Chat can't delete a confirmed plan."))
+        self.assertEqual(run_turn("reject the plan", self.database, model=None).text,
+                         "Use the Approve or Reject button under the draft.")
+
     def test_more_changes_chat_cannot_make(self):
         for message, says in (("I finished HW 3", "mark tasks done"), ("HW 3 is done", "mark tasks done"),
                               ("cancel HW 3", "delete tasks"), ("drop HW 3", "delete tasks"),

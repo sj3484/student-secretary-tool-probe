@@ -31,6 +31,7 @@ from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
     ORDINAL_DAY,
+    PLAN_REMOVAL,
     SLASH_DATE,
     DOT_DATE,
     RELATIVE_DAY,
@@ -227,6 +228,9 @@ def run_turn(
     # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
     # "..., never mind, add Quiz due Dec 10" adds only Quiz.
     message = final_request(message)
+    # "Cancel my plan" asks to delete a confirmed plan, which chat cannot do: say how to change it instead.
+    if PLAN_REMOVAL.match(" ".join(message.split())):
+        return Turn(unsupported_change(message))
     if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
         return Turn("Use the Approve or Reject button under the draft.")
     # Rule: chat cannot delete, rename, move, or complete saved tasks; say so instead of listing tasks.
