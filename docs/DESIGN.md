@@ -36,9 +36,9 @@ the student.
 - a question about tasks reads saved tasks first; a planning request reads
   tasks and preferences first, then builds a multi-day plan with a
   deterministic scheduler;
-- when a new or moved deadline conflicts with a confirmed plan, the agent
-  explains the conflict and proposes a revision; nothing is moved until the
-  student approves;
+- a sync never creates a plan automatically; when a deadline conflicts with a
+  confirmed plan, the agent explains the conflict and proposes a revision only
+  after the student requests one; nothing is moved until the student approves;
 - a turn ends when the student approves or rejects a plan, or when the agent
   asks one clarifying question (a missing date or a missing time budget);
 - the dashboard has the chat, daily/weekly/monthly views, task steps, and an
@@ -86,9 +86,9 @@ Reject buttons, and panel actions (check off, edit date or steps, delete).
    inserted. After a change it checks confirmed plans
    (`planner.plan_conflicts`); a conflict is reported back to the agent.
 4. **Conflict.** If a deadline now falls before its study block, or a new
-   deadline lands inside a confirmed plan without a block, the agent calls
-   `retrieve_context` and `build_plan`, which saves a *revision draft* that
-   names the reasons. The confirmed plan stays in force.
+   deadline lands inside a confirmed plan without a block, the agent reports
+   the conflict. Only an explicit request to revise calls `retrieve_context`
+   and `build_plan` to save a *revision draft*. The confirmed plan stays in force.
 5. **Chat.** `run_turn` first applies app rules that need no model: length
    check, refusing "approve the plan" in chat, a pending date reply, and a
    pending availability reply. Otherwise Gemini chooses tools in a loop
@@ -123,14 +123,15 @@ flowchart TD
     UPSERT --> W_TASK[("WRITE task")]
     W_TASK --> CONFLICT{"Conflicts with a confirmed plan?"}
     CONFLICT -->|"No"| T_SUMMARY(["Sync summary"])
-    CONFLICT -->|"Yes"| CONTEXT
+    CONFLICT -->|"Yes"| T_CONFLICT(["Explain conflict; keep current plan"])
+    W_TASK -->|"Student also asks to plan"| CONTEXT
 
     CHAT["Chat message"] --> AGENT{"Gemini agent picks the next tool"}
     AGENT -->|"Sync"| LIST
     AGENT -->|"Add a task"| EXTRACT
     AGENT -->|"Question or plan"| CONTEXT[("READ retrieve_context: tasks, history, preferences")]
     CONTEXT -->|"Question"| T_ANSWER(["Answer with saved dates only"])
-    CONTEXT -->|"Plan"| PLAN["build_plan: deterministic scheduler"]
+    CONTEXT -->|"Student requests plan or revision"| PLAN["build_plan: deterministic scheduler"]
     UPSERT -->|"Chat task without a date"| T_ASK(["Ask a clarifying question"])
     PLAN -->|"No time budget"| T_ASK
     PLAN --> W_DRAFT[("WRITE draft or revision")]
@@ -340,6 +341,13 @@ finished tasks with recorded times, the plan state, and open conflicts. With
 a `task_id` it returns that task with its estimate (and basis), steps, and
 similar tasks of the same category.
 
+For a combined email-and-plan request, retrieval first completes any pending
+email extraction and saves every candidate. A new write invalidates an earlier
+planning lookup. The chat fallback completes sync before rereading tasks and
+building the requested plan, even when the model skips steps or stops early.
+`build_plan` refuses a call without a student planning request; a bare time
+budget is accepted only as a reply to a pending planning question.
+
 **Why.** Every question is a date range or a category; SQL answers "due this
 week" exactly. Keeping the excerpt and link with each task lets the student
 verify any saved fact.
@@ -390,7 +398,8 @@ undated tasks are listed as not scheduled.
 that is still current with the tasks now saved. It reports a task now due
 before its block ("Linear Algebra Problem Set is now due 2026-12-05, before its
 study block on 2026-12-06") or a new deadline inside the plan with no block.
-`revise_plan` builds a revision draft over the same days, adding earlier days
+When the student explicitly requests replanning, `revise_plan` builds a revision
+draft over the same days, adding earlier days
 when a deadline moved before the plan starts. The reply leads with the
 reasons and says the current plan stays until the student approves.
 
@@ -712,7 +721,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-207 unittest tests (`python evaluate.py --tests`) run with scripted models
+213 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
@@ -911,6 +920,13 @@ the output check's verdict.
 > *UI action:* Clicked Reject on plan #2 · canceled  
 > *Data:* Plan #1 is still confirmed
 
+
+**Current planning behavior differs from these historical recordings.** A sync
+now only reports a conflict. The student must explicitly request a plan or
+revision before one is drafted; the recording script includes that request.
+Combined email-and-plan requests save the email tasks before reading planning
+context. These workflow changes are covered by offline tests; the recordings
+below have not been regenerated with a live model.
 
 **Notes on these recordings.** They were made with the second run's code, before
 the changes marked "after the second run" in section 6.3. With the current

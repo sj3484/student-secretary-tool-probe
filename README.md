@@ -4,8 +4,9 @@ A local study assistant that follows the workflow in the project proposal. A
 Gemini agent (Pydantic AI) works through five tools: it lists the student's
 course emails, extracts action items with a supporting excerpt, validates and
 saves them, retrieves saved tasks and preferences, and builds a study plan with
-a deterministic scheduler. Every plan, and every revision caused by a new or
-moved deadline, waits for the student's **Approve plan** or **Reject**. The
+a deterministic scheduler only when the student asks. A sync saves tasks and
+reports conflicts without planning. Every requested plan or revision waits
+for the student's **Approve plan** or **Reject**. The
 dashboard shows the chat, daily/weekly/monthly views, task steps, and an
 activity panel with every tool call.
 
@@ -20,9 +21,10 @@ flowchart LR
     SYNC["Sync button or chat"] --> L["list_gmail_messages<br/>ids, subjects, links"]
     L --> X["extract_action_items<br/>candidates + excerpt + confidence"]
     X --> U["upsert_task<br/>dates, duplicates, save"]
-    U -->|"conflicts with a confirmed plan"| R
+    U -->|"conflicts with a confirmed plan"| NOTICE(["Explain conflict; keep current plan"])
+    U -->|"student also requests planning"| R
     ASK["Question or planning request"] --> R["retrieve_context<br/>tasks, history, preferences"]
-    R --> B["build_plan<br/>deterministic scheduler"]
+    R -->|"student requests planning"| B["build_plan<br/>deterministic scheduler"]
     B --> W(["Draft or revision:<br/>Approve plan / Reject"])
     U --> Q(["Missing date: ask the student"])
     B --> Q2(["Missing time budget: ask the student"])
@@ -121,13 +123,15 @@ deleted task stays deleted.
   from the data, and Activity shows the replacement.
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
-- **Planning.** "I have two hours on Saturday from 10:00", "plan my week, 2
-  hours a day", "a couple of hours Saturday afternoon". Without a time budget the agent asks for
-  one. The draft appears under the chat and in the Plan tab.
+- **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
+  or "plan my week, 2 hours a day". Planning needs an explicit request; a time
+  statement or a sync alone does not create a draft. Without a time budget the
+  agent asks for one. In a combined email-and-plan request, emails are extracted
+  and saved before context is read and the draft is built.
 - **Conflicts.** When a sync (or an edited date) moves a deadline before its
   study block, or adds a deadline inside a confirmed plan, the agent explains
-  the conflict and proposes a revision. The confirmed plan stays until the
-  student approves the revision.
+  the conflict. Only after "Please revise my plan" does it propose a revision.
+  The confirmed plan stays until the student approves the revision.
 - **Approval.** Only the **Approve plan** and **Reject** buttons change a plan.
   Asking the chat to approve is refused without calling the model. A draft
   whose tasks changed before approval becomes stale and names what changed;
@@ -189,8 +193,8 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
 
 - **Week 6, The Agentic Harness.** The agent loop chooses the next tool from
   the five; SQLite holds tasks, plans, and the activity log. A new deadline is
-  observed during a sync, so a confirmed plan enters a revision branch that
-  waits for a new approval.
+  observed during a sync is reported. A revision is created only on the
+  student's request, and waits for a new approval.
 - **Week 7, Tool Calling, Frameworks, and MCP.**
   [Pydantic AI](https://ai.pydantic.dev/agents/) runs Gemini, validates typed
   arguments, enforces request and tool-call limits, and runs the tools. The

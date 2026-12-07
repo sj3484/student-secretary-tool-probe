@@ -399,9 +399,10 @@ def after_sync(turn, heading: str) -> None:
     """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
     st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
     record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
-    if turn.plan and turn.plan.get("status") == "draft":
+    if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
-        st.session_state["panel"] = "Plan"
+        if turn.plan and turn.plan.get("status") == "draft":
+            st.session_state["panel"] = "Plan"
     summary = gmail_summary(turn.report)
     st.toast(summary, icon=":material/inbox:" if turn.report["messages"] else ":material/check:")
 

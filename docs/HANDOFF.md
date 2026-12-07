@@ -16,12 +16,12 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
   - Email extraction uses Gemini (`secretary/processing/llm_extractor.py`). The extraction model has no tools and must quote an evidence sentence; code checks that the evidence is in the email, the title is in the evidence, and the date matches the evidence, and otherwise rejects the task or drops its date. If the model fails, the rule extractor takes over.
   - `upsert_task` accepts only candidate ids extracted in the same turn. Chat task creation and email sync require explicit requests. `build_plan` requires a successful task-list lookup and a time budget in the student's own words. Lookup replies are rendered from saved task records.
   - If the model stops early, hits a limit, or is unavailable, `finish_sync` completes the sync with the same tools, and Activity marks those calls "by app".
-  - When a new deadline conflicts with a confirmed plan (a deadline moved before its study block, or a new deadline inside the plan), the agent explains why and drafts a revision; the confirmed plan stays until the student clicks **Approve plan**.
+  - Email ingestion finishes before planning context is read. A plan or revision requires the student's explicit request (or an availability reply to a pending planning question). Syncing alone only reports conflicts; it does not draft or change a plan. A requested revision keeps the confirmed plan until **Approve plan**.
   - A turn ends when a draft is waiting for approval or the agent asks one clarifying question (missing date or missing time budget).
   - UI: an approval bar under the chat (**Approve plan** / **Reject**); a new **Calendar** tab (Day / Week / Month); **Activity** is stored in the database (`activity` table) and lists "Waiting for you" first, then every tool call. The buttons are now **Sync Gmail** and **Sync sample inbox**.
   - The agent is English-only: replies, errors, date and time parsing, evaluation cases, and tests.
   - Every Gmail sign-in automatically reads the last 7 days without asking, regardless of the last check. Manual start dates are still available; each sync reads at most 20 emails and the next sync continues the unfinished selected range. Processed messages are skipped, pending tasks remain open, and completed tasks stay completed.
-  - All 207 offline tests pass (`python evaluate.py --tests`).
+  - All 213 offline tests pass (`python evaluate.py --tests`).
 - Evidence:
   - Extraction benchmark, 50 cases (rule extractor): every metric 1.0, but not held out (see `evaluation/README.md`).
   - Live agent evaluation: 26 cases × 2 trials, in `evaluation/agent_results.json` and design document section 6.

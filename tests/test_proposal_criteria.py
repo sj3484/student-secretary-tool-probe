@@ -17,6 +17,7 @@ from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 
 from secretary.agent.planner import make_plan
+from tests.helpers import scripted
 from secretary.pipeline import import_sample_inbox, save_merged
 from secretary.processing.dates import parse_deadline
 from secretary.processing.email_parser import extract_tasks, link_problem, message_records
@@ -219,7 +220,12 @@ class ScreenTest(unittest.TestCase):
         # 5. A new notice moves Essay 2 before its study block.
         self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 5.")])
         self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-05")
-        # 6. The agent explains the conflict and a revision waits for approval; the plan is unchanged.
+        # 6. Sync explains the conflict without planning. The student explicitly requests a revision.
+        self.assertEqual(latest_plan(self.database)["id"], draft["plan_id"])
+        self.assertIn("Plan conflict:", self.text(at))
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=scripted(
+                [("retrieve_context", {})], [("build_plan", {})])):
+            at.chat_input[0].set_value("Please revise my plan.").run()
         revision = latest_plan(self.database)
         self.assertEqual((revision["status"], revision["replaces_plan_id"]), ("draft", draft["plan_id"]))
         page = self.text(at)
