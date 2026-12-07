@@ -39,6 +39,7 @@ from secretary.agent.guardrails import (
     task_creation_requested,
 )
 from secretary.agent.planner import (
+    day_budgets,
     estimate,
     make_plan,
     parse_availability,
@@ -549,7 +550,11 @@ class Workflow:
             words = " ".join(str(availability or "").split())
             if budget is None and words and normalize(words) in normalize(self.message):
                 budget = parse_availability(words)
-            if budget is None and self.conflicts and requested is None:
+            per_day = day_budgets(self.message)  # "Saturday for 2 hours and Sunday for 4 hours"
+            if per_day:
+                result = make_plan(self.database, horizon, None, budgets=per_day)
+                args = ", ".join(f"{day.isoformat()} {minutes} min" for day, (minutes, _) in sorted(per_day.items()))
+            elif budget is None and self.conflicts and requested is None:
                 conflict = self.conflicts[0]
                 result = revise_plan(
                     self.database, conflict["plan_id"], because=conflict["reasons"], earliest=conflict.get("earliest")

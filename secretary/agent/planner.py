@@ -24,6 +24,7 @@ from secretary.config import (
     PARTS_OF_DAY,
 )
 from secretary.config import STUDY_CATEGORIES
+from secretary.processing.dates import day_name
 from secretary.storage.task_store import (
     confirmed_plans,
     get_plan,
@@ -358,6 +359,23 @@ def horizon_days(horizon: str | None) -> list[date] | None:
         return None
 
 
+# Clauses of a planning request that may each give a day its own budget.
+BUDGET_CLAUSES = r"\s*(?:[;,]|\band\b|\bthen\b|\bplus\b)\s*"
+
+
+def day_budgets(message: str) -> dict[date, tuple[int, str | None]] | None:
+    """Each day's own budget when the student gives two or more ("Plan Saturday for 2 hours and Sunday
+    for 4 hours" → Saturday 120, Sunday 240 minutes). None for one shared budget."""
+    found = {}
+    for clause in re.split(BUDGET_CLAUSES, message, flags=re.I):
+        name = requested_horizon(clause) if clause.strip() else None
+        budget = parse_availability(clause) if name else None
+        days = horizon_days(name) if name not in (None, "weekend", "week") else None
+        if budget and days and len(days) == 1:
+            found[days[0]] = (budget["available_minutes"], budget["start_time"])
+    return found if len(found) >= 2 else None
+
+
 def make_plan(
     database: Path,
     horizon: str | None,
@@ -367,64 +385,90 @@ def make_plan(
     replaces: int | None = None,
     because: list[str] | None = None,
     days: list[date] | None = None,
+    budgets: dict[date, tuple[int, str | None]] | None = None,
 ) -> dict:
     """Schedule open coursework into the same study window on each day of the horizon and save a draft.
-    `days` overrides the horizon (a revision that also offers the days before the plan).
+    `days` overrides the horizon (a revision that also offers the days before the plan). `budgets` gives
+    each day its own (minutes, start time), as in "Saturday for 2 hours and Sunday for 4 hours".
 
     Earliest deadline first; a unit may continue on a later day of the horizon, never after its due date.
     """
-    if available_minutes is None:
-        return {"status": "needs_availability"}
     inputs = planning_inputs(database)
     preferences = inputs["preferences"]
     daily_max = preferences["max_daily_minutes"]
-    if available_minutes < MIN_SESSION_MINUTES:
-        return invalid(
-            f"{available_minutes} minutes is shorter than the {MIN_SESSION_MINUTES}-minute minimum.",
-        )
-    requested_minutes = available_minutes
-    available_minutes = min(available_minutes, daily_max)  # Daily maximum, applied silently.
-
-    days = days or horizon_days(horizon)
-    if days is None:
-        if horizon and re.fullmatch(r"\d{4}-\d{2}-\d{2}", horizon.strip()) and horizon.strip() < current_date().isoformat():
-            return invalid(
-                f"{horizon.strip()} is before today ({current_date()}); choose today or later.",
-            )
-        return invalid(
-            f"{horizon!r} is not a plan horizon: use {', '.join(HORIZONS)}, or a date in YYYY-MM-DD format.",
-        )
-    if days[0] < current_date():
-        return invalid(
-            f"{days[0]} is before today ({current_date()}); choose today or later.",
-        )
-    start_assumed = not start_time
-    start_time = (start_time or preferences["default_start"]).strip()
-    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
-        return invalid(
-            f"{start_time!r} is not a start time in HH:MM format.",
-        )
-    # Never schedule into time that has already passed today.
-    now = current_time()
     moved_from = None
-    today_passed = days[0] == now.date() and datetime.combine(days[0], time.fromisoformat(start_time)) < now
-    if today_passed and len(days) > 1:
-        days = days[1:]  # Today's window is over: the plan starts on the next day of the horizon.
-        moved_from = "today"
-    elif today_passed and start_assumed:
-        later = now.replace(second=0) + timedelta(minutes=30 - now.minute % 30)  # The next :00 or :30.
-        if later.date() != now.date():
-            return invalid(f"It is {now:%H:%M}, too late to start today; choose tomorrow or a later day.")
-        moved_from, start_time = start_time, later.strftime("%H:%M")
-    elif today_passed:
-        return invalid(
-            f"{start_time} today has already passed (it is {now:%H:%M}); choose a later time or another day.",
-        )
-    first_start = datetime.combine(days[0], time.fromisoformat(start_time))
-    if (first_start + timedelta(minutes=available_minutes)).date() != days[0]:
-        return invalid(
-            f"{start_time} plus {available_minutes} minutes runs past midnight; the session must end the same day.",
-        )
+    if budgets:
+        days, session, requested_minutes = sorted(budgets), {}, 0
+        start_assumed = not any(start for _, start in budgets.values())
+        now = current_time()
+        for day in days:
+            minutes, day_start = budgets[day]
+            day_start = (day_start or preferences["default_start"]).strip()
+            label = f"{day_name(day, short=False)} {day.isoformat()}"
+            if minutes < MIN_SESSION_MINUTES:
+                return invalid(f"{minutes} minutes on {label} is shorter than the {MIN_SESSION_MINUTES}-minute minimum.")
+            if minutes > daily_max:  # Only a day over the daily maximum counts as capped.
+                requested_minutes = max(requested_minutes, minutes)
+            minutes = min(minutes, daily_max)
+            begin = datetime.combine(day, time.fromisoformat(day_start))
+            if day < current_date() or begin < now:
+                return invalid(f"{day_start} on {label} has already passed (it is {now:%Y-%m-%d %H:%M}); choose a later time.")
+            if (begin + timedelta(minutes=minutes)).date() != day:
+                return invalid(f"{day_start} plus {minutes} minutes on {label} runs past midnight.")
+            session[day] = (day_start, minutes)
+        start_time, available_minutes = session[days[0]]
+        requested_minutes = requested_minutes or available_minutes  # No day was over the maximum.
+    else:
+        if available_minutes is None:
+            return {"status": "needs_availability"}
+        if available_minutes < MIN_SESSION_MINUTES:
+            return invalid(
+                f"{available_minutes} minutes is shorter than the {MIN_SESSION_MINUTES}-minute minimum.",
+            )
+        requested_minutes = available_minutes
+        available_minutes = min(available_minutes, daily_max)  # Daily maximum, applied silently.
+
+        days = days or horizon_days(horizon)
+        if days is None:
+            if horizon and re.fullmatch(r"\d{4}-\d{2}-\d{2}", horizon.strip()) and horizon.strip() < current_date().isoformat():
+                return invalid(
+                    f"{horizon.strip()} is before today ({current_date()}); choose today or later.",
+                )
+            return invalid(
+                f"{horizon!r} is not a plan horizon: use {', '.join(HORIZONS)}, or a date in YYYY-MM-DD format.",
+            )
+        if days[0] < current_date():
+            return invalid(
+                f"{days[0]} is before today ({current_date()}); choose today or later.",
+            )
+        start_assumed = not start_time
+        start_time = (start_time or preferences["default_start"]).strip()
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start_time):
+            return invalid(
+                f"{start_time!r} is not a start time in HH:MM format.",
+            )
+        # Never schedule into time that has already passed today.
+        now = current_time()
+        moved_from = None
+        today_passed = days[0] == now.date() and datetime.combine(days[0], time.fromisoformat(start_time)) < now
+        if today_passed and len(days) > 1:
+            days = days[1:]  # Today's window is over: the plan starts on the next day of the horizon.
+            moved_from = "today"
+        elif today_passed and start_assumed:
+            later = now.replace(second=0) + timedelta(minutes=30 - now.minute % 30)  # The next :00 or :30.
+            if later.date() != now.date():
+                return invalid(f"It is {now:%H:%M}, too late to start today; choose tomorrow or a later day.")
+            moved_from, start_time = start_time, later.strftime("%H:%M")
+        elif today_passed:
+            return invalid(
+                f"{start_time} today has already passed (it is {now:%H:%M}); choose a later time or another day.",
+            )
+        first_start = datetime.combine(days[0], time.fromisoformat(start_time))
+        if (first_start + timedelta(minutes=available_minutes)).date() != days[0]:
+            return invalid(
+                f"{start_time} plus {available_minutes} minutes runs past midnight; the session must end the same day.",
+            )
+        session = {day: (start_time, available_minutes) for day in days}
 
     # Study time goes to coursework; payments, appointments, and admin deadlines stay reminders.
     tasks = inputs["tasks"]
@@ -433,15 +477,16 @@ def make_plan(
 
     free_by_day = {}
     skipped = []
-    end_time = (first_start + timedelta(minutes=available_minutes)).strftime("%H:%M")
     for day in days:
-        start = datetime.combine(day, time.fromisoformat(start_time))
+        day_start, day_minutes = session[day]
+        start = datetime.combine(day, time.fromisoformat(day_start))
+        day_end = (start + timedelta(minutes=day_minutes)).strftime("%H:%M")
         windows = protected_windows(preferences, day)
         skipped += [
             {"day": day.isoformat(), "label": w["label"], "start": w["start"], "end": w["end"]}
-            for w in windows if w["start"] < end_time and w["end"] > start_time
+            for w in windows if w["start"] < day_end and w["end"] > day_start
         ]
-        free_by_day[day] = free_intervals(start, start + timedelta(minutes=available_minutes), windows)
+        free_by_day[day] = free_intervals(start, start + timedelta(minutes=day_minutes), windows)
 
     # Tasks without a due date are left out of the plan and listed, instead of blocking it.
     # Setting their date later makes the plan conflict, and the agent proposes a revision.
@@ -511,6 +556,8 @@ def make_plan(
         proposal["start_assumed"] = True
     if moved_from:
         proposal["moved_from"] = moved_from
+    if budgets:
+        proposal["budgets"] = {day.isoformat(): {"start": start, "minutes": minutes} for day, (start, minutes) in session.items()}
     if replaces is not None:
         proposal["replaces_plan_id"] = replaces
     if because:
@@ -540,9 +587,13 @@ def revise_plan(
         days = [first + timedelta(days=offset) for offset in range((days[0] - first).days)] + days
     if because is None and previous.get("changed_tasks"):
         because = [f"These tasks changed: {', '.join(previous['changed_tasks'])}"]
+    budgets = None
+    if previous.get("budgets"):  # Each day keeps its own budget; days offered before the plan get the first one.
+        saved = {date.fromisoformat(day): (b["minutes"], b["start"]) for day, b in previous["budgets"].items()}
+        budgets = {day: saved.get(day, (previous["minutes"], previous["start"])) for day in days}
     return make_plan(
         database, previous.get("horizon"), previous["minutes"], previous["start"], replaces=plan_id,
-        because=because, days=days,
+        because=because, days=days, budgets=budgets,
     )
 
 
@@ -609,12 +660,16 @@ def describe_plan(result: dict) -> str:
         if because:
             text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
                     "The current plan stays in place until you approve. ") + text
+        if result.get("budgets"):
+            text += " Study time: " + ", ".join(
+                f"{day_name(date.fromisoformat(day), short=False)} {b['minutes'] / 60:g} h from {b['start']}"
+                for day, b in result["budgets"].items()) + "."
         if result.get("moved_from") == "today":
             text += f" Today's {result['start']} start has already passed, so the plan starts {result['day']}."
         elif result.get("moved_from"):
             text += (f" {result['moved_from']} has already passed today, so it starts at {result['start']};"
                      " tell me another time to change it.")
-        elif result.get("start_assumed"):
+        elif result.get("start_assumed") and not result.get("budgets"):
             text += f" You didn't give a start time, so it starts at {result['start']}; tell me another time to change it."
         if result.get("capped_from"):
             text += f" Study time is capped at {hours} hours a day, so the session is {hours} hours."
