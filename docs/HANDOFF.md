@@ -83,3 +83,9 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 - One sample sync takes about 4 model requests, so the free tier often returns 429; the app then finishes the sync itself.
 - The check for free-text replies without a lookup recognizes ISO, month-name, and slash dates.
 - The Gmail OAuth app is in testing mode: only listed test users can sign in, and sign-in happens on the computer running the app.
+
+## Concise replies and plan details
+
+- A task-specific question is matched against saved task names even if the model requests the full task list. Numbered aliases such as HW3/Homework 3 are recognized; multiple matches list only their saved deadlines, while a course-qualified query narrows the result.
+- Chat plan replies summarize the date, start time, block count and approval impact. Unscheduled tasks and detailed task-change reasons remain available in collapsed Plan sections, leaving confirmed sessions and study preferences accessible.
+- Legacy repeated review fragments are normalized without changing task IDs, deadlines, completion states or duplicate decisions. The duplicate-warning suffix stays attached to its warning so it cannot accumulate on later updates. No database schema changes.

@@ -56,7 +56,7 @@ class ProtectedHoursTest(Database):
             ("13:30", "14:30", "Essay 2", None),
         ])
         self.assertEqual(plan["protected"], [{"day": "2026-12-05", "label": "Lunch", "start": "12:00", "end": "13:00"}])
-        self.assertIn("Kept your protected time free: Lunch 12:00–13:00.", describe_plan(plan))
+        self.assertTrue(any(w["label"] == "Lunch" for w in plan["protected"]))
 
     def test_window_applies_only_on_its_days(self):
         self.receive("m1", "Lab 6 is due December 9.")

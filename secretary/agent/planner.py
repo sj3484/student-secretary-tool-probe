@@ -685,24 +685,18 @@ def days_label(days: list[str]) -> str:
 
 
 def overlap_notice(overlaps: list[dict]) -> str:
-    """Tell the student, before approval, which confirmed plan this draft would change and how."""
+    """Compact approval impact; the shared days and retained days stay explicit."""
     parts = []
     for overlap in overlaps:
-        blocks = overlap["blocks"]
-        text = (f"Conflict: your confirmed plan #{overlap['plan_id']} already covers {days_label(overlap['days'])}"
-                f" ({blocks} study block{'s' if blocks != 1 else ''} there).")
+        text = f"Plan #{overlap['plan_id']} already covers {days_label(overlap['days'])}."
         if overlap["keeps_days"]:
-            text += (f" Replacing changes plan #{overlap['plan_id']} on {'that day' if len(overlap['days']) == 1 else 'those days'}"
-                     f" only; its other days stay.")
+            text += f" Replace these days only; keep {len(overlap['keeps_days'])} other day(s)."
         else:
-            text += f" Replacing ends plan #{overlap['plan_id']}, since this draft covers all its days."
+            text += f" Replacing ends plan #{overlap['plan_id']}."
         if overlap["repeated"]:
-            repeated = overlap["repeated"]
-            text += (f" Plan #{overlap['plan_id']} also schedules {', '.join(repeated)} on other days, so "
-                     f"{'it' if len(repeated) == 1 else 'they'} would be studied twice.")
+            text += f" {len(overlap['repeated'])} task(s) also appear on other days."
         parts.append(text)
-    plans = " and ".join(f"#{o['plan_id']}" for o in overlaps)
-    return " ".join(parts) + f" Nothing changes until you choose: replace, or keep plan {plans}."
+    return " ".join(parts) + " Choose Replace or Keep; nothing changes before your decision."
 
 
 def describe_plan(result: dict) -> str:
@@ -712,47 +706,45 @@ def describe_plan(result: dict) -> str:
     hours = int(hours) if hours == int(hours) else hours
     if status == "draft":
         count = len(result["blocks"])
-        undated = [item["title"] for item in result["conflicts"] if item["reason"].startswith("No due date")]
-        partial = [item["title"] for item in result["conflicts"] if item["reason"].startswith("Partly")]
-        protected = sorted({f"{w['label']} {w['start']}–{w['end']}" for w in result.get("protected", [])})
-        days = len({block.get("day", result["day"]) for block in result["blocks"]})  # Days that got study time.
-        because = result.get("because") or []
-        span = f" over {days} days" if days > 1 else ""
-        text = f"The draft has {count} study block{'s' if count != 1 else ''}{span}. Approve or reject it below or in the Plan tab."
+        days = sorted({b.get("day", result["day"]) for b in result["blocks"]}) or [result["day"]]
+        span = days_label(days) if len(days) <= 2 else f"{day_label(days[0])}–{day_label(days[-1])}"
+        across = f"over {len(days)} days ({span})" if len(days) > 1 else f"on {span}"
+        text = f"Draft: {count} study block{'s' if count != 1 else ''} {across}; starts at {result['start']}."
         if result.get("overlaps"):
-            text = overlap_notice(result["overlaps"]) + " " + text.replace(
-                "Approve or reject it below", "Choose below")
-        if because:
-            text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
-                    "The current plan stays in place until you approve. ") + text
-        if result.get("budgets"):
+            shared = sorted({day for o in result["overlaps"] for day in o["days"]})
+            text += f" Replaces existing sessions on {days_label(shared)} only if approved."
+        elif result.get("because"):
+            text += " Your confirmed plan stays in place until you approve."
+        if result.get("budgets") and len(result["budgets"]) <= 3:
             text += " Study time: " + ", ".join(
                 f"{day_name(date.fromisoformat(day), short=False)} {b['minutes'] / 60:g} h from {b['start']}"
                 for day, b in result["budgets"].items()) + "."
         if result.get("moved_from") == "today":
             text += f" Today's {result['start']} start has already passed, so the plan starts {result['day']}."
         elif result.get("moved_from"):
-            text += (f" {result['moved_from']} has already passed today, so it starts at {result['start']};"
-                     " tell me another time to change it.")
-        elif result.get("start_assumed") and not result.get("budgets"):
-            text += f" You didn't give a start time, so it starts at {result['start']}; tell me another time to change it."
+            text += f" {result['moved_from']} has already passed today, so it starts at {result['start']}."
         if result.get("capped_from"):
-            text += f" Study time is capped at {hours} hours a day, so the session is {hours} hours."
-        if protected:
-            text += f" Kept your protected time free: {', '.join(protected)}."
+            text += f" Study time is capped at {hours} hours a day."
+        partial = sum(item["reason"].startswith("Partly") for item in result["conflicts"])
+        undated = sum(item["reason"].startswith("No due date") for item in result["conflicts"])
         if partial:
-            text += f" Only partly scheduled: {', '.join(partial)}."
+            text += f" {partial} task{'s are' if partial != 1 else ' is'} partly scheduled."
         if undated:
-            text += f" Not scheduled until they have a due date: {', '.join(undated)}."
-        return text
+            text += f" {undated} task{'s need due dates' if undated != 1 else ' needs a due date'}."
+        return text + " Review it in Plan."
     if status == "no_fit":
-        conflicts = "; ".join(f"{item['title']} ({item['reason']})" for item in result["conflicts"])
-        hint = (" Tasks due before these days cannot be scheduled in them: try today or \"this week\"."
-                if any(item["reason"].startswith("Due before") for item in result["conflicts"]) else "")
-        return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}.{hint}"
-    limits = f"Give a start time and a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
+        reasons = [item["reason"] for item in result["conflicts"]]
+        hints = []
+        if any(r.startswith("Due before") for r in reasons):
+            hints.append('try today or "this week"')
+        if any(r.startswith("No due date") for r in reasons):
+            hints.append("set missing due dates in Tasks")
+        if any(not r.startswith(("Due before", "No due date")) for r in reasons):
+            hints.append("allow more study time")
+        return "No tasks fit; " + (", or ".join(hints) + "." if hints else "choose another date or time budget.")
+    limits = f"Use a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
     if status == "invalid_availability" and "reason" in result:
-        return f"That time doesn't work: {result['reason']} {limits}"
+        return f"That time doesn't work: {result['reason']}"
     if status == "needs_availability" and result.get("horizon", DEFAULT_HORIZON) not in ("weekend", "this weekend"):
         horizon = result.get("horizon", DEFAULT_HORIZON)
         days = horizon_days(horizon)

@@ -88,7 +88,7 @@ class PlanningTest(unittest.TestCase):
             [block["title"] for block in draft["blocks"]], ["Linear Algebra Problem Set", "Databases Reading"]
         )
         self.assertIn({"title": "Homework 3", "reason": "No due date yet; set it in Tasks"}, draft["conflicts"])
-        self.assertIn("Not scheduled until they have a due date: Homework 3.", turn.text)
+        self.assertIn("1 task needs a due date", turn.text)
         # Setting the date makes the draft stale on approval; Replan then schedules Homework 3 by its deadline.
         self.change_due("Homework 3", date(2026, 12, 8))
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
@@ -304,7 +304,7 @@ class ConflictTest(unittest.TestCase):
         self.assertEqual(revision["because"], [
             "Linear Algebra Problem Set is now due 2026-12-05, before its study block on 2026-12-06"
         ])
-        self.assertIn("I suggest revising your confirmed plan because Linear Algebra Problem Set is now due", turn.text)
+        self.assertIn("Your confirmed plan stays in place until you approve", turn.text)
         self.assertIn("stays in place until you approve", turn.text)
         tools = [event["tool"] for event in turn.events]
         self.assertEqual(tools[-2:], ["retrieve_context", "build_plan"])
@@ -323,7 +323,8 @@ class ConflictTest(unittest.TestCase):
     def test_new_deadline_inside_the_plan_is_explained(self):
         synced = self.sync(("sample-new", "Quiz notice", "Statistics Quiz Prep is due 2026-12-06."))
         self.assertIsNone(synced.plan)
-        self.assertIn("New deadline:", synced.text)
+        self.assertIn("Plan conflict:", synced.text)
+        self.assertTrue(any(r.startswith("New deadline:") for c in synced.workflow.conflicts for r in c["reasons"]))
         turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["because"], [
             "New deadline: Statistics Quiz Prep is due 2026-12-06, inside this plan but not scheduled"
@@ -342,7 +343,7 @@ class ConflictTest(unittest.TestCase):
         turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["status"], "draft")
         self.assertEqual(turn.plan["replaces_plan_id"], self.confirmed)
-        self.assertIn("I suggest revising your confirmed plan", turn.text)
+        self.assertIn("Your confirmed plan stays in place until you approve", turn.text)
         self.assertEqual(get_plan(self.database, self.confirmed)["status"], "confirmed")
 
     def test_later_deadline_is_not_a_conflict(self):

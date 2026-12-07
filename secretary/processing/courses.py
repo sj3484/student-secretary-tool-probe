@@ -168,3 +168,20 @@ def email_course(subject: str | None, body: str | None, excerpt: str | None = No
         if len(codes) == 1:
             return codes.pop()
     return None
+
+
+def query_reference(message: str, tasks: list[dict]) -> str | None:
+    """A task named in a lookup question, independent of which tool arguments the model chose."""
+    numbered_names = [title_key(m[0]) for m in re.finditer(NUMBERED_WORK, message, re.I)]
+    if not numbered_names and re.search(r"\b(?:all|every|everything|both)\b", message, re.I) and re.search(r"\btasks?\b", message, re.I):
+        return None
+    key = title_key(message)
+    known = tuple({c for t in tasks if (c := task_course(t))})
+    names = {identity(t, known)[1] for t in tasks}
+    found = numbered_names + [n for n in names if n and re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", key)]
+    if not found:
+        return None
+    work = max(found, key=len)
+    courses = [c for c in known if re.search(r"(?<!\w)" + re.escape(title_key(c)) + r"(?!\w)", key)]
+    course = max(courses, key=len) if courses else subject_course(message)
+    return f"{course} {work}" if course else work

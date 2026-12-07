@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, replan_stale
+from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -31,6 +31,7 @@ from secretary.storage.task_store import (
     CATEGORIES,
     PROTECTED_DAYS,
     confirmed_plans,
+    normalize_task_reviews,
     correct_task,
     set_task_course,
     delete_task,
@@ -700,6 +701,8 @@ with st.container(key="card-sources"):
             icon=":material/key:",
         )
 
+# Repair legacy duplicated warning fragments once; subsequent reruns leave valid notes unchanged.
+normalize_task_reviews(database)
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
 # A task without a course number or a due date waits on the Needs details tab: it is not in the task list,
@@ -908,8 +911,7 @@ with tasks_tab:
                                    for t in (saved, task)]
                         if all(senders):
                             st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
-                        st.caption("Is this the same task as the saved one? Your answer is remembered for both "
-                                   "senders, so their later emails are not flagged again.")
+                        st.caption("Same assignment? Merge with Same task, or keep both with Different task.")
                         same_col, other_col = st.columns(2)
                         same_col.button(
                             "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
@@ -1169,8 +1171,13 @@ with plan_tab:
         span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
         st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
         st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
-        for because in plan.get("because", []):
-            st.info(f"Why this revision: {because}", icon=":material/sync_problem:")
+        changes = plan.get("because", [])
+        if not changes:
+            changes = [f"Plan #{c['plan_id']}: {reason}" for c in plan_conflicts(database) for reason in c["reasons"]]
+        if changes:
+            with st.expander(f"Task changes ({len(changes)})"):
+                for because in changes:
+                    st.caption(because)
         with st.container(border=True):
             if not plan["blocks"]:
                 st.caption("No study blocks.")
@@ -1179,9 +1186,10 @@ with plan_tab:
         for label_, start_, end_ in windows:
             st.caption(f"🔒 {safe(label_)} {start_}–{end_} kept free")
         if plan["conflicts"]:
-            st.caption("Not scheduled")
-            for conflict in plan["conflicts"]:
-                st.caption(f"{safe(conflict['title'])} · {conflict['reason'].lower()}")
+            with st.expander(f"Not scheduled ({len(plan['conflicts'])})", expanded=False):
+                with st.container(height=220 if len(plan["conflicts"]) > 5 else "content", border=False):
+                    for conflict in plan["conflicts"]:
+                        st.caption(f"{safe(conflict['title'])} · {conflict['reason'].lower()}")
 
         status = plan["status"]
         if status == "draft":

@@ -430,21 +430,26 @@ def render_lookup(lookup: dict, message: str = "") -> str:
     If the student stated a date the saved tasks do not support (a false premise such as "my quiz is
     due Dec 11, right?"), the answer says so first instead of leaving them to notice it in a list.
     """
+    if missing := lookup.get("missing"):
+        return f"No saved task matches {missing}. Check the course or task name."
     lead, contradicted = premise_notes(message, lookup)
     if name := lookup.get("ambiguous"):  # "When is HW3 due?" with HW3 saved for two courses.
         found = [*lookup["dated"], *lookup["needs_review"]]
         rows = [f"- {row['title']} · {row['due'] or 'no due date'}" for row in found]
-        course = next((row["course"] for row in found if row.get("course")), None)
-        example = f", for example “When is {course} {name} due?”" if course else ""
-        return "\n".join([f"Several saved tasks are named {name}:", *rows, "",
-                          f"Which course do you mean? Ask again with the course{example}"])
+        return "\n".join([f"Which {name} do you mean?", *rows])
     if task := lookup.get("task"):
         due = f"Due {task['due']}" if task["due"] else "No due date saved"
         status = "Completed" if task["completed"] else "Open"
-        lines = [f"{task['title']} · {due} · {status}", f"Estimated time: {task['estimate']}"]
-        if task["review"]:
+        deadline_only = bool(re.search(r"\b(?:due|deadlines?|when)\b", message, re.I)) and not re.search(
+            r"how long|how much time|estimat|\btake\b|\bduration\b", message, re.I)
+        lines = [f"{task['title']} · {due}" + (f" · {status}" if task["completed"] or not deadline_only else "")]
+        if deadline_only and task["review"]:
+            lines[0] += " · Check in Tasks"
+        if not deadline_only:
+            lines.append(f"Estimated time: {task['estimate']}")
+        if task["review"] and not deadline_only:
             lines.append(f"Needs review: {task['review']}")
-        if lookup["similar"]:
+        if lookup["similar"] and re.search(r"\b(?:related|similar|compare)\b|other tasks", message, re.I):
             lines.append("Related tasks:")
             for row in lookup["similar"]:
                 detail = f" · {row['due']}" if row["due"] else ""

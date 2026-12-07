@@ -371,7 +371,7 @@ def finish(turn: Turn, message: str) -> Turn:
     elif workflow.lookup is not None and task_lookup_requested(message, workflow.lookup):
         turn.check = "replaced"
         turn.text = render_lookup(workflow.lookup, message)
-        if workflow.conflicts:
+        if workflow.conflicts and not any(workflow.lookup.get(k) for k in ("task", "ambiguous", "missing")):
             turn.text += "\n" + conflict_notice(workflow)
         if turn.error:
             turn.text = ("The model stopped before finishing, so nothing was planned or changed. "
@@ -433,8 +433,7 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
 
 
 def conflict_notice(workflow: Workflow) -> str:
-    reasons = "; ".join(workflow.conflicts[0]["reasons"])
-    return f"Plan conflict: {reasons}. Your confirmed plan is unchanged. Ask me to replan if you want a revision."
+    return "Plan conflict: task updates need review. Your confirmed plan is unchanged. See Plan or ask me to replan."
 
 
 COURSE_NEW = (r"(?:no|nope|new|a\s+new\s+one|neither|none(?:\s+of\s+them)?|different|another(?:\s+one|\s+course)?|"

@@ -159,14 +159,24 @@ def is_newer(record: dict, existing: dict) -> bool:
 
 
 def split_notes(review: str | None) -> list[str]:
-    """A task's review notes. Notes are joined with "; ", and a note may itself end in "; check"."""
+    """Split review notes, retaining suffixes with their note and removing duplicate fragments.
+
+    Older versions treated '; confirm the course and task' as an independent note, so each
+    dashboard rerun could leave another orphan fragment behind when replacing a duplicate warning.
+    """
     notes: list[str] = []
     for part in (review or "").split("; "):
-        if part == "check" and notes:
-            notes[-1] += "; check"
-        elif part:
+        part = " ".join(part.split()).strip()
+        if not part:
+            continue
+        if part.casefold() in ("check", "confirm the course and task"):
+            if notes and (part.casefold() == "check" or notes[-1].startswith("Possible duplicate")):
+                suffix = "; " + part
+                if not notes[-1].endswith(suffix):
+                    notes[-1] += suffix
+        else:
             notes.append(part)
-    return notes
+    return list(dict.fromkeys(notes))
 
 
 def add_note(record: dict, note: str) -> dict:

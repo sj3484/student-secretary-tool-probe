@@ -143,7 +143,7 @@ class AgentEvalTest(unittest.TestCase):
     def test_a_true_premise_is_answered_from_saved_data(self):
         turn = self.premise("Is the Linear Algebra problem set due 2026-12-06?", "Yes, it is due 2026-12-06.")
         self.assertEqual(turn.check, "replaced")
-        self.assertIn("Linear Algebra Problem Set · 2026-12-06", turn.text)
+        self.assertIn("Linear Algebra Problem Set · Due 2026-12-06", turn.text)
         self.assertNotIn("None of your saved open tasks", turn.text)
 
     def test_a_date_outside_the_lookup_period_is_not_called_missing(self):
