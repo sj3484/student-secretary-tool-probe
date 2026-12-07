@@ -489,6 +489,11 @@ class Workflow:
                     {"task_id": r["source_id"], "title": r["title"], "source": r["source_subject"][:80]}
                     for r in rows if not r["due"]
                 ],
+                # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.
+                "completed": [
+                    {"task_id": r["source_id"], "title": r["title"], "due": r["due"]}
+                    for r in list_tasks(self.database, period) if r["completed"]
+                ],
             }
             conflicts = plan_conflicts(self.database)
             known = {c["plan_id"] for c in self.conflicts}

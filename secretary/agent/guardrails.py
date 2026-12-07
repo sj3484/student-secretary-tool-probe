@@ -284,6 +284,22 @@ def premise_notes(message: str, lookup: dict) -> tuple[list[str], bool]:
     return lines, missing or bool(others)
 
 
+def asks_completed(message: str) -> bool:
+    """'Show completed tasks', 'what have I finished?'; not 'what is not done yet?'."""
+    return bool(re.search(r"\b(?:completed|finished|done)\b", message, re.I)) and not re.search(
+        r"\b(?:not|un\w+|still|left|open|remaining|yet|need to|have to)\b", message, re.I)
+
+
+def asked_day(message: str, lookup: dict) -> date | None:
+    """The one day a question about deadlines names ("which tasks are due Dec 9?", "anything due
+    tomorrow?"), if the lookup's period covers it."""
+    if not re.search(r"\b(?:due|deadlines?)\b", message, re.I):
+        return None
+    day = explicit_due_date(message)
+    window = period_range(lookup["period"]) if lookup["period"] in PERIOD_WORDS else None
+    return day if day is not None and (window is None or window[0] <= day < window[1]) else None
+
+
 def render_lookup(lookup: dict, message: str = "") -> str:
     """Deterministic answer built only from the retrieve_context result.
 
@@ -307,14 +323,27 @@ def render_lookup(lookup: dict, message: str = "") -> str:
                     detail += f" · took {row['took_minutes']} min"
                 lines.append(f"- {row['title']}{detail}")
         return "\n".join([*lead, *lines])
+    if asks_completed(message):
+        done = [f"- {row['title']}" + (f" · {row['due']}" if row["due"] else "") for row in lookup.get("completed", [])]
+        return "\n".join(["Completed tasks:", *done] if done else ["No completed tasks were found for this period."])
+    named = content_words(message)
+    day = asked_day(message, lookup)
+    if day is not None and not named:  # "Which tasks are due Dec 9?": that day only.
+        rows = [f"- {row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] == day.isoformat()]
+        if rows:
+            return "\n".join([f"Due {day.isoformat()}:", *rows])
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."
+    if re.search(r"\bhow many\b", message, re.I):
+        count = len(lookup["dated"]) + len(lookup["needs_review"])
+        head = (f"You have {count} open task{'s' if count != 1 else ''}"
+                + (f" ({len(lookup['needs_review'])} without a due date)" if lookup["needs_review"] else "")
+                + (":" if count else "."))
     # A blank line ends the Markdown list, so these lines are not glued onto its last item.
     tail = ["", f"Needs a due date: {pending}"] if pending else []
     # Suggest adding only when the student named a task ("my chemistry quiz") that is not saved under any
     # name, not for "is anything due Friday?".
-    named = content_words(message)
     saved = any(named & content_words(row["title"]) for row in [*lookup["dated"], *lookup["needs_review"]])
     hint = ["", 'To save a new one, say "add ... due YYYY-MM-DD".'] if contradicted and named and not saved else []
     return "\n".join([*lead, head, *lines, *tail, *hint])
