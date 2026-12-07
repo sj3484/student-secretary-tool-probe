@@ -74,7 +74,6 @@ from secretary.storage.task_store import (
     known_courses,
     set_task_course,
     latest_plan,
-    list_steps,
     list_tasks,
     load_corrections,
     load_sender_answers,
@@ -609,15 +608,13 @@ class Workflow:
         if task is None:
             return None
         minutes, basis = estimate(task, history, preferences)
-        steps = list_steps(self.database).get(task["source_id"], [])
         similar = [
             {"title": t["title"], "due": t["due"], "completed": bool(t["completed"]),
              "took_minutes": t["actual_minutes"]}
             for t in all_tasks if t["source_id"] != task["source_id"] and t["category"] == task["category"]
         ][:8]
         view = {"task_id": task["source_id"], "title": display_title(task), "due": task["due"], "category": task["category"],
-                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
-                "steps": [f"{s['title']} ({s['minutes']} min){' done' if s['done'] else ''}" for s in steps]}
+                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})"}
         dated = [view] if task["due"] else []
         self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view],
                        "task": view, "similar": similar}

@@ -75,12 +75,12 @@ Checklist for the night before:
 7. **Personalization** (if time permits; only the first and last steps call
    the model). Ask **Add a databases final project due 2026-12-14.** Check off
    **Linear Algebra Problem Set** and **Databases Reading** and record their
-   times (**Time & steps** → **It took**: 90 and 120). Add a lunch window
+   times (**Time** → **It took**: 90 and 120). Add a lunch window
    (12:00–13:00, every day) in **Study preferences**. Open **Databases final
-   project**, click **Suggest steps**, then **Save steps**. Ask **Make a study
+   project**, set **Estimate (min)** to 240, then click **Save time**. Ask **Make a study
    plan for six hours on Saturday starting at 10:00.** With the algorithms
    reflection from case 5, the draft gives it the learned 105 minutes, keeps
-   lunch free, then schedules the project's steps in order and lists what did
+   lunch free, then schedules the project using its estimate and lists what did
    not fit.
 
 The saved transcripts in `evaluation/transcripts.json` came from real runs

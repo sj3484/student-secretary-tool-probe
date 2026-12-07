@@ -43,7 +43,7 @@ the student.
   asks one clarifying question (a missing date or a missing time budget); a
   task added without a date is saved under Needs a date first, so nothing is
   lost if the student never answers;
-- the dashboard has the chat, daily/weekly/monthly views, task steps, and an
+- the dashboard has the chat, daily/weekly/monthly views, task estimates, and an
   activity panel that logs every tool call, what was extracted and saved, and
   what is waiting for approval.
 
@@ -62,7 +62,7 @@ the student.
 ## 2. End to end: from input to output
 
 The student interacts in four ways: the sync buttons, chat, the Approve and
-Reject buttons, and panel actions (check off, edit date or steps, delete).
+Reject buttons, and panel actions (check off, edit date or time, delete).
 
 1. **Sync.** **Sync Gmail** (after a read-only Google sign-in) or **Sync
    sample inbox** starts an agent run with a fixed prompt
@@ -153,7 +153,7 @@ it (`secretary/README.md` lists every file).
 | --- | --- | --- |
 | ① Sources | `secretary/sources/` | Fetch raw data: Gmail (OAuth, read-only) and the sample inbox. No parsing. |
 | ② Processing | `secretary/processing/` | Email extraction (model with evidence checks, and rules), school-mail screening, date resolution, duplicate merging. |
-| ③ Storage | `secretary/storage/task_store.py` | The only code that writes SQLite: tasks, plans and snapshots, steps, preferences, corrections, seen emails, activity. |
+| ③ Storage | `secretary/storage/task_store.py` | The only code that writes SQLite: tasks, plans and snapshots, preferences, corrections, seen emails, activity. |
 | ④ Agent | `secretary/agent/` | `tools.py` (the five tools and the per-turn `Workflow`), `secretary_agent.py` (agent loop, app rules, sync, replies), `planner.py` (scheduler and conflicts), `guardrails.py` (output checks). |
 | ⑤ UI | `secretary/ui/app.py` | Streamlit page: chat, approval bar, Tasks, Calendar, Plan, and Activity tabs. |
 | Glue | `secretary/pipeline.py`, `secretary/config.py` | Merge-and-save, sample inbox import, sync window; shared settings. |
@@ -371,7 +371,7 @@ deadline.
 - **Long-term memory: SQLite** (`storage/task_store.py`). `tasks` (source,
   excerpt, category, link, review note, extractor, completion, soft delete),
   `plans` (draft, confirmed, stale, canceled, superseded; each with a task
-  snapshot, and for a revision the plan it replaces and why), `steps`,
+  snapshot, and for a revision the plan it replaces and why),
   `preferences`, `corrections`, `seen_messages`, `sync_state`, and
   `activity` (every tool call, check, approval request, and question, kept
   across reloads). Writes that must agree run in `BEGIN IMMEDIATE`
@@ -388,7 +388,7 @@ deadline.
 this month, all; relative to today in New York, or the date `STUDENT_SECRETARY_TODAY` fixes), dated tasks and tasks
 needing review are returned separately, with completed tasks, preferences, the number of
 finished tasks with recorded times, the plan state, and open conflicts. With
-a `task_id` it returns that task with its estimate (and basis), steps, and
+a `task_id` it returns that task with its estimate (and basis), and
 similar tasks of the same category.
 
 For a combined email-and-plan request, retrieval first completes any pending
@@ -467,8 +467,7 @@ student names no day, the plan covers the next 7 days starting today, weekdays
 included; a day the model passes that the student never said ("weekend" for
 "plan 2 hours") is ignored. A block is never placed after its
 task's due date. Estimates: the student's own, else the median recorded time
-of at least two finished tasks of the same category, else 60 minutes. Tasks
-with steps are scheduled step by step. Protected times (meals, class, work)
+of at least two finished tasks of the same category, else 60 minutes. Protected times (meals, class, work)
 are never used. Requests above the daily maximum (8 hours by default) are
 capped and the reply says so. Payments and appointments get no study blocks;
 undated tasks are listed as not scheduled.
@@ -560,7 +559,7 @@ outage never locks the student out of their deadlines.
   chat shows the reasons and **Approve plan** / **Reject**.
 - **Tasks tab**: Overdue, Next 7 days, Later, Needs a date, Done; each row's
   menu shows the excerpt, review reason, link (a button only if it passed the
-  check), the original email, a date editor, steps, and delete.
+  check), the original email, a date editor, time estimates, and delete.
 - **Calendar tab**: **Day**, **Week**, and **Month** views of deadlines and
   confirmed study blocks.
 - **Plan tab**: the draft's blocks by day, "Why this revision", approve and

@@ -50,19 +50,6 @@ def open_tasks(path: Path) -> sqlite3.Connection:
         )
         """
     )
-    # Steps a student breaks a large task into; the planner schedules the open ones in order.
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS steps (
-          id INTEGER PRIMARY KEY,
-          source_id TEXT NOT NULL,
-          position INTEGER NOT NULL,
-          title TEXT NOT NULL,
-          minutes INTEGER NOT NULL,
-          done INTEGER NOT NULL DEFAULT 0
-        )
-        """
-    )
     # Study preferences, one JSON value per key (see PREFERENCE_DEFAULTS).
     connection.execute(
         "CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"
@@ -331,7 +318,7 @@ def add_task_note(path: Path, source_id: str, note: str) -> bool:
 
 
 def study_snapshot(connection: sqlite3.Connection) -> list[list]:
-    """Everything a plan depends on: each open study task with its estimate and open steps, plus preferences.
+    """Everything a plan depends on: each open study task with its estimate, plus preferences.
 
     Rows are [source_id, title, due, inputs as JSON]. Any change to them marks a draft stale on confirm.
     """
@@ -340,21 +327,14 @@ def study_snapshot(connection: sqlite3.Connection) -> list[list]:
         f"AND category IN ({', '.join('?' * len(STUDY_CATEGORIES))})",
         STUDY_CATEGORIES,
     ).fetchall()
-    steps = open_steps(connection)
+    # Keep the legacy empty steps field so unchanged older drafts remain approvable.
     snapshot = [
         [row["source_id"], row["title"], row["due"],
-         json.dumps({"estimate": row["estimate_minutes"], "steps": steps.get(row["source_id"], [])})]
+         json.dumps({"estimate": row["estimate_minutes"], "steps": []})]
         for row in rows
     ]
     snapshot.append(["~preferences", "Study preferences", None, json.dumps(read_preferences(connection), sort_keys=True)])
     return sorted(snapshot, key=lambda row: row[0])
-
-
-def open_steps(connection: sqlite3.Connection) -> dict[str, list[list]]:
-    steps: dict[str, list[list]] = {}
-    for row in connection.execute("SELECT source_id, title, minutes FROM steps WHERE done = 0 ORDER BY source_id, position"):
-        steps.setdefault(row["source_id"], []).append([row["title"], row["minutes"]])
-    return steps
 
 
 def planning_inputs(path: Path) -> dict:
@@ -373,7 +353,6 @@ def planning_inputs(path: Path) -> dict:
         ]
         return {
             "tasks": tasks,
-            "steps": open_steps(connection),
             "history": history,
             "preferences": read_preferences(connection),
             "snapshot": study_snapshot(connection),
@@ -565,53 +544,6 @@ def save_preferences(path: Path, preferences: dict) -> list[str]:
             [(key, json.dumps(merged[key])) for key in PREFERENCE_DEFAULTS],
         )
     return []
-
-
-# Steps
-def list_steps(path: Path) -> dict[str, list[dict]]:
-    with closing(open_tasks(path)) as connection:
-        steps: dict[str, list[dict]] = {}
-        for row in connection.execute("SELECT id, source_id, title, minutes, done FROM steps ORDER BY source_id, position"):
-            steps.setdefault(row["source_id"], []).append(dict(row))
-        return steps
-
-
-def save_steps(path: Path, source_id: str, steps: list[tuple[str, int]]) -> None:
-    """Replace a task's steps. A step already checked off stays done if it is kept with the same title."""
-    cleaned = []
-    for title, minutes in steps:
-        title = " ".join(str(title).split())
-        if not 1 <= len(title) <= 120:
-            raise ValueError("Each step needs a title of 1 to 120 characters.")
-        if not 5 <= int(minutes) <= 480:
-            raise ValueError("Each step must take 5 to 480 minutes.")
-        cleaned.append((title, int(minutes)))
-    if len(cleaned) > 20:
-        raise ValueError("Use at most 20 steps.")
-    with closing(open_tasks(path)) as connection, connection:
-        done = {row["title"] for row in connection.execute(
-            "SELECT title FROM steps WHERE source_id = ? AND done = 1", (source_id,))}
-        connection.execute("DELETE FROM steps WHERE source_id = ?", (source_id,))
-        connection.executemany(
-            "INSERT INTO steps (source_id, position, title, minutes, done) VALUES (?, ?, ?, ?, ?)",
-            [(source_id, index, title, minutes, title in done) for index, (title, minutes) in enumerate(cleaned)],
-        )
-
-
-def set_step_done(path: Path, step_id: int, done: bool) -> bool:
-    """Check a step off or reopen it. Returns True when this completed every step, which completes the task."""
-    with closing(open_tasks(path)) as connection, connection:
-        row = connection.execute("SELECT source_id FROM steps WHERE id = ?", (step_id,)).fetchone()
-        if row is None:
-            return False
-        connection.execute("UPDATE steps SET done = ? WHERE id = ?", (done, step_id))
-        remaining = connection.execute(
-            "SELECT COUNT(*) FROM steps WHERE source_id = ? AND done = 0", (row["source_id"],)
-        ).fetchone()[0]
-        if done and remaining == 0:
-            connection.execute("UPDATE tasks SET completed = 1 WHERE source_id = ?", (row["source_id"],))
-            return True
-        return False
 
 
 # Time: the student's estimate and how long a task actually took (used to learn estimates).

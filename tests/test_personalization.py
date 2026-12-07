@@ -1,28 +1,27 @@
-"""Proposal items added on 12/5: steps for large tasks, learned estimates, stored preferences,
+"""Proposal items added on 12/5: learned estimates, stored preferences,
 protected hours, and reusing the student's corrections on later imports."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.planner import make_plan, describe_plan, parse_steps, suggest_steps
+from secretary.agent.planner import make_plan, describe_plan
 from secretary.pipeline import save_merged
 from secretary.processing.dedupe import apply_corrections
 from secretary.processing.email_parser import message_records
 from secretary.storage.task_store import (
     correct_task,
     latest_plan,
-    list_steps,
     list_tasks,
     load_preferences,
     resolve_plan,
     save_preferences,
-    save_steps,
-    set_step_done,
     set_task_completion,
     set_task_minutes,
 )
@@ -88,61 +87,19 @@ class ProtectedHoursTest(Database):
         self.assertEqual(latest_plan(self.database)["changed_tasks"], ["Study preferences"])
 
 
-class StepsTest(Database):
-    def test_steps_are_scheduled_in_order_and_finish_the_task(self):
-        self.receive("m1", "Final Project is due December 14. Lab 6 is due December 9.")
-        project = self.task("Final Project")
-        save_steps(self.database, project["source_id"], [("Outline", 30), ("Build", 90), ("Write-up", 60)])
-        plan = make_plan(self.database, "saturday", 240, "09:00")
-        self.assertEqual(self.blocks(plan), [
-            ("09:00", "10:00", "Lab 6", None),
-            ("10:00", "10:30", "Final Project", "Outline"),
-            ("10:30", "12:00", "Final Project", "Build"),
-            ("12:00", "13:00", "Final Project", "Write-up"),
-        ])
-        # Checking a step off changes what the draft was built from.
-        steps = list_steps(self.database)[project["source_id"]]
-        self.assertFalse(set_step_done(self.database, steps[0]["id"], True))
-        self.assertEqual(resolve_plan(self.database, plan["plan_id"], approve=True), "stale")
-        self.assertFalse(self.task("Final Project")["completed"])
-        set_step_done(self.database, steps[1]["id"], True)
-        self.assertTrue(set_step_done(self.database, steps[2]["id"], True))
-        self.assertTrue(self.task("Final Project")["completed"])
-
-    def test_a_step_that_does_not_fit_is_scheduled_in_part(self):
-        self.receive("m1", "Final Project is due December 14.")
-        project = self.task("Final Project")
-        save_steps(self.database, project["source_id"], [("Outline", 30), ("Build", 120)])
-        plan = make_plan(self.database, "saturday", 90, "09:00")
-        self.assertEqual(self.blocks(plan), [
-            ("09:00", "09:30", "Final Project", "Outline"),
-            ("09:30", "10:30", "Final Project", "Build · part 1"),
-        ])
-        self.assertIn({"title": "Final Project · Build", "reason": "Partly scheduled; 60 more minutes needed"},
-                      plan["conflicts"])
-
-    def test_resaving_keeps_finished_steps_and_rejects_bad_input(self):
+class TaskEstimateTest(Database):
+    def test_legacy_steps_do_not_affect_planning(self):
         self.receive("m1", "Final Project is due December 14.")
         source_id = self.task("Final Project")["source_id"]
-        save_steps(self.database, source_id, [("Outline", 30), ("Build", 90)])
-        set_step_done(self.database, list_steps(self.database)[source_id][0]["id"], True)
-        save_steps(self.database, source_id, [("Outline", 30), ("Build", 60), ("Demo video", 30)])
-        self.assertEqual([s["done"] for s in list_steps(self.database)[source_id]], [1, 0, 0])
-        with self.assertRaises(ValueError):
-            save_steps(self.database, source_id, [("Outline", 0)])
-
-    def test_suggested_and_typed_steps(self):
-        self.assertEqual(
-            [title for title, _ in suggest_steps("Final Project", 240)],
-            ["Re-read the requirements", "Outline", "Draft or build", "Revise and test", "Final check and submit"],
-        )
-        self.assertEqual(sum(minutes for _, minutes in suggest_steps("HW 4", 60)), 60)
-        # A project gets at least its typical total even when the learned estimate is small.
-        self.assertEqual(sum(minutes for _, minutes in suggest_steps("Final Project", 105)), 360)
-        self.assertEqual(
-            parse_steps("Outline | 30\n- Draft - 90 min\nProofread", 60),
-            [("Outline", 30), ("Draft", 90), ("Proofread", 20)],
-        )
+        set_task_minutes(self.database, source_id, estimate=150, actual=None)
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("CREATE TABLE steps (source_id TEXT, title TEXT, minutes INTEGER, done INTEGER)")
+            connection.execute("INSERT INTO steps VALUES (?, ?, ?, ?)", (source_id, "Outline", 30, 0))
+        plan = make_plan(self.database, "saturday", 90, "09:00")
+        self.assertEqual(self.blocks(plan), [("09:00", "10:30", "Final Project", "part 1")])
+        self.assertIn({"title": "Final Project", "reason": "Partly scheduled; 60 more minutes needed"},
+                      plan["conflicts"])
+        self.assertEqual(resolve_plan(self.database, plan["plan_id"], approve=True), "confirmed")
 
 
 class LearnedEstimateTest(Database):
@@ -198,16 +155,18 @@ class ScreenTest(unittest.TestCase):
         save_merged(self.database, message_records("m1", "Course", "Final Project is due December 14."))
         self.source_id = list_tasks(self.database)[0]["source_id"]
 
-    def test_steps_and_estimate_are_shown_and_saved_from_the_task_menu(self):
+    def test_time_is_shown_and_saved_from_the_task_menu(self):
         at = AppTest.from_file(APP, default_timeout=30).run()
         self.assertFalse(at.exception)
         self.assertTrue(any("~60 min" in m.value for m in at.markdown))
-        at.button(key=f"suggest-{self.source_id}").click().run()
-        self.assertIn("Outline |", at.text_area(key=f"steps-text-{self.source_id}").value)
-        at.text_area(key=f"steps-text-{self.source_id}").set_value("Outline | 30\nBuild | 90").run()
-        at.button(key=f"save-steps-{self.source_id}").click().run()
-        self.assertEqual([s["title"] for s in list_steps(self.database)[self.source_id]], ["Outline", "Build"])
-        self.assertTrue(any("0/2 steps" in m.value for m in at.markdown))
+        self.assertIn("Time", [tab.label for tab in at.tabs])
+        self.assertFalse(any(w.label == "Break it into steps" for w in at.text_area))
+        at.number_input(key=f"estimate-{self.source_id}").set_value(120)
+        at.number_input(key=f"actual-{self.source_id}").set_value(90)
+        at.button(key=f"time-{self.source_id}").click().run()
+        self.assertFalse(at.exception)
+        task = list_tasks(self.database)[0]
+        self.assertEqual((task["estimate_minutes"], task["actual_minutes"]), (120, 90))
 
     def test_preferences_form_saves_protected_time(self):
         at = AppTest.from_file(APP, default_timeout=30).run()

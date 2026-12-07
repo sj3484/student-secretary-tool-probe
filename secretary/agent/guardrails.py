@@ -425,8 +425,6 @@ def render_lookup(lookup: dict, message: str = "") -> str:
         due = f"Due {task['due']}" if task["due"] else "No due date saved"
         status = "Completed" if task["completed"] else "Open"
         lines = [f"{task['title']} · {due} · {status}", f"Estimated time: {task['estimate']}"]
-        if task["steps"]:
-            lines.append("Steps: " + ", ".join(task["steps"]))
         if task["review"]:
             lines.append(f"Needs review: {task['review']}")
         if lookup["similar"]:

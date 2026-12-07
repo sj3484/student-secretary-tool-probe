@@ -1,7 +1,7 @@
 """Layer 5 · UI: a chat panel and a dashboard (proposal section 4).
 
 Started through app.py at the repository root. A sync (Gmail or the sample inbox) and every chat
-message go through the agent workflow in secretary.agent. The dashboard shows tasks with their steps,
+message go through the agent workflow in secretary.agent. The dashboard shows tasks with their estimates,
 daily / weekly / monthly views, the study plan with Approve and Reject, and an activity panel that
 logs each tool call and anything waiting for the student.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, parse_steps, replan_stale, suggest_steps
+from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -38,7 +38,6 @@ from secretary.storage.task_store import (
     last_gmail_check,
     get_plan,
     latest_plan,
-    list_steps,
     plan_overlaps,
     list_tasks,
     load_preferences,
@@ -50,8 +49,6 @@ from secretary.storage.task_store import (
     resolve_plan,
     set_gmail_check,
     save_preferences,
-    save_steps,
-    set_step_done,
     set_task_completion,
     set_task_minutes,
     update_task_due,
@@ -528,20 +525,6 @@ def toggle_task(task: dict) -> None:
         st.toast("Add how long it took in the task's menu, so future estimates learn from it.", icon=":material/timer:")
 
 
-def toggle_step(task: dict, step: dict) -> None:
-    done = st.session_state[f"step-{step['id']}"]
-    if set_step_done(database, step["id"], done):
-        log(f"All steps done · {task['title']} marked complete")
-    else:
-        log(f"Step {'done' if done else 'reopened'} · {task['title']} · {step['title']}")
-
-
-def fill_suggested_steps(task: dict, minutes: int) -> None:
-    st.session_state[f"steps-text-{task['source_id']}"] = "\n".join(
-        f"{title} | {length}" for title, length in suggest_steps(task["title"], minutes)
-    )
-
-
 def chat_mailbox(session) -> Mailbox | None:
     """The mailbox a chat turn may sync: the signed-in Gmail account, else none."""
     account = st.session_state.get("gmail_account")
@@ -723,7 +706,6 @@ all_tasks = list_tasks(database, "all")
 open_tasks = [task for task in all_tasks if not task["completed"]]
 preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
-all_steps = list_steps(database)
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
     if saved:
@@ -894,11 +876,8 @@ with tasks_tab:
                 tone = "red" if section == "Overdue" else "orange" if when.startswith("due ") else "gray"
                 due = f":{tone}[{when[0].upper() + when[1:]}]"
             kind = CATEGORY_BADGES.get(task["category"], "")
-            steps = all_steps.get(key, [])
             if task["completed"] and task["actual_minutes"]:
                 effort = f" · took {task['actual_minutes']} min"
-            elif steps:
-                effort = f" · {sum(step['done'] for step in steps)}/{len(steps)} steps"
             elif task["category"] == "assignment" and not task["completed"]:
                 minutes, basis = estimate(task, finished_history, preferences)
                 effort = f" · ~{minutes} min" + (" (learned)" if basis.startswith("learned") else "")
@@ -908,7 +887,7 @@ with tasks_tab:
             body.markdown(f"{title} {kind}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 assignment = task["category"] == "assignment"
-                tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
+                tabs = st.tabs(["Details", "Time", "Correct"] if assignment else ["Details", "Correct"])
                 with tabs[0]:
                     if task.get("extracted_by") == "model":
                         st.caption("Found by the model in this sentence of the email (checked by the app):")
@@ -987,36 +966,6 @@ with tasks_tab:
                                 log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
                                 st.rerun()
 
-                        st.markdown("**Steps**")
-                        steps = all_steps.get(key, [])
-                        for step in steps:
-                            st.checkbox(
-                                f"{step['title']} · {step['minutes']} min", value=bool(step["done"]),
-                                key=f"step-{step['id']}", on_change=toggle_step, args=(task, step),
-                            )
-                        text_key = f"steps-text-{key}"
-                        if text_key not in st.session_state:
-                            st.session_state[text_key] = "\n".join(f"{step['title']} | {step['minutes']}" for step in steps)
-                        st.text_area(
-                            "Break it into steps", key=text_key, height=120,
-                            placeholder="One step per line, for example:\nOutline | 30\nDraft | 90",
-                            help="The planner schedules the open steps in order. Leave empty to plan the task as one piece.",
-                        )
-                        suggest, save = st.columns(2)
-                        suggest.button(
-                            "Suggest steps", key=f"suggest-{key}", width="stretch",
-                            on_click=fill_suggested_steps, args=(task, guess),
-                        )
-                        if save.button("Save steps", key=f"save-steps-{key}", type="primary", width="stretch"):
-                            try:
-                                parsed = parse_steps(st.session_state[text_key], guess)
-                                save_steps(database, key, parsed)
-                            except ValueError as error:
-                                st.warning(str(error))
-                            else:
-                                log(f"Steps saved · {task['title']} · {len(parsed)} step(s)")
-                                st.session_state.pop(text_key, None)
-                                st.rerun()
                 with tabs[-1]:
                     # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
                     new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
@@ -1165,7 +1114,7 @@ with plan_tab:
         days = plan.get("days") or [plan["day"]]
         span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
         st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
-        st.caption("Eastern time · earliest deadline first · steps and estimates from your tasks · protected time kept free")
+        st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
         for because in plan.get("because", []):
             st.info(f"Why this revision: {because}", icon=":material/sync_problem:")
         with st.container(border=True):

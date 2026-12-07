@@ -3,7 +3,7 @@
 The agent's build_plan tool calls this code with a horizon and the student's own time budget. This
 code builds the blocks over the horizon's days and saves a draft with a snapshot of what it used:
 
-- A task broken into steps is scheduled step by step; otherwise it gets its estimate.
+- Each task is scheduled using its estimate.
 - The estimate is the student's own, else learned from how long finished tasks of the
   same category took, else the default task length.
 - Protected times from the student's preferences are never used; a block that would
@@ -166,7 +166,7 @@ def invalid(reason: str) -> dict:
 
 
 def estimate(task: dict, history: list[dict], preferences: dict) -> tuple[int, str]:
-    """(minutes, where the number came from) for one task without steps."""
+    """(minutes, where the number came from) for one task."""
     if task.get("estimate_minutes"):
         return task["estimate_minutes"], "your estimate"
     times = [row["actual_minutes"] for row in history if row["category"] == task.get("category", "assignment")]
@@ -174,46 +174,6 @@ def estimate(task: dict, history: list[dict], preferences: dict) -> tuple[int, s
         learned = max(MIN_BLOCK_MINUTES, min(240, round(median(times) / 15) * 15))
         return learned, f"learned from {len(times)} finished tasks"
     return preferences["default_task_minutes"], "default"
-
-
-# Starting points for "Suggest steps": (keywords in the title, typical total minutes, [(step, share)]).
-# The total is at least the typical one, since an estimate learned from homework undersizes a project.
-STEP_TEMPLATES = [
-    (r"project|proposal|report|paper|essay|presentation|capstone", 360,
-     [("Re-read the requirements", 1), ("Outline", 1), ("Draft or build", 3), ("Revise and test", 2), ("Final check and submit", 1)]),
-    (r"exam|midterm|quiz|final\b|test\b", 240,
-     [("Review notes", 2), ("Practice problems", 3), ("Go over mistakes", 1)]),
-    (r"read|chapter|paper review", 90,
-     [("Read", 3), ("Write notes", 1)]),
-]
-DEFAULT_STEPS = [("Read the questions", 1), ("Work the problems", 4), ("Check and submit", 1)]
-
-
-def suggest_steps(title: str, total_minutes: int) -> list[tuple[str, int]]:
-    """A deterministic first draft of steps for the student to edit; the model is not involved."""
-    lowered = title.casefold()
-    typical, template = next(
-        ((minutes, steps) for pattern, minutes, steps in STEP_TEMPLATES if re.search(pattern, lowered)),
-        (0, DEFAULT_STEPS),
-    )
-    total_minutes = max(total_minutes, typical)
-    weight = sum(share for _, share in template)
-    return [(step, max(10, round(total_minutes * share / weight / 5) * 5)) for step, share in template]
-
-
-def parse_steps(text: str, default_minutes: int) -> list[tuple[str, int]]:
-    """Read one step per line, such as "Outline | 30" or "Outline - 30 min". A line without minutes
-    gets an equal share of the default."""
-    lines = [line.strip(" -*•\t") for line in text.splitlines() if line.strip(" -*•\t")]
-    steps = []
-    for line in lines:
-        match = re.fullmatch(r"(.+?)\s*(?:\||-|–|·|,|\()\s*(\d+)\s*(?:min(?:utes?)?|m)?\)?", line, re.I)
-        if match:
-            steps.append((match[1].strip(), int(match[2])))
-        else:
-            steps.append((line, None))
-    share = max(5, round(default_minutes / max(len(steps), 1) / 5) * 5)
-    return [(title, minutes or share) for title, minutes in steps]
 
 
 def protected_windows(preferences: dict, day: date) -> list[dict]:
@@ -585,41 +545,31 @@ def make_plan(
             reason = "Due before this session" if len(days) == 1 else "Due before this plan starts"
             conflicts.append({"title": task["title"], "reason": reason})
             continue
-        steps = inputs["steps"].get(task["source_id"])
-        if steps:
-            units = [(step, minutes, "your steps") for step, minutes in steps]
-        else:
-            minutes, basis = estimate(task, inputs["history"], preferences)
-            units = [(None, minutes, basis)]
-        for step, minutes, basis in units:
-            label = f"{task['title']} · {step}" if step else task["title"]
-            pieces, left = [], minutes
-            smallest = min(MIN_BLOCK_MINUTES, minutes)
-            for day in usable:
-                placed, left = place(free_by_day[day], left, smallest)
-                pieces += placed
-                if not left:
-                    break
-            if not pieces:
-                conflicts.append({"title": label, "reason": "Insufficient time in this plan" if len(days) > 1 else "Insufficient time in this session"})
-                continue
-            for index, (low, high) in enumerate(pieces, 1):
-                block = {
-                    "day": low.date().isoformat(),
-                    "title": task["title"],
-                    "due": task["due"],
-                    "start": low.strftime("%H:%M"),
-                    "end": high.strftime("%H:%M"),
-                    "estimate": f"{minutes} min · {basis}",
-                }
-                detail = [step] if step else []
-                if len(pieces) > 1 or left:
-                    detail.append(f"part {index}")
-                if detail:
-                    block["detail"] = " · ".join(detail)
-                blocks.append(block)
-            if left:
-                conflicts.append({"title": label, "reason": f"Partly scheduled; {left} more minutes needed"})
+        minutes, basis = estimate(task, inputs["history"], preferences)
+        pieces, left = [], minutes
+        smallest = min(MIN_BLOCK_MINUTES, minutes)
+        for day in usable:
+            placed, left = place(free_by_day[day], left, smallest)
+            pieces += placed
+            if not left:
+                break
+        if not pieces:
+            conflicts.append({"title": task["title"], "reason": "Insufficient time in this plan" if len(days) > 1 else "Insufficient time in this session"})
+            continue
+        for index, (low, high) in enumerate(pieces, 1):
+            block = {
+                "day": low.date().isoformat(),
+                "title": task["title"],
+                "due": task["due"],
+                "start": low.strftime("%H:%M"),
+                "end": high.strftime("%H:%M"),
+                "estimate": f"{minutes} min · {basis}",
+            }
+            if len(pieces) > 1 or left:
+                block["detail"] = f"part {index}"
+            blocks.append(block)
+        if left:
+            conflicts.append({"title": task["title"], "reason": f"Partly scheduled; {left} more minutes needed"})
 
     if not blocks:
         return {"status": "no_fit", "conflicts": conflicts}
