@@ -742,7 +742,9 @@ with chat_col, st.container(key="card-chat"):
         if st.session_state.get("pending_title")
         else "Ask about deadlines, add a task, or plan study time"
     )
-    typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS)
+    # The hint changes after a due-date question. Keep the widget identity stable
+    # so the next submitted reply is not discarded when Streamlit reruns the page.
+    typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS, key="chat-message")
     question = (typed or st.session_state.pop("queued", None) or "").strip()
     if not messages and not question:
         suggestions.pills(
