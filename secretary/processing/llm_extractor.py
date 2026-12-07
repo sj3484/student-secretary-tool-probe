@@ -159,6 +159,10 @@ def other_zone(text: str) -> bool:
     return bool(re.search(r"\b(?:" + "|".join(OTHER_ZONES) + r")\b", normalize(text)))
 
 
+# Words that make a sentence with two dates a choice, not a change ("Dec 11 or Dec 12, we will confirm").
+TENTATIVE = r"\b(?:or|either|tbd|tba|tentative(?:ly)?|to be (?:confirmed|announced|decided)|will confirm|not sure|maybe)\b"
+
+
 def verify(
     task: ProposedTask, message: tuple[str, str, str], index: int, *, gmail: bool = True, alone: bool = True
 ) -> tuple[dict | None, str | None]:
@@ -193,7 +197,9 @@ def verify(
     elif due is not None:
         stated = stated_dates(evidence)
         gaps = {abs((due - day).days) for day in stated_days(evidence)}
-        if stated and 0 in gaps:
+        if stated and 0 in gaps and len(stated) > 1 and re.search(TENTATIVE, evidence, re.I):
+            review = f"Two possible dates: the email is not sure; the AI chose {short_date(due)}; check it"
+        elif stated and 0 in gaps:
             pass
         elif stated and 1 in gaps and other_zone(evidence):  # Converting to Eastern can move the date by a day.
             review = f"Time zone: the AI converted the email's date to {short_date(due)} Eastern; check it"

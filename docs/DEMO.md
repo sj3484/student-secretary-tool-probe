@@ -5,8 +5,9 @@
 Start the app using the README. Verify the free Gemini project works and use only
 public or synthetic data. For a clean demo, start the app with
 `STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses
-December 4, 2026 as the reference date so the prompts reproduce the documented
-week and deadlines.
+today's date in New York. To reproduce the documented week and deadlines, start
+it with `STUDENT_SECRETARY_TODAY=2026-12-04`; restart the app on a new day. The sample inbox's due dates follow today (two and five days ahead), so its
+demo prompts have upcoming deadlines on any day.
 
 Checklist for the night before:
 

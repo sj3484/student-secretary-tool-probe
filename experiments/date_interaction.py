@@ -1,13 +1,13 @@
 """Compare two ways to ask for a missing due date."""
 
 import sys
-from datetime import date
 from pathlib import Path
 
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # streamlit run puts only this folder on the path
 
+from secretary.config import DEMO_DATE
 from secretary.sources.sample_inbox import AMBIGUOUS_EXCERPT, BODY, SUBJECT
 
 st.set_page_config(page_title="Student Secretary · Deadline Lab", layout="centered")
@@ -51,7 +51,7 @@ if not due:
             if not review_first:
                 st.caption(f"Source: “{AMBIGUOUS_EXCERPT}”")
         with st.form(f"date-form-{mode}"):
-            selected = st.date_input("Confirm the due date", value=None, min_value=date(2026, 12, 4))
+            selected = st.date_input("Confirm the due date", value=None, min_value=DEMO_DATE)
             if st.form_submit_button("Confirm date"):
                 if selected:
                     state[f"due-{mode}"] = selected

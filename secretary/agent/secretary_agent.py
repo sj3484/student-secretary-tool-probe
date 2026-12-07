@@ -102,7 +102,7 @@ INSTRUCTIONS = (
     "conflicts. Call it before answering about tasks. For build_plan, first retrieve the task list "
     "and preferences by calling it without a task_id.\n"
     "5. build_plan(horizon, availability) proposes study blocks. horizon is today, tomorrow, any weekday "
-    "(Monday through Sunday), weekend, week (the next 7 days), or a YYYY-MM-DD date; availability is the student's own "
+    "(Monday through Sunday), weekend, week (the next 7 days), next week (Monday to Sunday), or a YYYY-MM-DD date; availability is the student's own "
     "words for their time, copied from the message (for example 'two hours', 'all day from 10:00').\n"
     "Workflows: a sync = list, then extract every message (you may call tools for several messages at "
     "once), then upsert every candidate. Finish saving the emails before retrieving planning context. "
@@ -190,7 +190,11 @@ ERRORS = {
     "unavailable": "The model is unavailable. Your tasks are still in the Tasks panel.",
     "no_key": "Chat needs an API key: GEMINI_API_KEY (free tier), or ANTHROPIC_API_KEY when STUDENT_SECRETARY_MODEL=claude.",
 }
-DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE})[.!]?"
+DATE_REPLY = rf"(?:(?:it'?s|on|due)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{SLASH_DATE}|{WEEKDAY_DATE}|today|tomorrow)[.!]?"
+# "approve", "Approve it", "Looks good, confirm it": a decision with nothing else in the message.
+BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\s+good)[,.!\s]+)?(?:please\s+)?"
+                 r"(?:go\s+ahead\s+and\s+)?(?:confirm|approve|accept|reject|cancel)(?:\s+(?:it|this|that|that\s+one))?"
+                 r"(?:\s+please)?[.!\s]*")
 
 
 def run_turn(
@@ -210,7 +214,9 @@ def run_turn(
     message = message.strip()
     if not message or len(message) > MAX_CHAT_CHARS:
         return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
-    if re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft)\b", message, re.I):
+    unquoted = re.sub(r"(['\"“‘]).*?(['\"”’])", " ", message)  # a quoted task title is not a decision
+    if (re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft|schedule)\b", unquoted, re.I)
+            or re.fullmatch(BARE_DECISION, message, re.I)):
         return Turn("Use the Approve or Reject button under the draft.")
 
     workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
@@ -326,6 +332,8 @@ def describe_creation(outcome: dict) -> str:
     title = outcome.get("title", "")
     if status == "needs_date":
         return f"What is the exact due date for {title}?"
+    if status == "invalid_date":
+        return f"{outcome['due']} {outcome['reason']}, so {title} was not saved. What is the due date?"
     if status == "needs_title":
         return "Enter a short task title."
     if status == "exists_with_other_date":

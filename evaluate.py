@@ -7,6 +7,8 @@ import re
 import unittest
 from pathlib import Path
 
+import evaluation  # noqa: F401  Pins "today" to 2026-12-04 before the secretary modules load.
+
 from secretary.processing.dedupe import title_key
 from secretary.processing.email_parser import extract_tasks
 

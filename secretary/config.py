@@ -1,10 +1,29 @@
 """Settings shared by every layer."""
 
-from datetime import date
+import os
+from datetime import date, datetime
 from pathlib import Path
 
 LOCAL = Path(__file__).resolve().parents[1] / ".local"  # git-ignored
-DEMO_DATE = date(2026, 12, 4)  # Relative dates ("this week") are resolved against this day.
+# "Today" for relative dates ("Saturday", "this week"), overdue badges, and the extraction prompt.
+# The app uses the real date in New York. STUDENT_SECRETARY_TODAY=YYYY-MM-DD pins it: the tests and the
+# evaluation pin 2026-12-04, the day their cases were written for, so their results do not drift.
+TODAY_ENV = "STUDENT_SECRETARY_TODAY"
+
+
+def current_date() -> date:
+    pinned = os.environ.get(TODAY_ENV, "").strip()
+    if pinned:
+        return date.fromisoformat(pinned)
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/New_York")).date()
+    except Exception:  # No time-zone data (Windows without tzdata): the computer's own date.
+        return date.today()
+
+
+DEMO_DATE = current_date()  # Read once when the app starts; restart the app on a new day.
 DEFAULT_DATABASE = LOCAL / "tasks.sqlite3"
 MAX_CHAT_CHARS = 1000  # Longest chat message the app accepts (the input box and run_turn).
 # The app's Google OAuth client (Desktop app type). Every user signs in through it.

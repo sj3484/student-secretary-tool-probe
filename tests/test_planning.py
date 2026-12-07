@@ -31,6 +31,23 @@ class PlanningTest(unittest.TestCase):
     def plan(self, message, horizon="weekend", availability=""):
         return run_turn("Make a study plan. " + message, self.database, model=planner(horizon, availability))
 
+    def test_next_week_plans_monday_to_sunday_whatever_horizon_the_model_passes(self):
+        # Team test of 2026-12-06: "next week" was not a horizon, so the plan covered only the weekend.
+        for horizon in ("weekend", "next week", "next_week"):
+            with self.subTest(horizon=horizon):
+                turn = self.plan("Plan next week for me, 2 hours a day.", horizon=horizon)
+                self.assertEqual(turn.plan["status"], "draft")
+                self.assertEqual(turn.plan["days"], [f"2026-12-{day:02d}" for day in range(7, 14)])
+                self.assertTrue(all("2026-12-07" <= block["day"] <= "2026-12-09" for block in turn.plan["blocks"]))
+                resolve_plan(self.database, turn.plan["plan_id"], approve=False)
+
+    def test_saturday_on_a_sunday_is_the_coming_saturday(self):
+        from secretary.agent import planner as planning
+
+        with unittest.mock.patch.object(planning, "DEMO_DATE", date(2026, 12, 6)):
+            self.assertEqual(planning.horizon_days("saturday"), [date(2026, 12, 12)])
+            self.assertEqual(planning.horizon_days("weekend"), [date(2026, 12, 6)])
+
     def test_missing_time_budget_asks_instead_of_drafting(self):
         turn = self.plan("Help me plan this weekend.")
         self.assertEqual(turn.plan["status"], "needs_availability")

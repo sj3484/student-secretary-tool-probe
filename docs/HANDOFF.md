@@ -21,7 +21,7 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
   - UI: an approval bar under the chat (**Approve plan** / **Reject**); a new **Calendar** tab (Day / Week / Month); **Activity** is stored in the database (`activity` table) and lists "Waiting for you" first, then every tool call. The buttons are now **Sync Gmail** and **Sync sample inbox**.
   - The agent is English-only: replies, errors, date and time parsing, evaluation cases, and tests.
   - Every Gmail sign-in automatically reads the last 7 days without asking, regardless of the last check. Manual start dates are still available; each sync reads at most 20 emails and the next sync continues the unfinished selected range. Processed messages are skipped, pending tasks remain open, and completed tasks stay completed.
-  - All 213 offline tests pass (`python evaluate.py --tests`).
+  - All 251 offline tests pass (`python evaluate.py --tests`).
 - Evidence:
   - Extraction benchmark, 50 cases (rule extractor): every metric 1.0, but not held out (see `evaluation/README.md`).
   - Live agent evaluation: 26 cases × 2 trials, in `evaluation/agent_results.json` and design document section 6.
@@ -39,8 +39,8 @@ COMS 4995-15 Designing LLM Agents final project. This file is for whoever (perso
 - **UI** `secretary/ui/app.py`: chat with the approval bar; Tasks, Calendar, Plan, and Activity tabs.
 - **Agent** `secretary/agent/`: `tools.py` (the five tools), `secretary_agent.py` (loop, app rules, sync, replies), `planner.py` (deterministic scheduling, conflict detection, revisions), `guardrails.py` (output checks). Pydantic AI with Gemini (`gemini-3.5-flash-lite`, fallback `gemini-3.1-flash-lite`). Per chat turn at most 8 requests, 30 tool calls, 60 seconds; per sync 10, 80, 120 seconds.
 - **Data** `secretary/sources/` → `secretary/processing/` → `secretary/storage/task_store.py` (SQLite: tasks, plans, steps, preferences, corrections, seen_messages, sync_state, activity).
-- Scheduling: earliest deadline first, over a day, the weekend, or a week; a block is never placed after its due date; steps or an estimate (the student's own > median of finished tasks in the same category > 60 minutes); protected times kept free; at most 8 hours a day.
-- The demo reference date is fixed at 2026-12-04.
+- Scheduling: earliest deadline first, over a day, the weekend, the next 7 days, or next week (Monday to Sunday); a block is never placed after its due date; steps or an estimate (the student's own > median of finished tasks in the same category > 60 minutes); protected times kept free; at most 8 hours a day.
+- "Today" is the real date in New York, read when the app starts. `STUDENT_SECRETARY_TODAY=YYYY-MM-DD` pins it; the tests and the evaluation pin 2026-12-04, the day their cases were written for.
 
 ## Running on Windows
 
@@ -75,7 +75,7 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 
 ## Known limitations (say these in the presentation)
 
-- The demo date is fixed at 12/4; relative dates resolve against it.
+- "Today" is read once when the app starts (the real date in New York, or `STUDENT_SECRETARY_TODAY`); restart the app on a new day.
 - Bodies of matching emails are sent to Gemini for extraction (the planning agent never sees them); a date the model infers from wording is saved but flagged Check.
 - One sample sync takes about 4 model requests, so the free tier often returns 429; the app then finishes the sync itself.
 - The check for free-text replies without a lookup recognizes ISO, month-name, and slash dates.

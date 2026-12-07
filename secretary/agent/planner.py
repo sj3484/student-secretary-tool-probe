@@ -279,7 +279,7 @@ def place(
 
 DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 DAY_PATTERN = r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
-HORIZONS = ("today", "tomorrow", *DAY_NAMES, "weekend", "week")
+HORIZONS = ("today", "tomorrow", *DAY_NAMES, "weekend", "week", "next week")
 
 
 def requested_horizon(text: str) -> str | None:
@@ -320,6 +320,8 @@ def requested_horizon(text: str) -> str | None:
     if len(indices) == 1:
         match = weekdays[0]
         return ("next " if match[1] == "next" else "") + DAY_NAMES[next(iter(indices))]
+    if re.search(r"\bnext week\b", text):
+        return "next week"
     if re.search(r"\bweekend\b", text):
         return "weekend"
     if re.search(r"\b(?:this week|next 7 days|week)\b", text):
@@ -331,8 +333,10 @@ def horizon_days(horizon: str | None) -> list[date] | None:
     """Resolve any weekday, today/tomorrow, weekend, next 7 days, or an ISO date.
 
     A bare weekday means its next occurrence including today; 'next Friday' is strictly later.
+    'next week' is next Monday to Sunday.
     """
-    name = (horizon or "weekend").strip().lower().replace("this ", "").replace("next 7 days", "week")
+    name = " ".join((horizon or "weekend").strip().lower().replace("_", " ").split())
+    name = name.replace("this ", "").replace("next 7 days", "week")
     monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
     fixed = {
         "today": [DEMO_DATE],
@@ -341,6 +345,7 @@ def horizon_days(horizon: str | None) -> list[date] | None:
         "sunday": [monday + timedelta(days=6)],
         "weekend": [monday + timedelta(days=5), monday + timedelta(days=6)],
         "week": [DEMO_DATE + timedelta(days=offset) for offset in range(7)],
+        "next week": [monday + timedelta(days=offset) for offset in range(7, 14)],
     }
     weekday = re.fullmatch(r"(?:(next)\s+)?(" + DAY_PATTERN + r")", name)
     if weekday:
@@ -603,14 +608,17 @@ def describe_plan(result: dict) -> str:
         return text
     if status == "no_fit":
         conflicts = "; ".join(f"{item['title']} ({item['reason']})" for item in result["conflicts"])
-        return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}."
+        hint = (" Tasks due before these days cannot be scheduled in them: try today or \"this week\"."
+                if any(item["reason"].startswith("Due before") for item in result["conflicts"]) else "")
+        return f"No tasks fit. Choose a different date or time budget. Conflicts: {conflicts}.{hint}"
     limits = f"Give a start time and a session of {MIN_SESSION_MINUTES} minutes to {hours} hours that ends on the same day."
     if status == "invalid_availability" and "reason" in result:
         return f"That time doesn't work: {result['reason']} {limits}"
     if status == "needs_availability" and result.get("horizon", "weekend") not in ("weekend", "this weekend"):
         horizon = result["horizon"]
         days = horizon_days(horizon)
-        label = "over the next 7 days" if horizon == "week" else f"on {days[0].strftime('%a, %b %d')}" if days else f"for {horizon}"
+        label = ("over the next 7 days" if horizon == "week" else "next week" if horizon == "next week"
+                 else f"on {days[0].strftime('%a, %b %d')}" if days else f"for {horizon}")
         return (f"How much time is available {label}? For example, “2 hours from 14:00” "
                 f"or “all day” (up to {hours} hours a day).")
     prompts = {

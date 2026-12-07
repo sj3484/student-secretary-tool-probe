@@ -207,6 +207,33 @@ class SecretaryTest(unittest.TestCase):
         self.assertEqual(retry.outcomes[0]["status"], "already_exists")
         self.assertEqual(len(list_tasks(self.database)), 1)
 
+    def test_chat_task_in_other_words_with_the_same_date_is_not_saved_twice(self):
+        # Team test of 2026-12-06: "homework 3", "HW3" and "HW 3" on one date became three tasks.
+        for message, text in (("Add homework 3 due Dec 11", "homework 3"), ("Add HW3 due Dec 11", "HW3"),
+                              ("Add HW 3 due 12/11", "HW 3")):
+            add = scripted([("extract_action_items", {"text": text, "source_id": "chat"})],
+                           [("upsert_task", {"candidate_id": "c1"})])
+            turn = run_turn(message, self.database, model=add)
+        self.assertEqual(turn.outcomes[0]["status"], "already_exists")
+        self.assertEqual(turn.text, "Already saved: Homework 3, due 2026-12-11.")
+        self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)],
+                         [("Homework 3", "2026-12-11")])
+
+    def test_chat_task_needs_a_date_from_today_to_a_year_ahead(self):
+        for message, reason in (("Add quiz 9 due 2020-01-01", "is before today (2026-12-04)"),
+                                ("Add quiz 9 due 2099-12-31", "is more than a year away")):
+            with self.subTest(message=message):
+                add = scripted([("extract_action_items", {"text": "quiz 9", "source_id": "chat"})],
+                               [("upsert_task", {"candidate_id": "c1"})])
+                turn = run_turn(message, self.database, model=add)
+                self.assertEqual(turn.outcomes[0]["status"], "invalid_date")
+                self.assertIn(reason, turn.text)
+                self.assertEqual(turn.clarify, {"kind": "due_date", "title": "Quiz 9"})
+                self.assertEqual(list_tasks(self.database), [])
+        # The student answers the question with a valid date, through the same two tools.
+        answer = run_turn("Dec 11", self.database, pending_title="Quiz 9", model=None)
+        self.assertEqual(answer.outcomes[0]["status"], "created")
+
     def test_chat_title_drops_the_add_verb_and_the_date(self):
         # Gemini passed the whole sentence as the title in a live run; code keeps only the task's name.
         whole = scripted(

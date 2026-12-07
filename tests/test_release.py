@@ -17,6 +17,15 @@ from tests.helpers import scripted
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_today_is_the_real_date_unless_pinned(self):
+        from secretary import config
+
+        self.assertEqual(config.DEMO_DATE, date(2026, 12, 4))  # tests/__init__.py pins the cases' day
+        with patch.dict("os.environ", {config.TODAY_ENV: "2026-12-07"}):
+            self.assertEqual(config.current_date(), date(2026, 12, 7))
+        with patch.dict("os.environ", {config.TODAY_ENV: ""}):
+            self.assertLessEqual(abs((config.current_date() - date.today()).days), 1)  # New York vs. local
+
     def test_completed_task_does_not_appear_in_open_memory(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "tasks.sqlite3"

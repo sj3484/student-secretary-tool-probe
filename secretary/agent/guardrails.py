@@ -4,6 +4,7 @@ import re
 from datetime import date, timedelta
 
 from secretary.config import DEMO_DATE
+from secretary.processing.dates import infer_year
 from secretary.storage.task_store import period_range
 
 ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
@@ -11,7 +12,9 @@ MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", 
 MONTH_DATE = r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"
 SLASH_DATE = r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])"
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-WEEKDAY_DATE = r"\b(this|next)?\s*(" + "|".join(WEEKDAYS) + r")\b"
+WEEKDAY_DATE = r"\b(this|next|last)?\s*(" + "|".join(WEEKDAYS) + r")\b"
+# Words a casual message may start with before the request ("yo add ...", "ugh can u ...").
+OPENER = r"(?:(?:yo|hey|hi|hello|ok(?:ay)?|um+|uh+|ugh|so|oh|well)[\s,!.]+)*"
 PERIOD_WORDS = {"today": "today", "this_week": "this week", "next_week": "next week", "this_month": "this month"}
 # Words that say nothing about which task the student means.
 FILLER = frozenset(
@@ -22,7 +25,8 @@ FILLER = frozenset(
 )
 STATE_CLAIM = (
     r"\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+"
-    r"(?:added|created|confirmed|scheduled|completed|deleted)\b"
+    r"(?:added|created|confirmed|approved|rejected|cancell?ed|scheduled|completed|deleted|removed|saved|updated|"
+    r"changed|moved|sent|emailed)\b"
 )
 EMAIL_TARGET = r"(?:e-?mails?|mail(?:box)?|inbox|gmail)"
 EMAIL_ACTION = (
@@ -34,10 +38,10 @@ EMAIL_ACTION_FORM = (
     r"fetch(?:ing)?|pull(?:ing)?|search(?:ing)?|open(?:ing)?|"
     r"look(?:ing)?\s+(?:at|through)|go(?:ing)?\s+through)"
 )
-TASK_ACTION = r"(?:add|create|put|remind\s+me)"
+TASK_ACTION = r"(?:add|create|put|remind\s+me)(?!-)"  # not "add-on"
 TASK_REQUEST = re.compile(
-    rf"^(?:please[\s,]+)?(?:"
-    rf"(?:(?:can|could|would|will)\s+you\s+(?:please[\s,]+)?|"
+    rf"^{OPENER}(?:(?:please|pls|plz)[\s,]+)?(?:"
+    rf"(?:(?:can|could|would|will)\s+(?:you|u)\s+(?:please[\s,]+)?(?:just\s+)?|"
     rf"(?:i(?:['’]d|\s+would)\s+like|i\s+(?:want|need))\s+you\s+to\s+)?{TASK_ACTION}|"
     r"would\s+you\s+mind\s+(?:adding|creating|putting|reminding\s+me))\b",
     re.I,
@@ -112,13 +116,21 @@ def explicit_due_date(text: str) -> date | None:
 
 
 def named_dates(text: str) -> set[date | None]:
-    """Calendar dates and weekdays ("Friday", "next Monday") in the student's message."""
+    """Calendar dates, today, tomorrow, and weekdays ("Friday", "next Monday") in the student's message."""
     dates = mentioned_dates(text)
     monday = DEMO_DATE - timedelta(days=DEMO_DATE.weekday())
+    if re.search(r"\btoday\b", text, re.I):
+        dates.add(DEMO_DATE)
+    if re.search(r"\btomorrow\b", text, re.I):
+        dates.add(DEMO_DATE + timedelta(days=1))
+    if re.search(r"\byesterday\b", text, re.I):
+        dates.add(DEMO_DATE - timedelta(days=1))
     for week, weekday in re.findall(WEEKDAY_DATE, text, re.I):
         offset = WEEKDAYS.index(weekday.lower())
         if week.lower() == "next" or (not week and offset < DEMO_DATE.weekday()):
             offset += 7
+        elif week.lower() == "last" and offset >= DEMO_DATE.weekday():  # "last Friday": the latest one before today.
+            offset -= 7
         dates.add(monday + timedelta(days=offset))
     return dates
 
@@ -128,8 +140,8 @@ def mentioned_dates(text: str) -> set[date | None]:
     found: set[date | None] = set()
 
     def add(year, month, day):
-        try:
-            found.add(date(int(year or DEMO_DATE.year), int(month), int(day)))
+        try:  # Without a year, the nearest one: "Jan 5" written in December is next January.
+            found.add(date(int(year), int(month), int(day)) if year else infer_year(int(month), int(day)))
         except ValueError:
             found.add(None)
 
@@ -208,6 +220,9 @@ def render_lookup(lookup: dict, message: str = "") -> str:
                     detail += f" · took {row['took_minutes']} min"
                 lines.append(f"- {row['title']}{detail}")
         return "\n".join([*lead, *lines])
+    if re.search(r"\b(?:overdue|past\s+due|late)\b", message, re.I):  # "Is X still overdue?": answer that first
+        late = [f"{row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] < DEMO_DATE.isoformat()]
+        lead = [*lead, f"Overdue: {', '.join(late)}." if late else "None of these open tasks is overdue."]
     lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]]
     pending = ", ".join(row["title"] for row in lookup["needs_review"])
     head = "Open tasks from your saved list:" if lines else "No open tasks were found for this period."

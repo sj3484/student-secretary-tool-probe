@@ -36,7 +36,7 @@ flowchart LR
 | `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
 | `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
 | `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones, estimate, and steps), finished-task history, preferences, plan state, and conflicts. |
-| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
+| `build_plan(horizon, availability)` | A multi-day plan (today, a day, the weekend, the next 7 days, next week, or a date), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
 clarifying question. If the model is unavailable, stops early, or hits a limit
@@ -96,7 +96,7 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps 
 
 Open [localhost:8730](http://127.0.0.1:8730), click **Sync sample inbox**, and
 ask **What is due this week?**, then **I have two hours on Saturday from 10:00.
-Make a study plan.** The demo uses December 4, 2026 as its reference date.
+Make a study plan.** The app uses today's date in New York; set `STUDENT_SECRETARY_TODAY=2026-12-04` to reproduce the documented week.
 
 The agent needs `GEMINI_API_KEY` from a Gemini Developer API free-tier project
 (Gemini 3.5 Flash-Lite, falling back to 3.1 Flash-Lite). Without a key the

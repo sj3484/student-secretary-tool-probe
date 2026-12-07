@@ -336,7 +336,7 @@ deadline.
   a date, whether a plan is waiting for a time budget.
 
 **Retrieval** (`retrieve_context`). By period (today, this week, next week,
-this month, all; relative to the demo date 2026-12-04), dated tasks and tasks
+this month, all; relative to today in New York; the tests and the evaluation pin 2026-12-04), dated tasks and tasks
 needing review are returned separately, with preferences, the number of
 finished tasks with recorded times, the plan state, and open conflicts. With
 a `task_id` it returns that task with its estimate (and basis), steps, and
@@ -489,18 +489,18 @@ the app run on the same computer.
 | --- | --- | --- | --- |
 | G1 | Email bodies stay inside the tools; the planning agent gets ids, subjects, and short verified excerpts | Isolation | `list_gmail_messages`, `candidate_view` |
 | G2 | The extraction model has no tools; each task must quote the email, and its date must match the quote | Output validation | `llm_extractor.verify` |
-| G3 | Relative, mismatched, or zone-shifted dates are flagged or dropped, never silently trusted; an ISO date in the email is read by code | Input validation | `verify`, `processing/dates.py` |
+| G3 | Relative, mismatched, zone-shifted, or tentative ("Dec 11 or Dec 12") dates are flagged or dropped, never silently trusted; an ISO date in the email is read by code | Input validation | `verify`, `processing/dates.py` |
 | G4 | Payment links that are missing, http, bare IP, shortened, look-alike, or untrusted are flagged and shown as text | Input validation | `link_problem` |
 | G5 | Merges on normalized title; dates change on "moved to", a first clear date, or a newer notice from the same sender (flagged); another source's different date is kept as a flagged possible duplicate, never dropped | Memory integrity | `processing/dedupe.py` |
 | G6 | Chat input of 1–1000 characters | Input validation | `run_turn` |
-| G7 | "Approve/confirm/reject the plan" in chat is answered by a rule, without the model | Approval boundary | `run_turn` |
+| G7 | "Approve/confirm/reject the plan (or schedule, or draft)" in chat, or a bare "approve" / "confirm it", is answered by a rule, without the model | Approval boundary | `run_turn` |
 | G8 | Five tools only; no delete, complete, or approve tool; request, call, and time limits per turn | Tool restriction | `build_agent`, `CHAT_LIMITS`, `SYNC_LIMITS` |
 | G9 | `upsert_task` takes only a candidate id from this turn | Tool precondition | `Workflow.upsert_task` |
-| G10 | Chat tasks need an explicit, non-negated add request and one date from the student's text. Asking how to add stays read-only | Tool precondition | `task_creation_requested`, `extract_chat`, `explicit_due_date` |
-| G11 | `build_plan` needs a successful task-list lookup in the same turn and a time budget in the student's words | Tool precondition | `Workflow.build_plan` |
+| G10 | Chat tasks need an explicit, non-negated add request and one date from the student's text, from today to a year ahead; the same task in other words on the same date is not saved twice. Asking how to add stays read-only | Tool precondition | `task_creation_requested`, `extract_chat`, `explicit_due_date`, `save_chat` |
+| G11 | `build_plan` needs an explicit planning request, a successful task-list lookup in the same turn, and a time budget in the student's words; the answer to "how much time?" plans the days first asked for | Tool precondition | `Workflow.build_plan` |
 | G12 | Subjects and titles are data: the instructions say so | Prompt policy | `INSTRUCTIONS` |
 | G13 | Lookup replies are rendered from the task records returned by `retrieve_context`. The reply pairs each task with its own date and addresses false premises and dates outside the retrieved period | Grounded response | `premise_notes`, `render_lookup` |
-| G14 | Other text answers with dates or claims of actions are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
+| G14 | Other text answers with dates or claims of actions (added, saved, approved, rejected, deleted, sent, ...) are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
 | G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved | Approval boundary | `resolve_plan`, `save_plan_draft` |
 | G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
 | G17 | Reading email from chat needs a positive action request; negated requests, how-to questions, and ordinary statements are refused even if the model calls the tool | Consent and tool precondition | `email_sync_requested`, `Workflow.list_gmail_messages` |
@@ -749,7 +749,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-213 unittest tests (`python evaluate.py --tests`) run with scripted models
+251 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
