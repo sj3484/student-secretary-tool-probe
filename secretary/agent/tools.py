@@ -1,0 +1,528 @@
+"""Layer 4 · Agent tools: the five callable functions from the proposal (section 3).
+
+    list_gmail_messages(query, limit)      authorized messages and their source links
+    extract_action_items(text, source_id)  structured task candidates, each with a supporting excerpt
+    upsert_task(candidate_id)              validate, merge duplicates, save; reports plan conflicts
+    retrieve_context(task_id, period)      related tasks, history, and preferences
+    build_plan(horizon, availability)      deterministic scheduler; the draft waits for the student
+
+The agent calls them in that order during a sync or a chat turn. Each call works on one `Workflow`
+(one turn), which keeps what the earlier calls returned. That gives code-enforced checks between steps:
+
+- Email bodies stay in the workflow. list_gmail_messages returns ids, subjects, and links only, and
+  extract_action_items reads the body by source_id, so the planning model never sees email text.
+- upsert_task takes the id of a candidate extracted in this turn, never task fields, so the model
+  cannot change a title or invent a date between extraction and saving.
+- build_plan requires a successful task-list lookup and reads the time budget from the student's words.
+
+Every call is recorded in `events` for the activity panel.
+"""
+
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+from secretary.agent.guardrails import (
+    ISO_DATE,
+    MONTH_DATE,
+    SLASH_DATE,
+    WEEKDAY_DATE,
+    email_sync_requested,
+    explicit_due_date,
+    task_creation_requested,
+)
+from secretary.agent.planner import (
+    estimate,
+    make_plan,
+    parse_availability,
+    plan_conflicts,
+    revise_plan,
+)
+from secretary.processing.dedupe import apply_corrections, merge_records, title_key
+from secretary.processing.email_screen import screen
+from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records, strip_quoted
+from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
+from secretary.sources.sample_inbox import SAMPLE_INBOX
+from secretary.storage.task_store import (
+    Period,
+    add_task_note,
+    import_records,
+    latest_plan,
+    list_steps,
+    list_tasks,
+    load_corrections,
+    load_sender_answers,
+    load_preferences,
+    save_manual_task,
+    seen_message_ids,
+    update_task_due,
+)
+
+MAX_LIST = 20  # Messages one list_gmail_messages call may return.
+
+
+@dataclass
+class Mailbox:
+    """Where list_gmail_messages reads: the student's Gmail (read-only session) or the sample inbox."""
+
+    kind: Literal["gmail", "sample"]
+    session: object = None
+    account: str | None = None
+    after: int | None = None  # Gmail: only mail received after this Unix time
+
+    @property
+    def label(self) -> str:
+        return f"Gmail ({self.account})" if self.kind == "gmail" else "sample inbox"
+
+
+@dataclass
+class Workflow:
+    """Everything one turn's tool calls share."""
+
+    database: Path
+    message: str = ""  # the student's words this turn; empty for a sync started with a button
+    mailbox: Mailbox | None = None
+    extract_model: object = None  # the model extract_action_items uses, or None for the rule parser
+    screen_model: object = None  # the model that sorts school mail from personal mail, or None for rules
+    driver: str = "agent"  # who is calling the tools: "agent" (the model) or "app" (a rule or the fallback)
+    emails: dict[str, tuple[str, str, str]] = field(default_factory=dict)  # source_id -> (id, subject, body)
+    listed: list[str] = field(default_factory=list)
+    personal: list[tuple[str, str]] = field(default_factory=list)  # (Gmail id, subject) the screen set aside
+    screener: str | None = None  # who screened this turn's Gmail messages
+    senders: dict[str, str] = field(default_factory=dict)  # Gmail id -> From header
+    received: dict[str, int] = field(default_factory=dict)  # Gmail id -> arrival time (Unix seconds)
+    extracted: dict[str, dict] = field(default_factory=dict)  # source_id -> extraction result
+    candidates: dict[str, dict] = field(default_factory=dict)
+    outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
+    planning_context_read: bool = False
+    chat_creation_refused: bool = False
+    lookup: dict | None = None
+    not_connected: bool = False  # list_gmail_messages found no mailbox this turn.
+    plan: dict | None = None
+    conflicts: list[dict] = field(default_factory=list)
+    clarify: dict | None = None  # the question the turn ends with, if any
+    more: bool = False
+    events: list[dict] = field(default_factory=list)
+    calls: list[tuple[str, dict]] = field(default_factory=list)  # what the model asked for, with arguments
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def log(self, tool: str, args: str, result: str) -> None:
+        self.events.append({"tool": tool, "args": args, "result": result, "by": self.driver})
+
+    # 1 ───────────────────────────────────────────────────────────────────────────
+    def list_gmail_messages(self, query: str = "", limit: int = 10) -> dict:
+        """List the authorized messages to read: id, subject, and link. Bodies are not returned."""
+        with self.lock:
+            limit = max(1, min(int(limit or 10), MAX_LIST))
+            query = " ".join(str(query or "").split())[:100]
+            # In chat, mail is read only when the student asked for it. Without this a question such as
+            # "what is due this week?" could start a full sync and save tasks nobody asked for, since the
+            # app finishes any sync the model starts. A sync from the buttons has no chat message.
+            if self.driver == "agent" and self.message and not email_sync_requested(self.message):
+                self.log("list_gmail_messages", f"{query!r}, {limit}", "refused · the student did not ask to check email")
+                return {"status": "not_requested",
+                        "detail": "The student did not ask to check email. Answer from retrieve_context."}
+            if self.mailbox is None:
+                self.not_connected = True
+                result = {"status": "not_connected", "detail": "No mailbox is connected. The student can sign in to Gmail or load the sample inbox."}
+                self.log("list_gmail_messages", f"{query!r}, {limit}", "no mailbox connected")
+                return result
+            if self.mailbox.kind == "sample":
+                words = [w for w in re.findall(r"[^\s:]+", query.casefold()) if ":" not in w]
+                messages = [m for m in SAMPLE_INBOX if not words or any(w in f"{m[1]} {m[2]}".casefold() for w in words)]
+                messages = list(messages[:limit])
+                ids = [m[0] for m in messages]
+            else:
+                from secretary.sources.gmail import gmail_query, read_messages
+
+                seen = seen_message_ids(self.database, self.mailbox.account)
+                seen |= {m[0] for m in self.personal}
+                stats: dict = {}
+                senders: dict = {}
+                received: dict = {}
+                search = gmail_query() + (f" {query}" if query else "")
+                messages = read_messages(
+                    self.mailbox.session, search, limit, after=self.mailbox.after, skip=seen, stats=stats,
+                    senders=senders, received=received,
+                )
+                messages = [m for m in messages if m[0] not in seen]
+                # The inbox mixes school and personal mail: only school mail goes on to the agent and the
+                # extractor. Personal mail is recorded as read so later syncs skip it.
+                fresh = [m for m in messages if f"gmail:{m[0]}" not in self.emails]
+                school, screener = self.screen_messages(fresh, senders)
+                if fresh and "failed" not in (self.screener or ""):  # A failure earlier this turn stays reported.
+                    self.screener = screener
+                personal = [m for m in fresh if not school[m[0]]]
+                self.personal += [(m[0], m[1]) for m in personal]
+                self.senders.update(senders)
+                self.received.update(received)
+                messages = [m for m in messages if school.get(m[0], True)]
+                ids = [f"gmail:{m[0]}" for m in messages]
+                self.more = self.more or bool(stats.get("more"))
+                if personal:
+                    self.log("screen", f"{len(fresh)} new message(s)",
+                             f"{len(personal)} personal set aside · {screener}")
+            listed = []
+            for source_id, message in zip(ids, messages):
+                if source_id not in self.emails:
+                    self.emails[source_id] = message
+                    self.listed.append(source_id)
+                link = gmail_link(message[0], self.mailbox.account) if self.mailbox.kind == "gmail" else None
+                listed.append({"source_id": source_id, "subject": message[1][:120], "link": link})
+            result = {"mailbox": self.mailbox.label, "messages": listed, "more": self.more}
+            if self.personal:
+                result["personal_skipped"] = len(self.personal)
+            self.log("list_gmail_messages", f"{query!r}, {limit}", f"{len(listed)} message(s) from {self.mailbox.label}")
+            return result
+
+    def screen_messages(self, messages: list, senders: dict) -> tuple[dict[str, bool], str]:
+        if self.screen_model is None or not messages:
+            return screen(messages, senders, None)
+        # Its own model call, on a fresh thread for the same reason as the extractor's.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(screen, messages, senders, self.screen_model).result()
+
+    # 2 ───────────────────────────────────────────────────────────────────────────
+    def extract_action_items(self, text: str = "", source_id: str = "") -> dict:
+        """Return task candidates. For an email, pass its source_id (the body is read here); for a task
+        the student typed, pass source_id "chat" and the task as the student named it."""
+        source_id = str(source_id or "").strip()
+        if source_id in self.emails:
+            return self.extract_email(source_id)
+        if source_id in ("chat", "manual", ""):
+            with self.lock:
+                return self.extract_chat(str(text or ""))
+        self.log("extract_action_items", source_id, "unknown source")
+        return {"status": "unknown_source", "detail": "List messages first, or use source_id 'chat' for a task the student typed."}
+
+    def extract_email(self, source_id: str) -> dict:
+        if source_id in self.extracted:
+            return self.extracted[source_id]
+        message_id, subject, body = self.emails[source_id]
+        # Only the new part of the email: a reply's quoted history ("On Dec 1, ... wrote:") is an old notice.
+        body = strip_quoted(body)
+        gmail = source_id.startswith("gmail:")
+        corrections = load_corrections(self.database)
+        records, rejected, extractor = None, [], "rules"
+        if self.extract_model is not None:
+            try:
+                # The extractor is its own model call. It runs on a fresh thread because Pydantic AI does not
+                # allow a nested synchronous run inside the agent's tool call.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    found = pool.submit(
+                        extract_with_model, [(message_id, subject, body)], self.extract_model,
+                        gmail=gmail, corrections=corrections,
+                    ).result()[message_id]
+                records, rejected, extractor = found["records"], found["rejected"], "model"
+            except Exception as error:  # Any model or network failure: the rule parser still reads the mail.
+                extractor = f"rules (model failed: {type(error).__name__})"
+        if records is None:
+            records = message_records(message_id, subject, body) if gmail else extract_tasks(message_id, subject, body)
+        if gmail:  # Who sent it and when, so a later notice from the same sender can update the date.
+            records = [{**record, "source_sender": self.senders.get(message_id),
+                        "source_received": self.received.get(message_id)} for record in records]
+        # Memory: the student's earlier corrections are applied before anything is saved.
+        records = apply_corrections(records, corrections)
+        with self.lock:
+            shown = []
+            for record in records:
+                candidate_id = f"c{len(self.candidates) + 1}"
+                self.candidates[candidate_id] = {"kind": "email", "source": source_id, "record": record}
+                shown.append(candidate_view(candidate_id, record))
+            result = {"source_id": source_id, "extractor": extractor, "candidates": shown, "rejected": rejected}
+            self.extracted[source_id] = result
+            summary = ", ".join(f"{c['title']} ({c['due'] or 'no date'})" for c in shown) or "no deadline found"
+            self.log("extract_action_items", source_id, f"{len(shown)} candidate(s) · {extractor} · {summary}")
+            return result
+
+    def extract_chat(self, text: str) -> dict:
+        message = self.message
+        if not task_creation_requested(message):
+            self.chat_creation_refused = True
+            self.log("extract_action_items", "chat", "refused · the student did not ask to add a task")
+            return {"status": "not_requested", "detail": "Only add a task the student explicitly asks to add."}
+        title = chat_title(text)
+        if not title or not title_in(title, message):
+            self.log("extract_action_items", f"chat {text!r}", "rejected · title is not in the student's message")
+            return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
+        due = explicit_due_date(message)  # The date comes from the student's words, never from the model.
+        record = {
+            "title": title[0].upper() + title[1:],
+            "due": due.isoformat() if due else None,
+            "category": category_of(title, message, None),
+            "excerpt": message,
+        }
+        candidate_id = f"c{len(self.candidates) + 1}"
+        self.candidates[candidate_id] = {"kind": "chat", "source": "chat", "record": record}
+        self.log("extract_action_items", f"chat {title!r}", f"{candidate_id} · due {record['due'] or 'not given'}")
+        return {"source_id": "chat", "candidates": [candidate_view(candidate_id, record)]}
+
+    # 3 ───────────────────────────────────────────────────────────────────────────
+    def upsert_task(self, candidate_id: str) -> dict:
+        """Validate one candidate from this turn, merge it with a saved duplicate, and save it."""
+        with self.lock:
+            candidate_id = str(candidate_id).strip()
+            if candidate_id in self.outcomes:
+                return self.outcomes[candidate_id]
+            candidate = self.candidates.get(candidate_id)
+            if candidate is None:
+                self.log("upsert_task", candidate_id, "unknown candidate")
+                return {"status": "unknown_candidate", "detail": "Pass a candidate_id returned by extract_action_items in this turn."}
+            record = candidate["record"]
+            if candidate["kind"] == "chat":
+                outcome = self.save_chat(record)
+            else:
+                outcome = self.save_email(record)
+            if outcome["status"] in ("created", "updated"):
+                known = {c["plan_id"] for c in self.conflicts}
+                fresh = [c for c in plan_conflicts(self.database) if c["plan_id"] not in known]
+                if fresh:
+                    self.conflicts += fresh
+                    outcome["plan_conflict"] = fresh[0]
+            self.outcomes[candidate_id] = outcome
+            note = f" · plan conflict: {'; '.join(outcome['plan_conflict']['reasons'])}" if "plan_conflict" in outcome else ""
+            self.log("upsert_task", candidate_id, f"{outcome['status'].replace('_', ' ')} · {outcome.get('title', '')}{note}")
+            return outcome
+
+    def save_chat(self, record: dict) -> dict:
+        if record["due"] is None:
+            self.clarify = {"kind": "due_date", "title": record["title"]}
+            return {"status": "needs_date", "title": record["title"]}
+        key = title_key(record["title"])
+        same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
+        if same and same[0]["due"] is None:  # A task waiting for a date gets this one.
+            update_task_due(self.database, same[0], date.fromisoformat(record["due"]))
+            return {"status": "updated", "title": same[0]["title"], "due": record["due"]}
+        if same and same[0]["due"] != record["due"]:
+            return {"status": "exists_with_other_date", "title": same[0]["title"], "due": same[0]["due"]}
+        try:
+            return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
+        except ValueError:
+            return {"status": "needs_title"}
+
+    def save_email(self, record: dict) -> dict:
+        before = {task["source_id"]: task["due"] for task in list_tasks(self.database)}
+        saved = list_tasks(self.database)
+        if record["source_id"] in before:
+            status = "already_saved"
+        else:
+            notes: list[tuple[dict, str]] = []
+            fresh, updates = merge_records([dict(record)], saved, notes, load_sender_answers(self.database))
+            import_records(self.database, fresh)
+            changed = [task for task, due in updates if update_task_due(self.database, task, date.fromisoformat(due))]
+            for task, note in notes:  # After the date updates, which clear older date notes.
+                add_task_note(self.database, task["source_id"], note)
+            status = "created" if fresh else "updated" if changed else "flagged" if notes else "already_saved"
+            review = (fresh[0].get("review") if fresh else None) or "; ".join(note for _, note in notes) or None
+            if review:
+                record = {**record, "review": review}
+        outcome = {"status": status, "title": record["title"], "due": record["due"]}
+        if record.get("review"):
+            outcome["needs_review"] = record["review"]
+        return outcome
+
+    # 4 ───────────────────────────────────────────────────────────────────────────
+    def retrieve_context(self, task_id: str | None = None, period: Period = "all") -> dict:
+        """Read saved tasks, history, and preferences before answering or planning."""
+        with self.lock:
+            preferences = load_preferences(self.database)
+            prefs = {
+                "default_start": preferences["default_start"],
+                "max_daily_minutes": preferences["max_daily_minutes"],
+                "protected": [f"{w['label']} {w['start']}-{w['end']} ({w['days']})" for w in preferences["protected"]],
+            }
+            all_tasks = list_tasks(self.database)
+            history = [t for t in all_tasks if t["completed"] and t["actual_minutes"]]
+            plan = latest_plan(self.database)
+            plan_state = {"status": plan["status"], "days": plan.get("days", [plan["day"]])} if plan else None
+            if task_id:
+                result = self.task_context(str(task_id), all_tasks, history, preferences)
+                if result is None:
+                    self.log("retrieve_context", str(task_id), "no such task")
+                    return {"status": "unknown_task", "detail": "Use a task_id or title from retrieve_context."}
+                result["preferences"] = prefs
+                self.log("retrieve_context", str(task_id), f"{result['task']['title']} · {len(result['similar'])} similar")
+                return result
+            rows = list_tasks(self.database, period, include_completed=False)
+            lookup = {
+                "period": period,
+                "dated": [
+                    {"task_id": r["source_id"], "title": r["title"], "due": r["due"], "category": r["category"],
+                     "source": r["source_subject"][:80]}
+                    for r in rows if r["due"]
+                ],
+                "needs_review": [
+                    {"task_id": r["source_id"], "title": r["title"], "source": r["source_subject"][:80]}
+                    for r in rows if not r["due"]
+                ],
+            }
+            conflicts = plan_conflicts(self.database)
+            known = {c["plan_id"] for c in self.conflicts}
+            # A conflict found here (a date edited in the task menu) can be revised by build_plan like one from a sync.
+            self.conflicts += [c for c in conflicts if c["plan_id"] not in known]
+            result = {**lookup, "preferences": prefs, "finished_with_times": len(history), "plan": plan_state,
+                      "plan_conflicts": conflicts}
+            note = f" · {len(conflicts)} plan conflict(s)" if conflicts else ""
+            self.log("retrieve_context", period, f"{len(lookup['dated'])} dated, {len(lookup['needs_review'])} undated · preferences{note}")
+            self.lookup = lookup
+            self.planning_context_read = True
+            return result
+
+    def task_context(self, task_id: str, all_tasks: list[dict], history: list[dict], preferences: dict) -> dict | None:
+        key = title_key(task_id)
+        task = next((t for t in all_tasks if t["source_id"] == task_id), None) or next(
+            (t for t in all_tasks if title_key(t["title"]) == key), None
+        )
+        if task is None:
+            return None
+        minutes, basis = estimate(task, history, preferences)
+        steps = list_steps(self.database).get(task["source_id"], [])
+        similar = [
+            {"title": t["title"], "due": t["due"], "completed": bool(t["completed"]),
+             "took_minutes": t["actual_minutes"]}
+            for t in all_tasks if t["source_id"] != task["source_id"] and t["category"] == task["category"]
+        ][:8]
+        view = {"task_id": task["source_id"], "title": task["title"], "due": task["due"], "category": task["category"],
+                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
+                "steps": [f"{s['title']} ({s['minutes']} min){' done' if s['done'] else ''}" for s in steps]}
+        dated = [view] if task["due"] else []
+        self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view],
+                       "task": view, "similar": similar}
+        return {"task": view, "similar": similar}
+
+    # 5 ───────────────────────────────────────────────────────────────────────────
+    def build_plan(self, horizon: str = "weekend", availability: str = "") -> dict:
+        """Propose study blocks with the deterministic scheduler and save them as a draft for approval."""
+        with self.lock:
+            if not self.planning_context_read:
+                self.log("build_plan", f"{horizon}, {availability!r}", "refused · planning context not retrieved")
+                return {"status": "needs_context", "detail": "Call retrieve_context without a task_id first to read the task list and planning preferences."}
+            # The budget comes from the student's own words: the whole message first (the model may quote only
+            # part of it, "saturday afternoon" out of "a couple of hours saturday afternoon"), then a phrase the
+            # model quoted from it.
+            budget = parse_availability(self.message)
+            words = " ".join(str(availability or "").split())
+            if budget is None and words and normalize(words) in normalize(self.message):
+                budget = parse_availability(words)
+            if budget is None and self.conflicts:
+                conflict = self.conflicts[0]
+                result = revise_plan(
+                    self.database, conflict["plan_id"], because=conflict["reasons"], earliest=conflict.get("earliest")
+                )
+                args = f"revise plan #{conflict['plan_id']}"
+            elif budget is None:
+                result = {"status": "needs_availability"}
+                args = f"{horizon}, {availability!r}"
+            else:
+                day = budget.get("day")
+                horizon = str(horizon or day or "weekend")
+                if day and horizon.strip().lower() in ("weekend", "this weekend"):
+                    horizon = day  # "Saturday afternoon" plans Saturday, not both days.
+                elif day == "weekend" and horizon.strip().lower() in ("saturday", "sunday"):
+                    horizon = day  # "Saturday and Sunday" plans both days, whichever one the model passed.
+                result = make_plan(self.database, horizon, budget["available_minutes"], budget["start_time"])
+                args = f"{horizon}, {availability or self.message!r}"
+            self.plan = result
+            if result["status"] in ("needs_availability", "invalid_availability"):
+                self.clarify = {"kind": "availability"}
+            if result["status"] == "draft":
+                summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len({b.get('day', result['day']) for b in result['blocks']})} day(s) · waiting for approval"
+            else:
+                summary = result["status"].replace("_", " ") + (f" · {result['reason']}" if result.get("reason") else "")
+            self.log("build_plan", args, summary)
+            return result
+
+
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE))
+
+
+def chat_title(text: str) -> str:
+    """The task's name without the add verb or the deadline the student wrote around it
+    ("Add a statistics homework due Dec 10" → "statistics homework")."""
+    title = " ".join(str(text or "").split())
+    title = re.sub(DATE_WORDS, " ", title, flags=re.I)
+    title = re.sub(r"\b(?:due|by|on|before)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+    title = re.sub(r"^(?:(?:please|add|create|remind me to|a|an|the|my)\s+)+", "", title, flags=re.I)
+    return " ".join(title.split()).strip(" .,:;\"'")[:160]
+
+
+def candidate_view(candidate_id: str, record: dict) -> dict:
+    """What the model sees of a candidate: fields and a short supporting excerpt, not the whole email."""
+    view = {
+        "candidate_id": candidate_id,
+        "title": record["title"],
+        "category": record.get("category", "assignment"),
+        "due": record["due"],
+        "excerpt": (record.get("excerpt") or "")[:200],
+        "confidence": "needs review" if record.get("review") or not record["due"] else "high",
+    }
+    if record.get("review"):
+        view["review"] = record["review"]
+    if record.get("link"):
+        view["link"] = record["link"]
+    return view
+
+
+def finish_sync(workflow: Workflow) -> None:
+    """Run whatever the sync still needs, in the proposal's order, with the same tools.
+
+    Used when no model is available, and after the model's turn so a skipped message or candidate is
+    still handled. The calls are logged as made by the app.
+    """
+    workflow.driver = "app"
+    if not workflow.listed and not workflow.personal and workflow.mailbox is not None:
+        workflow.list_gmail_messages("", MAX_LIST)
+    for source_id in list(workflow.listed):
+        workflow.extract_action_items("", source_id)
+    for candidate_id, candidate in list(workflow.candidates.items()):
+        if candidate["kind"] == "email":
+            workflow.upsert_task(candidate_id)
+    if workflow.conflicts and (workflow.plan is None or workflow.plan.get("status") != "draft"):
+        workflow.retrieve_context()
+        workflow.build_plan()
+
+
+def sync_report(workflow: Workflow) -> dict:
+    """One line per message read: new tasks, a changed date, a saved task flagged, already saved, no deadline
+    found, or personal."""
+    messages = []
+    for source_id in workflow.listed:
+        message_id, subject, _ = workflow.emails[source_id]
+        extraction = workflow.extracted.get(source_id, {"candidates": [], "rejected": [], "extractor": "skipped"})
+        outcomes = [workflow.outcomes.get(c["candidate_id"], {"status": "skipped", "title": c["title"]}) for c in extraction["candidates"]]
+        added = [o["title"] for o in outcomes if o["status"] == "created"]
+        updated = [o["title"] for o in outcomes if o["status"] == "updated"]
+        if not extraction["candidates"]:
+            result, titles = "no_deadline", []
+        elif added:
+            result, titles = "added", added + updated
+        elif updated:
+            result, titles = "updated", updated
+        elif any(o["status"] == "flagged" for o in outcomes):
+            result, titles = "flagged", [o["title"] for o in outcomes if o["status"] == "flagged"]
+        else:
+            result, titles = "known", [o["title"] for o in outcomes]
+        messages.append({
+            "id": message_id, "subject": subject, "result": result, "tasks": titles,
+            "rejected": extraction["rejected"], "added": len(added), "updated": len(updated),
+        })
+    for message_id, subject in workflow.personal:
+        messages.append({"id": message_id, "subject": subject, "result": "personal", "tasks": [],
+                         "rejected": [], "added": 0, "updated": 0})
+    extractors = {workflow.extracted[s]["extractor"] for s in workflow.listed if s in workflow.extracted}
+    return {
+        "mailbox": workflow.mailbox.label if workflow.mailbox else None,
+        "extractor": ", ".join(sorted(extractors)) or "none",
+        "messages": messages,
+        "added": sum(m["added"] for m in messages),
+        "updated": sum(m["updated"] for m in messages),
+        "no_deadline": sum(m["result"] == "no_deadline" for m in messages),
+        "personal": len(workflow.personal),
+        "screener": workflow.screener,
+        "rejected": sum(len(m["rejected"]) for m in messages),
+        "more": workflow.more,
+    }

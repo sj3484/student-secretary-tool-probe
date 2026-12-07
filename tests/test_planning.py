@@ -1,15 +1,21 @@
 import unittest
-from datetime import date
+import unittest.mock
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import FunctionModel
-
-from secretary.agent.planner import parse_availability, replan_stale
-from secretary.agent.secretary_agent import answer_question
+from secretary.agent.planner import parse_availability, place, replan_stale
+from secretary.agent.secretary_agent import run_turn, sync_mailbox
+from secretary.agent.tools import Mailbox
 from secretary.pipeline import import_sample_inbox
-from secretary.storage.task_store import latest_plan, list_tasks, resolve_plan, update_task_due
+from secretary.sources import sample_inbox
+from secretary.storage.task_store import get_plan, latest_plan, list_tasks, resolve_plan, update_task_due
+from tests.helpers import scripted
+
+
+def planner(horizon="weekend", availability=""):
+    """The model's side of a planning turn: retrieve_context, then build_plan."""
+    return scripted([("retrieve_context", {})], [("build_plan", {"horizon": horizon, "availability": availability})])
 
 
 class PlanningTest(unittest.TestCase):
@@ -22,37 +28,67 @@ class PlanningTest(unittest.TestCase):
         task = next(task for task in list_tasks(self.database) if task["title"] == title)
         self.assertTrue(update_task_due(self.database, task, due))
 
-    def plan_reply(self, trace=None, **args):
-        def model(messages, _info):
-            for part in messages[-1].parts:
-                if isinstance(part, ToolReturnPart):
-                    return ModelResponse(parts=[TextPart("The plan has already been confirmed.")])
-            return ModelResponse(parts=[ToolCallPart("propose_plan", args)])
+    def plan(self, message, horizon="weekend", availability=""):
+        return run_turn(message, self.database, model=planner(horizon, availability))
 
-        reply = answer_question(
-            "Help me plan this weekend.", self.database, model=FunctionModel(model), trace=trace
-        )
-        return reply
-
-    def propose(self, **args):
-        return self.plan_reply(**args).planning
-
-    def test_missing_time_budget_never_creates_a_draft(self):
-        self.assertEqual(self.propose()["status"], "needs_availability")
+    def test_missing_time_budget_asks_instead_of_drafting(self):
+        turn = self.plan("Help me plan this weekend.")
+        self.assertEqual(turn.plan["status"], "needs_availability")
+        self.assertEqual(turn.clarify, {"kind": "availability"})
+        self.assertIn("all day Sunday", turn.text)
         self.assertIsNone(latest_plan(self.database))
 
+    def test_a_budget_the_student_did_not_give_is_ignored(self):
+        # The model passes "3 hours", but the student never said it.
+        turn = self.plan("Help me plan this weekend.", availability="3 hours")
+        self.assertEqual(turn.plan["status"], "needs_availability")
+
+    def test_plan_request_the_model_stops_short_of_still_asks_for_time(self):
+        # Gemini sometimes reads the tasks and stops; the app finishes with build_plan.
+        stops = scripted([("retrieve_context", {})], text="Here are your tasks.")
+        turn = run_turn("make me a study plan", self.database, model=stops)
+        self.assertEqual(turn.trace, [("retrieve_context", "agent"), ("build_plan", "app")])
+        self.assertEqual(turn.clarify, {"kind": "availability"})
+        self.assertIn("all day Sunday", turn.text)
+
+        drafted = run_turn("Make a study plan, I have 2 hours on Saturday", self.database, model=stops)
+        self.assertEqual(drafted.plan["status"], "draft")
+
+        asked = run_turn("What is my study plan?", self.database, model=stops)
+        self.assertIsNone(asked.plan)
+
+    def test_build_plan_waits_for_retrieve_context(self):
+        skip_context = scripted([("build_plan", {"horizon": "saturday", "availability": "2 hours"})])
+        turn = run_turn("Plan 2 hours on Saturday", self.database, model=skip_context)
+        self.assertEqual(turn.events[0]["result"], "refused · planning context not retrieved")
+        self.assertIsNone(latest_plan(self.database))
+
+    def test_a_failed_lookup_or_one_task_lookup_cannot_unlock_planning(self):
+        draft = [("build_plan", {"horizon": "saturday", "availability": "2 hours"})]
+        request = "Plan 2 hours on Saturday"
+        for task_id in ("missing-task", "sample-algebra"):
+            with self.subTest(task_id=task_id):
+                model = scripted([("retrieve_context", {"task_id": task_id})], draft)
+                turn = run_turn(request, self.database, model=model)
+                self.assertEqual(turn.events[-1]["result"], "refused · planning context not retrieved")
+                self.assertIsNone(latest_plan(self.database))
+
+        recovered = scripted([("retrieve_context", {"task_id": "missing-task"})], [("retrieve_context", {})], draft)
+        turn = run_turn(request, self.database, model=recovered)
+        self.assertEqual(turn.plan["status"], "draft")
+        self.assertEqual(latest_plan(self.database)["status"], "draft")
+
     def test_undated_task_is_planned_around_then_picked_up_by_replan(self):
-        trace = []
-        reply = self.plan_reply(trace=trace, available_minutes=120)
-        self.assertEqual(trace, [("propose_plan", "requested"), ("propose_plan", "success")])
-        draft = reply.planning
+        turn = self.plan("I have 2 hours on Saturday", "saturday", "2 hours")
+        self.assertEqual(turn.trace, [("retrieve_context", "agent"), ("build_plan", "agent")])
+        draft = turn.plan
         self.assertEqual(draft["status"], "draft")
         self.assertEqual(
             [block["title"] for block in draft["blocks"]], ["Linear Algebra Problem Set", "Databases Reading"]
         )
         self.assertIn({"title": "Homework 3", "reason": "No due date yet; set it in Tasks"}, draft["conflicts"])
-        self.assertIn("Not scheduled until they have a due date: Homework 3.", reply.text)
-        # Setting the date makes the draft stale on confirm; Replan then schedules Homework 3 by its deadline.
+        self.assertIn("Not scheduled until they have a due date: Homework 3.", turn.text)
+        # Setting the date makes the draft stale on approval; Replan then schedules Homework 3 by its deadline.
         self.change_due("Homework 3", date(2026, 12, 8))
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
         revised = replan_stale(self.database, draft["plan_id"])
@@ -61,36 +97,30 @@ class PlanningTest(unittest.TestCase):
         )
 
     def test_long_session_is_capped_at_eight_hours(self):
-        reply = self.plan_reply(available_minutes=600, start_time="09:00")
-        self.assertEqual(reply.planning["status"], "draft")
-        self.assertEqual((reply.planning["minutes"], reply.planning["capped_from"]), (480, 600))
-        self.assertIn("capped at 8 hours a day", reply.text)
+        turn = self.plan("I have 10 hours on Saturday from 09:00", "saturday")
+        self.assertEqual(turn.plan["status"], "draft")
+        self.assertEqual((turn.plan["minutes"], turn.plan["capped_from"]), (480, 600))
+        self.assertIn("capped at 8 hours a day", turn.text)
 
     def test_invalid_time_budget_says_which_check_failed(self):
         cases = [
-            ({"available_minutes": 10}, "10 minutes is shorter than the 30-minute minimum."),
-            ({"available_minutes": 60, "study_date": "Dec 6"}, "'Dec 6' is not a date in YYYY-MM-DD format."),
-            ({"available_minutes": 60, "study_date": "2026-12-01"}, "2026-12-01 is before today (2026-12-04)"),
-            ({"available_minutes": 60, "start_time": "2pm"}, "'2pm' is not a start time in HH:MM format."),
-            ({"available_minutes": 120, "start_time": "23:00"}, "23:00 plus 120 minutes runs past midnight"),
+            ("I have 10 minutes", "saturday", "10 minutes is shorter than the 30-minute minimum."),
+            ("I have 1 hour on Dec 6", "Dec 6", "'Dec 6' is not a plan horizon"),
+            ("I have 1 hour", "2026-12-01", "2026-12-01 is before today (2026-12-04)"),
+            ("I have 2 hours from 23:00", "saturday", "23:00 plus 120 minutes runs past midnight"),
         ]
-        for args, reason in cases:
-            with self.subTest(**args):
-                reply = self.plan_reply(**args)
-                self.assertEqual(reply.planning["status"], "invalid_availability")
-                self.assertIn(reason, reply.text)
-                self.assertIn(reason, reply.planning["reason"])
+        for message, horizon, reason in cases:
+            with self.subTest(message=message):
+                turn = self.plan(message, horizon)
+                self.assertEqual(turn.plan["status"], "invalid_availability")
+                self.assertIn(reason, turn.text)
+                self.assertIn(reason, turn.plan["reason"])
         self.assertIsNone(latest_plan(self.database))
 
-    def test_invalid_time_budget_reason_in_chinese(self):
-        reply = answer_question(
-            "帮我排个计划", self.database,
-            model=FunctionModel(lambda messages, _info: ModelResponse(parts=[
-                TextPart("ok") if isinstance(messages[-1].parts[0], ToolReturnPart)
-                else ToolCallPart("propose_plan", {"available_minutes": 10})
-            ])),
-        )
-        self.assertIn("10 分钟太短，至少需要 30 分钟", reply.text)
+    def test_replies_are_in_english(self):
+        turn = self.plan("can you plan something, I only have 10 minutes", "saturday")
+        self.assertIn("10 minutes is shorter than the 30-minute minimum", turn.text)
+        self.assertFalse(any(ord(ch) > 0x2E7F for ch in turn.text))
 
     def test_spoken_time_budgets_are_parsed(self):
         cases = {
@@ -98,43 +128,63 @@ class PlanningTest(unittest.TestCase):
             "the whole day": (480, None, "09:00"),
             "all day Sunday": (480, "sunday", "09:00"),
             "2 hours": (120, None, None),
+            "two hours": (120, None, None),
+            "an hour and a half": (90, None, None),
             "1.5 hrs on Saturday from 15:00": (90, "saturday", "15:00"),
             "90 minutes": (90, None, None),
             "the whole afternoon": (240, None, "13:00"),
-            "周日一整天": (480, "sunday", "09:00"),
-            "周六下午两个小时": (120, "saturday", "13:00"),
-            "一个半小时": (90, None, None),
-            "半小时": (30, None, None),
+            "all day on sunday": (480, "sunday", "09:00"),
+            "a couple of hours saturday afternoon": (120, "saturday", "13:00"),
+            "half an hour": (30, None, None),
+            "2 hours on Saturday from 9am": (120, "saturday", "09:00"),
+            "2 hours on Saturday from 9:00 pm": (120, "saturday", "21:00"),
+            "two hours from 10 a.m.": (120, None, "10:00"),
+            "2 hours at noon": (120, None, "12:00"),
+            "two hours tonight": (120, None, "18:00"),
+            "2 hours and 30 minutes on Sunday": (150, "sunday", None),
+            "2 hrs 15 mins": (135, None, None),
+            "1h30 on Saturday": (90, "saturday", None),
+            "Saturday from 10:00 to 12:00": (120, "saturday", "10:00"),
+            "Sunday 2-4pm": (120, "sunday", "14:00"),
+            "Saturday 11 to 1pm": (120, "saturday", "11:00"),
+            "2 hours on Saturday and Sunday": (120, "weekend", None),
+            # A time to finish by is the end of the session, not its start.
+            "I have 2 hours on Saturday, done before 5pm": (120, "saturday", "15:00"),
+            "2 hours on Saturday, I must leave by 6pm": (120, "saturday", "16:00"),
+            "2 hours on Saturday, finish by 11:59pm": (120, "saturday", "21:59"),
+            "90 minutes, no later than 21:00": (90, None, "19:30"),
+            "two hours, done by noon": (120, None, "10:00"),
+            "Saturday afternoon, done by 4pm": (180, "saturday", "13:00"),
+            "from 1pm, done by 5pm": (240, None, "13:00"),
+            "2 hours from 9am, I leave by 6pm": (120, None, "09:00"),
+            "Sunday between 1 and 3pm": (120, "sunday", "13:00"),
+            "two hours this weekend, not before 10 a.m.": (120, None, "10:00"),
+            "2 hours and 30 minutes, done by 6pm": (150, None, "15:30"),
+            "I studied last night; plan 2 hours on Saturday": (120, "saturday", None),
+            "2 hours at night": (120, None, "18:00"),
         }
         for text, (minutes, day, start) in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(
                     parse_availability(text), {"available_minutes": minutes, "day": day, "start_time": start}
                 )
-        for text in ("not sure", "whenever", "What is due this week?"):
+        for text in ("not sure", "whenever", "What is due this week?", "I have a meeting", "read pages 12-14",
+                     "Is Homework 3 due 2026-12-11?", "done before 5pm"):
             with self.subTest(text=text):
                 self.assertIsNone(parse_availability(text))
 
     def test_all_day_reply_makes_a_draft_without_the_model(self):
-        def no_model(_messages, _info):
-            raise AssertionError("the availability reply should not reach the model")
-
         self.change_due("Homework 3", date(2026, 12, 8))
-        trace = []
-        reply = answer_question(
-            "all day", self.database, pending_plan=True, model=FunctionModel(no_model), trace=trace
-        )
-        self.assertEqual(reply.planning["status"], "draft")
-        self.assertEqual((reply.planning["day"], reply.planning["start"]), ("2026-12-05", "09:00"))
-        self.assertEqual(trace, [("availability_reply", "parsed")])
+        turn = run_turn("all day", self.database, pending_plan=True, model=None)
+        self.assertEqual(turn.plan["status"], "draft")
+        self.assertEqual(turn.plan["days"], ["2026-12-05", "2026-12-06"])
+        self.assertEqual(turn.plan["start"], "09:00")
+        self.assertEqual(turn.trace, [("retrieve_context", "app"), ("build_plan", "app")])
         self.assertEqual(latest_plan(self.database)["status"], "draft")
-
-    def test_availability_question_gives_examples(self):
-        self.assertIn("all day Sunday", self.plan_reply().text)
 
     def test_draft_has_ordered_blocks_and_reports_capacity_conflict(self):
         self.change_due("Homework 3", date(2026, 12, 8))
-        draft = self.propose(available_minutes=120)
+        draft = self.plan("I have 2 hours on Saturday", "saturday").plan
         self.assertEqual(draft["status"], "draft")
         self.assertEqual(draft["day"], "2026-12-05")
         self.assertEqual(
@@ -142,13 +192,64 @@ class PlanningTest(unittest.TestCase):
             [("Linear Algebra Problem Set", "14:00", "15:00"), ("Homework 3", "15:00", "16:00")],
         )
         self.assertEqual(draft["conflicts"][0]["title"], "Databases Reading")
-        self.assertEqual(latest_plan(self.database)["status"], "draft")
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
 
+    def test_saturday_and_sunday_plans_both_days_whichever_horizon_the_model_passes(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        for horizon in ("weekend", "saturday", "sunday"):
+            with self.subTest(horizon=horizon):
+                draft = self.plan("I have 2 hours on Saturday and Sunday from 10:00", horizon).plan
+                self.assertEqual(draft["days"], ["2026-12-05", "2026-12-06"])
+
+    def test_am_pm_start_time_is_used(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        for message, start in (("Two hours on Saturday from 9am", "09:00"), ("Two hours on Saturday from 7:30 pm", "19:30")):
+            with self.subTest(message=message):
+                draft = self.plan(message, "saturday").plan
+                self.assertEqual(draft["blocks"][0]["start"], start)
+
+    def test_reply_says_when_the_default_start_time_was_used(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        assumed = self.plan("I have 2 hours on Saturday", "saturday")
+        self.assertIn("starts at 14:00", assumed.text)
+        given = self.plan("I have 2 hours on Saturday from 10:00", "saturday")
+        self.assertNotIn("didn't give a start time", given.text)
+
+    def test_a_unit_is_never_split_into_a_piece_shorter_than_thirty_minutes(self):
+        start = datetime(2026, 12, 5, 10, 0)
+        gaps = lambda *spans: [[start + timedelta(minutes=a), start + timedelta(minutes=b)] for a, b in spans]
+        as_minutes = lambda pieces: [int((high - low).total_seconds() // 60) for low, high in pieces]
+        # 40 minutes with a 35-minute gap first: the whole unit goes into the later hour, not 35 + 5.
+        pieces, left = place(gaps((0, 35), (60, 120)), 40)
+        self.assertEqual((as_minutes(pieces), left), ([40], 0))
+        # 90 minutes over 70 + 60: split 60 + 30, never 70 + 20.
+        pieces, left = place(gaps((0, 70), (90, 150)), 90)
+        self.assertEqual((as_minutes(pieces), left), ([60, 30], 0))
+        # Only 35 minutes anywhere: schedule 35 and report 5 still needed, without a 5-minute piece.
+        pieces, left = place(gaps((0, 35)), 40)
+        self.assertEqual((as_minutes(pieces), left), ([35], 5))
+        # A unit shorter than 30 minutes still fits whole.
+        pieces, left = place(gaps((0, 20)), 15)
+        self.assertEqual((as_minutes(pieces), left), ([15], 0))
+
+    def test_week_plan_spreads_work_over_days_before_each_deadline(self):
+        self.change_due("Homework 3", date(2026, 12, 8))
+        draft = self.plan("I have 1 hour every evening from 19:00 this week", "week").plan
+        self.assertEqual(draft["status"], "draft")
+        self.assertEqual(len(draft["days"]), 7)
+        placed = [(block["day"], block["title"]) for block in draft["blocks"]]
+        self.assertEqual(placed, [
+            ("2026-12-04", "Linear Algebra Problem Set"),
+            ("2026-12-05", "Homework 3"),
+            ("2026-12-06", "Databases Reading"),
+        ])
+        self.assertTrue(all(block["day"] <= block["due"] for block in draft["blocks"]))
+        self.assertIn("over 3 days", self.plan("I have 1 hour every evening from 19:00 this week", "week").text)
+
     def test_changed_deadline_invalidates_draft_and_new_draft_can_be_confirmed(self):
         self.change_due("Homework 3", date(2026, 12, 8))
-        draft = self.propose(available_minutes=120, day="sunday", start_time="15:30")
+        draft = self.plan("2 hours on Sunday from 15:30", "sunday").plan
         self.change_due("Linear Algebra Problem Set", date(2026, 12, 10))
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
         self.assertEqual(latest_plan(self.database)["changed_tasks"], ["Linear Algebra Problem Set"])
@@ -161,9 +262,80 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(latest_plan(self.database)["status"], "draft")
         self.assertEqual(resolve_plan(self.database, revised["plan_id"], approve=True), "confirmed")
 
-    def test_canceled_draft_cannot_be_confirmed(self):
+    def test_rejected_draft_cannot_be_confirmed(self):
         self.change_due("Homework 3", date(2026, 12, 8))
-        draft = self.propose(available_minutes=120, day="sunday", start_time="15:30")
+        draft = self.plan("2 hours on Sunday from 15:30", "sunday").plan
         self.assertEqual((draft["day"], draft["start"]), ("2026-12-06", "15:30"))
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=False), "canceled")
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "canceled")
+
+
+class ConflictTest(unittest.TestCase):
+    """Proposal section 4: a new deadline that conflicts with planned work is explained, and a
+    revised plan waits for approval; the confirmed plan is never moved silently."""
+
+    def setUp(self):
+        storage = self.enterContext(TemporaryDirectory())
+        self.database = Path(storage) / "tasks.sqlite3"
+        import_sample_inbox(self.database)
+        homework = next(task for task in list_tasks(self.database) if task["title"] == "Homework 3")
+        update_task_due(self.database, homework, date(2026, 12, 8))
+        turn = run_turn("I have 3 hours on Sunday", self.database, model=planner("sunday"))
+        self.confirmed = turn.plan["plan_id"]
+        self.assertEqual(resolve_plan(self.database, self.confirmed, approve=True), "confirmed")
+
+    def sync(self, *messages):
+        inbox = sample_inbox.SAMPLE_INBOX + messages
+        self.enterContext(unittest.mock.patch("secretary.agent.tools.SAMPLE_INBOX", inbox))
+        return sync_mailbox(self.database, Mailbox("sample"), model=None, extract_model=None)
+
+    def test_moved_deadline_before_a_block_proposes_a_revision_and_keeps_the_plan(self):
+        turn = self.sync(("sample-move", "Linear Algebra update", "Linear Algebra Problem Set was moved to 2026-12-05."))
+        self.assertEqual(turn.report["updated"], 1)
+        revision = turn.plan
+        self.assertEqual(revision["status"], "draft")
+        self.assertEqual(revision["replaces_plan_id"], self.confirmed)
+        self.assertEqual(revision["because"], [
+            "Linear Algebra Problem Set is now due 2026-12-05, before its study block on 2026-12-06"
+        ])
+        self.assertIn("I suggest revising your confirmed plan because Linear Algebra Problem Set is now due", turn.text)
+        self.assertIn("stays in place until you approve", turn.text)
+        tools = [event["tool"] for event in turn.events]
+        self.assertEqual(tools[-2:], ["retrieve_context", "build_plan"])
+        # Nothing moved yet: the confirmed plan is still in force.
+        self.assertEqual(resolve_plan(self.database, self.confirmed, approve=True), "confirmed")
+        # Approving the revision replaces it.
+        self.assertEqual(resolve_plan(self.database, revision["plan_id"], approve=True), "confirmed")
+        self.assertEqual(get_plan(self.database, self.confirmed)["status"], "superseded")
+
+    def test_rejecting_the_revision_keeps_the_confirmed_plan(self):
+        turn = self.sync(("sample-move", "Linear Algebra update", "Linear Algebra Problem Set was moved to 2026-12-05."))
+        self.assertEqual(resolve_plan(self.database, turn.plan["plan_id"], approve=False), "canceled")
+        self.assertEqual(get_plan(self.database, self.confirmed)["status"], "confirmed")
+
+    def test_new_deadline_inside_the_plan_is_explained(self):
+        turn = self.sync(("sample-new", "Quiz notice", "Statistics Quiz Prep is due 2026-12-06."))
+        self.assertEqual(turn.plan["because"], [
+            "New deadline: Statistics Quiz Prep is due 2026-12-06, inside this plan but not scheduled"
+        ])
+        approved = resolve_plan(self.database, turn.plan["plan_id"], approve=True)
+        self.assertEqual(approved, "confirmed")
+        self.assertEqual(latest_plan(self.database)["status"], "confirmed")
+
+    def test_a_date_edited_in_the_task_menu_is_found_when_the_student_asks(self):
+        algebra = next(task for task in list_tasks(self.database) if task["title"] == "Linear Algebra Problem Set")
+        update_task_due(self.database, algebra, date(2026, 12, 5))
+        turn = run_turn("Check whether my plan still works.", self.database, model=planner())
+        self.assertEqual(turn.plan["status"], "draft")
+        self.assertEqual(turn.plan["replaces_plan_id"], self.confirmed)
+        self.assertIn("I suggest revising your confirmed plan", turn.text)
+        self.assertEqual(get_plan(self.database, self.confirmed)["status"], "confirmed")
+
+    def test_later_deadline_is_not_a_conflict(self):
+        turn = self.sync(("sample-later", "Databases update", "Databases Reading was moved to 2026-12-11."))
+        self.assertEqual(turn.report["updated"], 1)
+        self.assertIsNone(turn.plan)
+
+
+if __name__ == "__main__":
+    unittest.main()

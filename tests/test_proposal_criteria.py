@@ -13,13 +13,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.planner import build_plan, replan_stale
-from secretary.pipeline import import_course_schedule, import_sample_inbox, save_merged
+from secretary.agent.planner import make_plan
+from secretary.pipeline import import_sample_inbox, save_merged
 from secretary.processing.dates import parse_deadline
 from secretary.processing.email_parser import extract_tasks, link_problem, message_records
-from secretary.storage.task_store import latest_plan, list_tasks, resolve_plan
+from secretary.storage.task_store import confirmed_plans, latest_plan, list_tasks, resolve_plan
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -29,9 +30,12 @@ class Database(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.database = Path(folder) / "tasks.sqlite3"
 
-    def receive(self, message_id: str, body: str, subject: str = "Student Secretary Test") -> int:
-        """Import one Gmail message through the real merge path."""
-        return save_merged(self.database, message_records(message_id, subject, body))
+    def receive(self, message_id: str, body: str, subject: str = "Student Secretary Test",
+                sender: str = "Prof. Lee <lee@cs.columbia.edu>", received: int | None = None) -> int:
+        """Import one Gmail message from a sender through the real merge path."""
+        records = [{**r, "source_sender": sender, "source_received": received}
+                   for r in message_records(message_id, subject, body)]
+        return save_merged(self.database, records)
 
     def tasks(self) -> dict[str, dict]:
         return {task["title"]: task for task in list_tasks(self.database)}
@@ -48,10 +52,9 @@ class DuplicateAnnouncementTest(Database):
         self.receive("m2", "Homework 4 is due December 10.")
         self.assertEqual(len(list_tasks(self.database)), 1)
 
-    def test_course_schedule_and_email_agree_on_one_task(self):
+    def test_a_later_email_gives_a_waiting_task_its_date(self):
         import_sample_inbox(self.database)  # "Homework 3 is due next week."
-        with patch("secretary.pipeline.fetch_schedule_html", side_effect=OSError):
-            import_course_schedule(self.database)  # snapshot has "HW 3" due 2026-11-02
+        self.receive("m1", "HW 3 is due November 2.")
         homework = [t for t in list_tasks(self.database) if t["title"] in ("HW 3", "Homework 3")]
         self.assertEqual([(t["title"], t["due"]) for t in homework], [("Homework 3", "2026-11-02")])
 
@@ -72,10 +75,34 @@ class VagueAndChangedDeadlineTest(Database):
         self.receive("m2", "Essay 2 was moved to December 15.")
         self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Essay 2", "2026-12-15")])
 
-    def test_a_different_date_without_moved_to_does_not_overwrite(self):
-        self.receive("m1", "Essay 2 is due December 11.")
-        self.receive("m2", "Essay 2 is due December 20.")
-        self.assertEqual(self.tasks()["Essay 2"]["due"], "2026-12-11")
+    def test_a_later_notice_from_the_same_sender_changes_the_date_and_says_so(self):
+        self.receive("m1", "Essay 2 is due December 11.", received=100)
+        self.receive("m2", "Essay 2 is due December 20.", received=200)
+        [essay] = list_tasks(self.database)
+        self.assertEqual(essay["due"], "2026-12-20")
+        self.assertIn("Date changed by a later notice (was 2026-12-11)", essay["review"])
+
+    def test_an_older_notice_from_the_same_sender_does_not_win(self):
+        self.receive("m2", "Essay 2 is due December 20.", received=200)
+        self.receive("m1", "Essay 2 is due December 11.", received=100)  # Read later, sent earlier.
+        [essay] = list_tasks(self.database)
+        self.assertEqual((essay["due"], essay["review"]), ("2026-12-20", None))
+
+    def test_the_same_title_from_another_source_is_kept_and_flagged(self):
+        self.receive("m1", "HW 3 is due December 9.", sender="Linear Algebra <linalg@math.columbia.edu>")
+        self.receive("m2", "HW 3 is due December 11.", sender="Databases <db@cs.columbia.edu>")
+        homework = sorted((t["due"], t["review"] or "") for t in list_tasks(self.database))
+        self.assertEqual([due for due, _ in homework], ["2026-12-09", "2026-12-11"])
+        self.assertIn("Possible duplicate", homework[1][1])
+
+    def test_a_change_without_a_date_flags_the_saved_task(self):
+        self.receive("m1", "HW 4 is due December 10.")
+        records = [{"source_id": "gmail:m2:0", "source_subject": "Deadline change", "title": "HW 4", "due": None,
+                    "excerpt": "HW 4 has been extended by two days.", "source_sender": "Prof. Lee <lee@cs.columbia.edu>"}]
+        save_merged(self.database, records)
+        [homework] = list_tasks(self.database)
+        self.assertEqual(homework["due"], "2026-12-10")
+        self.assertIn("Date may have changed", homework["review"])
 
 
 class TimeZoneTest(unittest.TestCase):
@@ -115,6 +142,19 @@ class PaymentLinkTest(unittest.TestCase):
                 self.assertEqual(task["category"], "payment")
                 self.assertIn(reason, task["review"])
 
+    def test_a_redirect_is_judged_by_where_it_goes(self):
+        # Seen live: Gmail wrapped a look-alike payment link as google.com/url?q=..., and google.com is trusted.
+        wrapped = "https://www.google.com/url?q=https://columbia-tuition.example/pay&source=gmail&sa=E"
+        self.assertEqual(link_problem(wrapped, "payment"),
+                         "Link redirects to columbia-tuition.example: Link imitates a school site (columbia-tuition.example)")
+        self.assertIn("shortened", link_problem("https://www.google.com/url?url=https://bit.ly/x1", "payment"))
+        self.assertIsNone(link_problem("https://www.google.com/url?q=https://ssol.columbia.edu/pay", "payment"))
+        self.assertIsNone(link_problem("https://www.google.com/search?q=tuition", "payment"))
+        # A trusted address in the query must not vouch for an untrusted link.
+        self.assertIn("not on a school site",
+                      link_problem("https://pay-tuition.com/pay?continue=https://ssol.columbia.edu/", "payment"))
+        self.assertIn("imitates", link_problem("https://columbia-bursar.net/x?url=https://columbia.edu", "payment"))
+
     def test_school_payment_link_is_trusted(self):
         [task] = extract_tasks("x", "Bursar", "Your tuition is due December 15. Pay at https://ssol.columbia.edu/pay.")
         self.assertIsNone(task["review"])
@@ -126,7 +166,7 @@ class SchedulingConflictTest(Database):
         self.receive("m1", "Lab 6 is due December 9.")
         self.receive("m2", "Your tuition is due December 15. Pay at https://ssol.columbia.edu/pay.")
         self.receive("m3", "Advising appointment is scheduled for December 10 at 3:00 pm ET.")
-        draft = build_plan(self.database, 180, None, None, None)
+        draft = make_plan(self.database, "saturday", 180)
         self.assertEqual([block["title"] for block in draft["blocks"]], ["Lab 6"])
         # The plan's snapshot covers study tasks only, so a payment does not make it stale.
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
@@ -150,38 +190,44 @@ class ScreenTest(unittest.TestCase):
         return " ".join([e.proto.body for e in at.get("html")] + [m.value for m in at.markdown])
 
     def import_gmail(self, at, messages):
-        with patch("secretary.pipeline.read_messages", return_value=messages), \
+        """Click Sync Gmail. No model in tests: the app runs the workflow's tools itself."""
+        with patch("secretary.sources.gmail.read_messages", return_value=messages), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Import from Gmail").click().run()
+            next(b for b in at.button if b.label == "Sync Gmail").click().run()
         return at
 
     def test_full_path_input_dashboard_reminder_revised_plan(self):
         at = self.page(signed_in=True)
-        # 1. Input: two course emails arrive through Gmail.
+        # 1. Input: course emails arrive through Gmail and the sync saves their tasks.
         self.import_gmail(at, [
             ("m1", "Student Secretary Test - Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
         ])
-        # 2. Dashboard: both tasks are listed with their source.
+        # 2. Dashboard: both tasks are listed with their source; the activity panel shows the tool calls.
         page = self.text(at)
         self.assertIn("Lab 6", page)
         self.assertIn("Essay 2", page)
         self.assertIn("Gmail", page)
+        self.assertIn("<code>upsert_task</code>(c1) → created · Lab 6", page)
         # 3. Reminder: Lab 6 is due tomorrow.
         self.assertIn("Due soon:</b> Lab 6 (tomorrow)", page)
-        # 4. A study plan draft waits for approval.
-        draft = build_plan(self.database, 120, None, None, None)
-        self.assertEqual(draft["status"], "draft")
-        # 5. A new notice moves a deadline the draft used.
-        self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 18.")])
-        self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-18")
-        # 6. Confirming now is refused as stale, and the page names the changed task.
-        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")
-        at.run()
-        self.assertTrue(any("Essay 2" in w.value for w in at.warning))
-        # 7. Replan proposes a revised draft; nothing is confirmed until the student approves it.
-        revised = replan_stale(self.database, draft["plan_id"])
-        self.assertEqual(revised["status"], "draft")
-        self.assertEqual(latest_plan(self.database)["status"], "draft")
+        # 4. A study plan for Sunday is approved.
+        draft = make_plan(self.database, "sunday", 120)
+        self.assertEqual([b["title"] for b in draft["blocks"]], ["Essay 2"])
+        self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "confirmed")
+        # 5. A new notice moves Essay 2 before its study block.
+        self.import_gmail(at, [("m2", "Student Secretary Test - Essay", "Essay 2 was moved to December 5.")])
+        self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-05")
+        # 6. The agent explains the conflict and a revision waits for approval; the plan is unchanged.
+        revision = latest_plan(self.database)
+        self.assertEqual((revision["status"], revision["replaces_plan_id"]), ("draft", draft["plan_id"]))
+        page = self.text(at)
+        self.assertIn(f"Plan #{revision['id']} is waiting for you", page)
+        self.assertIn("Essay 2 is now due 2026-12-05, before its study block on 2026-12-06", page)
+        self.assertEqual(confirmed_plans(self.database)[0]["id"], draft["plan_id"])
+        # 7. The student approves in the chat panel; the turn ends there.
+        at.button(key=f"chat-approve-{revision['id']}").click().run()
+        self.assertEqual([p["id"] for p in confirmed_plans(self.database)], [revision["id"]])
+        self.assertIn(f"Plan #{revision['id']} is confirmed", self.text(at))
 
     def test_suspicious_link_is_shown_as_text_and_flagged(self):
         save_merged(self.database, message_records(
@@ -194,16 +240,18 @@ class ScreenTest(unittest.TestCase):
     def test_gmail_unavailable_keeps_saved_tasks(self):
         save_merged(self.database, message_records("m1", "Lab", "Lab 6 is due December 9."))
         at = self.page(signed_in=True)
-        with patch("secretary.pipeline.read_messages", side_effect=OSError("network down")), \
+        with patch("secretary.sources.gmail.read_messages", side_effect=OSError("network down")), \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            next(b for b in at.button if b.label == "Import from Gmail").click().run()
+            next(b for b in at.button if b.label == "Sync Gmail").click().run()
         self.assertIn("Lab 6", self.text(at))
         self.assertTrue(any("Gmail could not be read" in t.value for t in at.toast))
 
     def test_model_unavailable_keeps_saved_tasks(self):
         save_merged(self.database, message_records("m1", "Lab", "Lab 6 is due December 9."))
-        error = ModelHTTPError(status_code=503, model_name="gemini")
-        with patch("secretary.agent.secretary_agent.answer_question", side_effect=error):
+        def down(_messages, _info):
+            raise ModelHTTPError(status_code=503, model_name="gemini")
+
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=FunctionModel(down)):
             at = self.page()
             at.chat_input[0].set_value("What is due this week?").run()
         self.assertIn("The model is unavailable", self.text(at))

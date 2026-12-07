@@ -1,4 +1,4 @@
-"""Layer 2 · Processing: extract task records from email text with regexes. Email text never reaches the model.
+"""Layer 2 · Processing: extract task records from email text with regexes (the fallback when Gemini is not used).
 
 Each record keeps its source, a supporting excerpt, a category (assignment, payment, appointment,
 deadline), any link in the email, and a review note when the student should check it: an unclear
@@ -6,7 +6,7 @@ date, or a payment link that is missing or looks unsafe.
 """
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from secretary.config import TRUSTED_LINK_DOMAINS
 from secretary.processing.dates import DEADLINE, parse_deadline
@@ -34,6 +34,24 @@ PATTERNS = [
 ]
 
 
+# Where a reply's quoted history starts: "On Mon, Dec 1, 2026, Prof. Lee wrote:", "-----Original Message-----",
+# or an Outlook-style "From: ... Sent: ..." header.
+QUOTE_START = (
+    r"(?:^|(?<=\s))On\b[^\n]{0,160}?\bwrote:"
+    r"|-{2,}\s*Original Message\s*-{2,}"
+    r"|^From:[^\n]*\n(?:Sent|Date):"
+)
+
+
+def strip_quoted(body: str) -> str:
+    """The new part of an email: quoted lines ("> ...") and a reply's quoted history are dropped, so an
+    old deadline repeated in a reply does not become a new task."""
+    lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
+    text = "\n".join(lines)
+    match = re.search(QUOTE_START, text, re.I | re.M)
+    return text[:match.start()].rstrip() if match else text
+
+
 def sentences(body: str) -> list[str]:
     """Split on sentence ends, but not inside "a.m.", "Dec. 9", or a URL."""
     text = " ".join(body.split())
@@ -52,10 +70,32 @@ def category_of(title: str, sentence: str, hint: str | None) -> str:
     return "assignment"
 
 
+REDIRECT_PARAMS = ("q", "url", "u", "target", "dest", "destination", "redirect", "redirect_uri", "continue")
+
+
+def redirect_target(url: str) -> str | None:
+    """The address a redirect link sends to (google.com/url?q=..., and the like), or None."""
+    query = parse_qs(urlparse(url).query)
+    for name in REDIRECT_PARAMS:
+        for value in query.get(name, []):
+            if re.match(r"https?://", value, re.I):
+                return value
+    return None
+
+
 def link_problem(url: str | None, category: str) -> str | None:
-    """Why a link needs review, or None. A payment notice without a link also needs review."""
+    """Why a link needs review, or None. A payment notice without a link also needs review.
+
+    A redirect is judged by where it goes as well as by its own address: Gmail and others wrap links as
+    google.com/url?q=<real link>, and google.com being trusted must not make a look-alike payment site look
+    safe; a trusted address in the query of an untrusted link must not make that link look safe either."""
     if url is None:
         return "No payment link: pay only through the official portal" if category == "payment" else None
+    target = redirect_target(url)
+    if target:
+        problem = link_problem(target, category)
+        if problem:
+            return f"Link redirects to {(urlparse(target).hostname or '').lower()}: {problem}"
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     trusted = any(host == domain or host.endswith("." + domain) for domain in TRUSTED_LINK_DOMAINS)

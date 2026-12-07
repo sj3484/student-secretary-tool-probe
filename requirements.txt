@@ -1,1 +1,1 @@
-pydantic-ai-slim[google]==2.78.0
+pydantic-ai-slim[google,anthropic]==2.78.0

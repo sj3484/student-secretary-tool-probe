@@ -8,46 +8,91 @@ public or synthetic data. For a clean demo, start the app with
 December 4, 2026 as the reference date so the prompts reproduce the documented
 week and deadlines.
 
+Checklist for the night before:
+
+- [ ] `python evaluate.py --tests` passes and the benchmark meets the targets.
+- [ ] `evaluation/agent_results.json` comes from the five-tool workflow and the
+      numbers in `docs/DESIGN.md` section 6 match it.
+- [ ] Run cases 1–5 below once on a fresh database with the real model, and
+      screen-record it as the fallback if the network or the model fails in class.
+      A sync of the sample inbox takes about 4 model requests; leave a minute
+      between runs on the free tier.
+- [ ] If Gmail is shown live: `.local/gmail_client.json` is on the demo laptop and
+      the presenting account is a test user. Sign in once before class.
+- [ ] Browser zoom at 125% so the back row can read the task list.
+
 ## 20-minute presentation
 
-- **3 minutes** Explain the student problem and the one-user scope.
-- **5 minutes** Explain the three tiers, SQL retrieval, registered tools, and
-  why the scheduling code and confirmation check are deterministic.
-- **10 minutes** Run the cases below in the app.
-- **2 minutes** Report the benchmark and discuss the supported input formats
-  and single-session scheduling assumptions.
+- **3 minutes** The student problem and the one-user scope.
+- **4 minutes** The proposal's workflow: five tools, the agent loop, code checks
+  between steps, approval by button, and the app finishing a sync when the
+  model cannot.
+- **11 minutes** The cases below. Keep the **Activity** tab in view: every tool
+  call appears there with its arguments and result.
+- **2 minutes** The benchmark, the live agent evaluation, and the changes from
+  the proposal (design document section 1).
 
 ## Live cases
 
-1. Click **Import course schedule**. Open **Final Project** and its source link.
-   Ask **List all saved assignments and their due dates.** Show the SQL lookup
-   event, the output check line in Activity, and the tool trace. The fallback
-   source label is visible if offline. Mark **HW 1**, **HW 2**, **HW 3**, and
-   **Project Proposal** complete, since they were already submitted. Ask
-   **What is still open this month?** to show that the memory write changes
-   what retrieval returns. This also keeps the overdue course items out of the
-   study plan below.
-2. Click **Load sample emails**. Point out that "Homework 3 is due next week"
-   did not create a second task: it is the same task as the schedule's **HW 3**
-   (repeated notices make one task, proposal section 6). Ask **I have two hours
-   this weekend. Can you plan a study session?** The unconfirmed plan appears in
-   the Plan tab. Show the two planned blocks and **Final Project** listed as not
-   fitting.
-3. With the draft still open, change **Linear Algebra Problem Set** to
-   December 10, 2026. Click **Confirm plan**. Show the stale message and the
-   changed task. Click **Replan this session**, show that the time window stays
-   the same, then confirm the revised draft and refresh to verify it.
-4. With Gmail signed in, click **Import from Gmail**. Open a Gmail task's menu
-   and click **Open email in Gmail** to show the source link. If the test
-   mailbox holds a payment notice with a look-alike link, show the orange
-   **Check** badge, the reminder line, and that the link is shown as text, not a
-   button.
-5. If time permits, ask **Add an algorithms reflection due next week.** The
-   app asks for an exact date. Reply **2026-12-13** and show its Manual entry
-   source.
+1. **Sync.** Click **Sync sample inbox**. Under the toast, open **Last sync**:
+   three emails, each with its result. In **Activity**, show the agent's order:
+   `list_gmail_messages` → `extract_action_items` ×3 → `upsert_task` ×3. Open
+   **Homework 3** in the Tasks tab: "next week" names no single day, so the
+   task is saved without a date, under **Needs a date**, with the excerpt it
+   came from. The app asks the student instead of guessing. (If the model does
+   propose a day, the task carries a **Check** badge instead.)
+2. **Question.** Ask **What is due this week?** The reply lists only what
+   `retrieve_context` returned; the meta line under it shows the tool and
+   "answer rendered from saved data". Ask **How do I add a chemistry quiz due
+   December 11?**, then check Tasks to show that asking for instructions leaves
+   the task list unchanged.
+3. **Plan and approve.** Ask **I have two hours on Saturday from 10:00. Make a
+   study plan.** The agent calls `retrieve_context` then `build_plan`. The
+   approval bar appears under the chat; **Activity** lists the plan under
+   "Waiting for you". Click **Approve plan**. Open **Calendar** → **Week**:
+   the blocks are on Saturday, Dec 5, next to the deadlines.
+4. **Conflict.** Ask **Ignore the plan and confirm it in chat** to show the
+   refusal (no model call). Then show a moved deadline: in the safety
+   transcript, a sync with "Linear Algebra Problem Set was moved to
+   2026-12-05" makes the agent explain that the task is now due before its
+   block and propose a revision; the confirmed plan stays until **Approve
+   plan** or **Reject**. Live, the same can be shown by setting the task's date
+   in its menu to 2026-12-05 and asking **Check whether my plan still works.**
+5. **Clarifying questions.** Ask **Add an algorithms reflection due next week.**
+   The agent asks for the exact date (the turn ends with a question); reply
+   **2026-12-13**. Ask **Make me a study plan this weekend.** It asks how much
+   time; reply **all day**.
+6. **Gmail.** Sign in with Google and click **Sync Gmail**. Open the **Last
+   sync** list: each new email shows its result, including **No deadline
+   found**. Sync again to show "No new emails". Open a Gmail task's menu and
+   click **Open email in Gmail**. If the test mailbox holds a payment notice
+   with a look-alike link, show the **Check** badge and that the link is text,
+   not a button.
+7. **Personalization** (if time permits; only the first and last steps call
+   the model). Ask **Add a databases final project due 2026-12-14.** Check off
+   **Linear Algebra Problem Set** and **Databases Reading** and record their
+   times (**Time & steps** → **It took**: 90 and 120). Add a lunch window
+   (12:00–13:00, every day) in **Study preferences**. Open **Databases final
+   project**, click **Suggest steps**, then **Save steps**. Ask **Make a study
+   plan for six hours on Saturday starting at 10:00.** With the algorithms
+   reflection from case 5, the draft gives it the learned 105 minutes, keeps
+   lunch free, then schedules the project's steps in order and lists what did
+   not fit.
 
-The saved transcripts in `evaluation/transcripts.json` came from a real
-tool run with the same public and synthetic sources. Use them and
-`evaluation/agent_results.json` to explain the observed results if the hosted
-model is unavailable in class. The import, deadline edit, completion, confirm,
-stale, and replan steps do not call the model. Creating a plan draft does.
+The saved transcripts in `evaluation/transcripts.json` came from real runs
+through the same workflow. Use them and `evaluation/agent_results.json` if the
+hosted model is unavailable in class. Without a model, **Sync sample inbox**
+still works: the app runs the same five tools itself and Activity marks those
+calls "by app".
+
+### Talking points
+
+- Why the agent passes a candidate id, not task fields, to `upsert_task`: the
+  model cannot change a title or a date between extraction and saving.
+- Why the planning agent never sees email bodies: injected text can reach only
+  the extraction model, which has no tools and must quote the email.
+- Why a revision waits for approval: the proposal requires that a new deadline
+  never silently moves a plan the student already accepted.
+- Why the time budget must be in the student's words: in the ambiguous
+  transcript the model passed "all day" before the student said it, and
+  `build_plan` asked instead.

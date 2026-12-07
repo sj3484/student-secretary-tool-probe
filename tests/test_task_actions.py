@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.planner import build_plan
+from secretary.agent.planner import make_plan
 from secretary.pipeline import import_sample_inbox
 from secretary.processing.email_parser import gmail_link, message_records
 from secretary.storage.task_store import (
@@ -66,7 +66,7 @@ class DeleteTaskTest(unittest.TestCase):
         self.assertIn("Quiz", self.titles())
 
     def test_deleting_a_planned_task_makes_the_draft_stale(self):
-        draft = build_plan(self.database, 120, None, None, None)
+        draft = make_plan(self.database, "saturday", 120)
         self.assertEqual(draft["status"], "draft")
         delete_task(self.database, self.source_id("Linear Algebra Problem Set"))
         self.assertEqual(resolve_plan(self.database, draft["plan_id"], approve=True), "stale")

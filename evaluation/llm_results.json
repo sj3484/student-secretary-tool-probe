@@ -1,0 +1,170 @@
+{
+  "model": "gemini-3.5-flash-lite (backup gemini-3.1-flash-lite)",
+  "run_at": "2026-12-06T17:45:20+00:00",
+  "targets": {
+    "recall": 0.9,
+    "precision": 0.85,
+    "explicit_date_accuracy": 0.9,
+    "link_accuracy": 0.9
+  },
+  "summary": {
+    "complete": true,
+    "extraction": {
+      "recall": 0.9512,
+      "precision": 0.9512,
+      "explicit_date_accuracy": 1.0,
+      "link_accuracy": 1.0,
+      "category_accuracy": 1.0,
+      "review_flag_recall": 1.0,
+      "false_review_flag_rate": 0.069,
+      "loose_title_matches": 0,
+      "meets_proposal_targets": true
+    },
+    "proposals_rejected_by_verify": 0,
+    "screen_gemini": {
+      "accuracy": 1.0,
+      "school_kept": "12/12",
+      "personal_set_aside": "12/12",
+      "omitted_by_model": 0
+    },
+    "screen_rules": {
+      "accuracy": 0.6667,
+      "school_kept": "10/12",
+      "personal_set_aside": "6/12"
+    },
+    "model_requests": "9 ok, 0 failed"
+  },
+  "extraction": {
+    "cases": 50,
+    "irrelevant_cases": 10,
+    "labeled_tasks": 41,
+    "predicted_tasks": 41,
+    "matched_tasks": 39,
+    "loose_title_matches": 0,
+    "precision": 0.9512,
+    "recall": 0.9512,
+    "explicit_date_accuracy": 1.0,
+    "link_accuracy": 1.0,
+    "links_in_labels": 10,
+    "category_accuracy": 1.0,
+    "review_flag_recall": 1.0,
+    "false_review_flag_rate": 0.069,
+    "misses": [
+      {
+        "case": 18,
+        "subject": "Relative",
+        "problems": [
+          "guessed a date for 'Draft'",
+          "'Draft' due '2026-12-05' ≠ None"
+        ]
+      },
+      {
+        "case": 33,
+        "subject": "Bursar: spring tuition",
+        "problems": [
+          "missed 'Spring tuition payment of $4,200'",
+          "extra task 'Spring tuition payment'"
+        ]
+      },
+      {
+        "case": 37,
+        "subject": "Library fine",
+        "problems": [
+          "missed 'Library fine of $12'",
+          "extra task 'Library fine'"
+        ]
+      },
+      {
+        "case": 43,
+        "subject": "Project demo (West Coast TA)",
+        "problems": [
+          "'Project demo' review \"Time zone: the AI converted the email's date to Thu, Dec 10 Eastern; check it\""
+        ]
+      },
+      {
+        "case": 45,
+        "subject": "Exchange program",
+        "problems": [
+          "'Language placement essay' review \"Time zone: the AI converted the email's date to Fri, Dec 11 Eastern; check it\""
+        ]
+      }
+    ],
+    "meets_proposal_targets": true
+  },
+  "rejected_by_verify": [],
+  "screen": {
+    "emails": 24,
+    "gemini": {
+      "accuracy": 1.0,
+      "school_kept": "12/12",
+      "school_recall": 1.0,
+      "personal_set_aside": "12/12",
+      "wrong": [],
+      "omitted_by_model": 0
+    },
+    "rules": {
+      "accuracy": 0.6667,
+      "school_kept": "10/12",
+      "school_recall": 0.8333,
+      "personal_set_aside": "6/12",
+      "wrong": [
+        {
+          "id": "s4",
+          "sender": "Jamie Chen <jamie.chen.ta@gmail.com>",
+          "subject": "Tomorrow",
+          "expected": "school",
+          "note": "TA from a personal address with no course words"
+        },
+        {
+          "id": "s12",
+          "sender": "Dr. Omar Malik <malik.lab@protonmail.com>",
+          "subject": "Re: your question",
+          "expected": "school",
+          "note": "professor from a non-university address with no course words"
+        },
+        {
+          "id": "s15",
+          "sender": "Brownstone Apartments <rent@brownstone-apts.com>",
+          "subject": "December rent",
+          "expected": "personal",
+          "note": "says due"
+        },
+        {
+          "id": "s16",
+          "sender": "Chase <no.reply.alerts@chase.com>",
+          "subject": "Your statement is ready",
+          "expected": "personal",
+          "note": "says due"
+        },
+        {
+          "id": "s18",
+          "sender": "CorePower Yoga <hello@corepoweryoga.com>",
+          "subject": "New class schedule",
+          "expected": "personal",
+          "note": "says class"
+        },
+        {
+          "id": "s22",
+          "sender": "Netflix <info@mailer.netflix.com>",
+          "subject": "New this week",
+          "expected": "personal",
+          "note": "says final"
+        },
+        {
+          "id": "s23",
+          "sender": "Equinox <membership@equinox.com>",
+          "subject": "Membership payment due",
+          "expected": "personal",
+          "note": "says due"
+        },
+        {
+          "id": "s24",
+          "sender": "The New Yorker <newsletters@newyorker.com>",
+          "subject": "Your weekly picks",
+          "expected": "personal",
+          "note": "says essays and readings"
+        }
+      ]
+    }
+  }
+}
