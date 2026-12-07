@@ -454,6 +454,8 @@ def show_report(report: dict | None, account: str | None) -> None:
             st.markdown(f"✉ {safe(item['subject'] or '(no subject)')}  \n{RESULT_TEXT[item['result']]}{titles}{link}")
             for reason in item.get("rejected", []):
                 st.caption(f"Not saved: {reason}")
+            if item.get("retry"):
+                st.caption("The model was unavailable, so the rules read this email. The next sync reads it again.")
         if report["more"]:
             st.warning("More emails matched than one sync reads. Sync again to continue.")
 
@@ -461,7 +463,7 @@ def show_report(report: dict | None, account: str | None) -> None:
 RESULT_TEXT = {
     "added": ":green[New task]",
     "updated": ":blue[Date updated]",
-    "flagged": ":orange[Saved task flagged · its date may have changed]",
+    "flagged": ":orange[Saved task flagged · see its note in the task's menu]",
     "known": ":gray[Already saved]",
     "no_deadline": ":orange[No deadline found · check it yourself]",
     "personal": ":gray[Not school mail · not read further]",

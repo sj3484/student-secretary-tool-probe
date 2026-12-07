@@ -31,7 +31,7 @@ from secretary.config import (
 )
 from secretary.models import configured_model, fallback_errors, sampling_settings  # noqa: F401 (re-exported)
 from secretary.processing.dates import MONTHS, ZONES, infer_year, parse_deadline, short_date
-from secretary.processing.email_parser import URL, gmail_link, link_problem
+from secretary.processing.email_parser import URL, cancel_sentences, gmail_link, is_cancelled, link_problem
 
 
 class ProposedTask(BaseModel):
@@ -62,7 +62,8 @@ def instructions() -> str:
     "the email moves an earlier deadline. If an email names a task but gives no usable date (no date, 'TBD', "
     "an impossible date, or wording that names no single day, such as 'this week' or 'next week'), still "
     "return the task with due null; the student will be asked for the date. Return an empty list when an "
-    "email names no assignment, exam, payment, appointment, form, or other obligation."
+    "email names no assignment, exam, payment, appointment, form, or other obligation. If the email says a "
+    "deadline or event is cancelled, called off, or no longer required, return no task for it."
     )
 
 
@@ -126,6 +127,8 @@ def stated_dates(text: str) -> set[tuple[int, int]]:
     found = set()
     for year, month, day in re.findall(r"\b(\d{4})-(\d{2})-(\d{2})\b", text):
         found.add((int(month), int(day)))
+    for year, month, day in re.findall(r"\b(\d{4})[/.](\d{1,2})[/.](\d{1,2})\b", text):  # 2026/12/11, 2026.12.11
+        found.add((int(month), int(day)))
     for month, day in re.findall(MONTH_WORD + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b", text):
         found.add((MONTHS[month.rstrip(".")], int(day)))
     for day, month in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + MONTH_WORD, text):
@@ -185,6 +188,8 @@ def verify(
     title = " ".join(task.title.split())[:160]
     if not title or not title_in(title, f"{evidence} {subject}"):
         return None, f"{task.title!r}: title is not in the evidence"
+    if is_cancelled(title, evidence, cancel_sentences(subject, body)):
+        return None, f"{task.title!r}: the email says it is cancelled"
     due, review = task.due, None
     written = re.findall(ISO_WRITTEN, evidence)
     if len(written) == 1:  # An ISO date in the email: code reads it, time zone included, whatever the model said.

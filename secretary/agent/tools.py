@@ -49,7 +49,15 @@ from secretary.agent.planner import (
 )
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
-from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records, strip_quoted
+from secretary.processing.email_parser import (
+    cancel_sentences,
+    category_of,
+    extract_tasks,
+    gmail_link,
+    message_records,
+    names_task,
+    strip_quoted,
+)
 from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
 from secretary.sources.sample_inbox import SAMPLE_INBOX
 from secretary.storage.task_store import (
@@ -272,11 +280,17 @@ class Workflow:
                 extractor = f"rules (model failed: {type(error).__name__})"
         if records is None:
             records = message_records(message_id, subject, body) if gmail else extract_tasks(message_id, subject, body)
+            if gmail and extractor != "rules":
+                # The model failed: these rule results get their own ids, so the model's tasks from the same
+                # email are not mistaken for them when the next sync reads it again (see sync_report).
+                records = [{**record, "source_id": record["source_id"].rsplit(":", 1)[0] + f":r{index}"}
+                           for index, record in enumerate(records)]
         if gmail:  # Who sent it and when, so a later notice from the same sender can update the date.
             records = [{**record, "source_sender": self.senders.get(message_id),
                         "source_received": self.received.get(message_id)} for record in records]
         # Memory: the student's earlier corrections are applied before anything is saved.
         records = apply_corrections(records, corrections)
+        records += self.cancellations(source_id, subject, body, records)
         with self.lock:
             shown = []
             for record in records:
@@ -288,6 +302,29 @@ class Workflow:
             summary = ", ".join(f"{c['title']} ({c['due'] or 'no date'})" for c in shown) or "no deadline found"
             self.log("extract_action_items", source_id, f"{len(shown)} candidate(s) · {extractor} · {summary}")
             return result
+
+    def cancellations(self, source_id: str, subject: str, body: str, records: list[dict]) -> list[dict]:
+        """Saved open tasks this email says are cancelled. Each becomes a candidate that upsert_task flags
+        for the student to delete; nothing is deleted without them."""
+        cancels = cancel_sentences(subject, body)
+        if not cancels:
+            return []
+        new = {title_key(record["title"]) for record in records}
+        found = []
+        for task in list_tasks(self.database, include_completed=False):
+            sentence = next((s for s in cancels if names_task(task["title"], s)), None)
+            if sentence is None or title_key(task["title"]) in new:
+                continue
+            found.append({
+                "source_id": f"cancel:{source_id}:{task['source_id']}",
+                "cancels": task["source_id"],
+                "title": task["title"],
+                "due": task["due"],
+                "category": task["category"],
+                "excerpt": sentence,
+                "review": f"The email “{subject}” says this is cancelled; delete it in Tasks if that is right",
+            })
+        return found
 
     def extract_chat(self, text: str) -> dict:
         message = self.message
@@ -362,6 +399,13 @@ class Workflow:
             return {"status": "needs_title"}
 
     def save_email(self, record: dict) -> dict:
+        if record.get("cancels"):  # A cancellation notice: flag the saved task, never create one.
+            flagged = record["review"] not in (next(
+                (t["review"] or "" for t in list_tasks(self.database) if t["source_id"] == record["cancels"]), ""))
+            if flagged:
+                add_task_note(self.database, record["cancels"], record["review"])
+            return {"status": "flagged" if flagged else "already_saved", "title": record["title"],
+                    "due": record["due"], "needs_review": record["review"]}
         before = {task["source_id"]: task["due"] for task in list_tasks(self.database)}
         saved = list_tasks(self.database)
         if record["source_id"] in before:
@@ -585,6 +629,8 @@ def sync_report(workflow: Workflow) -> dict:
         messages.append({
             "id": message_id, "subject": subject, "result": result, "tasks": titles,
             "rejected": extraction["rejected"], "added": len(added), "updated": len(updated),
+            # The model failed and the rules read it: not recorded as processed, so the next sync retries it.
+            "retry": extraction["extractor"].startswith("rules (model failed"),
         })
     for message_id, subject in workflow.personal:
         messages.append({"id": message_id, "subject": subject, "result": "personal", "tasks": [],

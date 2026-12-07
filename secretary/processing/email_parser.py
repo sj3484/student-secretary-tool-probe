@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 from secretary.config import TRUSTED_LINK_DOMAINS
 from secretary.processing.dates import DEADLINE, parse_deadline
+from secretary.processing.dedupe import title_key
 
 URL = r"https?://[^\s<>()\"']+[^\s<>()\"'.,;:!?]"
 CATEGORY_WORDS = [
@@ -53,9 +54,10 @@ def strip_quoted(body: str) -> str:
 
 
 def sentences(body: str) -> list[str]:
-    """Split on sentence ends, but not inside "a.m.", "Dec. 9", or a URL."""
+    """Split on sentence ends, but not inside "a.m.", "Dec. 9", "Mon. Dec 9", or a URL. After a day and
+    month ("due 10 Dec. Lab 2 ...") the abbreviation ends the sentence."""
     text = " ".join(body.split())
-    return [part for part in re.split(r"(?<![ap]\.m\.)(?<!\b[A-Z][a-z]{2}\.)(?<=[.!?])\s+(?=[A-Z\"(])", text) if part]
+    return [part for part in re.split(r"(?<![ap]\.m\.)(?<!(?<!\d\s)\b[A-Z][a-z]{2}\.)(?<=[.!?])\s+(?=[A-Z\"(])", text) if part]
 
 
 def category_of(title: str, sentence: str, hint: str | None) -> str:
@@ -112,6 +114,31 @@ def link_problem(url: str | None, category: str) -> str | None:
     return None
 
 
+# A deadline that is cancelled is not a task. Only past-tense or stated cancellations: "cancel your
+# registration by Dec 10" and a "cancellation form" are obligations and stay tasks.
+CANCELLED = re.compile(
+    r"\b(?:cancell?ed|called off|no longer (?:required|due|needed|happening|being (?:collected|held))|"
+    r"(?:has|have) been (?:dropped|withdrawn|scrapped|removed)|will not be (?:collected|held|happening))\b",
+    re.I,
+)
+
+
+def cancel_sentences(subject: str, body: str) -> list[str]:
+    """The subject and sentences of an email that say something is cancelled."""
+    return [part for part in [subject or "", *sentences(body)] if CANCELLED.search(part)]
+
+
+def names_task(title: str, text: str) -> bool:
+    """The text names this task as a whole phrase ("HW3" names "Homework 3"; "Quiz 2" is not "Quiz 21")."""
+    key = title_key(title)
+    return bool(key) and f" {key} " in f" {title_key(text)} "
+
+
+def is_cancelled(title: str, excerpt: str, cancels: list[str]) -> bool:
+    """The task's own sentence says it is cancelled, or another sentence names it and says so."""
+    return bool(CANCELLED.search(excerpt)) or any(names_task(title, sentence) for sentence in cancels)
+
+
 def extract_tasks(source_id: str, subject: str, body: str, *, url: str | None = None) -> list[dict]:
     """Every task named in one message. The first task keeps source_id; later ones get ":<n>"."""
     parts = sentences(body)
@@ -142,6 +169,10 @@ def extract_tasks(source_id: str, subject: str, body: str, *, url: str | None = 
                 "change": change,
             })
             break
+    cancels = cancel_sentences(subject, body)
+    records = [record for record in records if not is_cancelled(record["title"], record["excerpt"], cancels)]
+    for index, record in enumerate(records):  # The first task keeps source_id after any were dropped.
+        record["source_id"] = source_id if index == 0 else record["source_id"]
     # A link in another sentence belongs to the task only when the email names one task and one link.
     if len(records) == 1 and records[0]["link"] is None and len(message_links) == 1:
         records[0]["link"] = message_links[0]
