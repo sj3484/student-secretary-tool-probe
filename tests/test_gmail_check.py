@@ -109,10 +109,10 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(gmail.downloaded, [])
 
     def test_repeat_and_moved_notices_are_reported_as_such(self):
-        self.check(FakeGmail({"a": ("Course", "Lab 6 is due December 9.")}))
+        self.check(FakeGmail({"a": ("[Course A]", "Lab 6 is due December 9.")}))
         report = self.check(FakeGmail({
-            "b": ("Course", "Reminder: Lab 6 is due December 9."),
-            "c": ("Course", "Lab 6 was moved to December 12."),
+            "b": ("[Course A]", "Reminder: Lab 6 is due December 9."),
+            "c": ("[Course A]", "Lab 6 was moved to December 12."),
         }), after=NOW, now=NOW + 60)
         self.assertEqual([(m["result"], m["tasks"]) for m in report["messages"]],
                          [("known", ["Lab 6"]), ("updated", ["Lab 6"])])
