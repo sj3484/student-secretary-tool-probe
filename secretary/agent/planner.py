@@ -30,6 +30,7 @@ from secretary.storage.task_store import (
     get_plan,
     latest_plan,
     list_tasks,
+    plan_overlaps,
     planning_inputs,
     save_plan_draft,
 )
@@ -599,6 +600,8 @@ def make_plan(
         proposal["replaces_plan_id"] = replaces
     if because:
         proposal["because"] = because
+    if overlaps := plan_overlaps(database, proposal):  # Named in the reply; the student chooses at approval.
+        proposal["overlaps"] = overlaps
     plan_id = save_plan_draft(database, inputs["snapshot"], proposal, replaces=replaces)
     if plan_id is None:
         return {"status": "plan_changed"}
@@ -680,6 +683,37 @@ def plan_conflicts(database: Path) -> list[dict]:
     return found
 
 
+def day_label(day: str) -> str:
+    """'Sat Dec 5' for an ISO day, in English whatever the computer's language."""
+    value = date.fromisoformat(day)
+    return f"{day_name(value)} {month_name(value)} {value.day}"
+
+
+def days_label(days: list[str]) -> str:
+    return ", ".join(day_label(day) for day in days)
+
+
+def overlap_notice(overlaps: list[dict]) -> str:
+    """Tell the student, before approval, which confirmed plan this draft would change and how."""
+    parts = []
+    for overlap in overlaps:
+        blocks = overlap["blocks"]
+        text = (f"Conflict: your confirmed plan #{overlap['plan_id']} already covers {days_label(overlap['days'])}"
+                f" ({blocks} study block{'s' if blocks != 1 else ''} there).")
+        if overlap["keeps_days"]:
+            text += (f" Replacing changes plan #{overlap['plan_id']} on {'that day' if len(overlap['days']) == 1 else 'those days'}"
+                     f" only; its other days stay.")
+        else:
+            text += f" Replacing ends plan #{overlap['plan_id']}, since this draft covers all its days."
+        if overlap["repeated"]:
+            repeated = overlap["repeated"]
+            text += (f" Plan #{overlap['plan_id']} also schedules {', '.join(repeated)} on other days, so "
+                     f"{'it' if len(repeated) == 1 else 'they'} would be studied twice.")
+        parts.append(text)
+    plans = " and ".join(f"#{o['plan_id']}" for o in overlaps)
+    return " ".join(parts) + f" Nothing changes until you choose: replace, or keep plan {plans}."
+
+
 def describe_plan(result: dict) -> str:
     """Describe the actual workflow state using the tool's output."""
     status = result["status"]
@@ -694,6 +728,9 @@ def describe_plan(result: dict) -> str:
         because = result.get("because") or []
         span = f" over {days} days" if days > 1 else ""
         text = f"The draft has {count} study block{'s' if count != 1 else ''}{span}. Approve or reject it below or in the Plan tab."
+        if result.get("overlaps"):
+            text = overlap_notice(result["overlaps"]) + " " + text.replace(
+                "Approve or reject it below", "Choose below")
         if because:
             text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
                     "The current plan stays in place until you approve. ") + text

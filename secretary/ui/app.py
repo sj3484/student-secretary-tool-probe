@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import describe_plan, estimate, parse_steps, replan_stale, suggest_steps
+from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, parse_steps, replan_stale, suggest_steps
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -34,8 +34,10 @@ from secretary.storage.task_store import (
     delete_task,
     forget_sender_answer,
     last_gmail_check,
+    get_plan,
     latest_plan,
     list_steps,
+    plan_overlaps,
     list_tasks,
     load_preferences,
     load_sender_answers,
@@ -216,8 +218,23 @@ PLAN_STATUS = {
 TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
 
 
-def plan_days_overlap(one: dict, other: dict) -> bool:
-    return bool(set(one.get("days") or [one["day"]]) & set(other.get("days") or [other["day"]]))
+def decision_buttons(plan: dict, prefix: str) -> None:
+    """Approve or reject a draft. When it shares days with a confirmed plan, say so first and make the
+    choice explicit: replace those days, or keep the confirmed plan."""
+    overlaps = plan_overlaps(database, plan)
+    if overlaps:
+        st.warning(overlap_notice(overlaps), icon=":material/warning:")
+        others = " and ".join(f"#{o['plan_id']}" for o in overlaps)
+        shared = sorted({day for o in overlaps for day in o["days"]})
+        yes = f"Replace {days_label(shared)}" if len(shared) <= 2 else f"Replace {len(shared)} days"
+        no = f"Keep plan {others}"
+    else:
+        yes, no = "Approve plan", "Reject"
+    approve, reject = st.columns(2)
+    approve.button(yes, type="primary", key=f"{prefix}approve-{plan['id']}", width="stretch",
+                   on_click=decide_plan, args=(plan["id"], True))
+    reject.button(no, key=f"{prefix}reject-{plan['id']}", width="stretch",
+                  on_click=decide_plan, args=(plan["id"], False))
 
 
 def log(text: str, kind: str = "app") -> None:
@@ -598,6 +615,14 @@ def decide_plan(plan_id: int, approve: bool) -> None:
     log(f"Plan #{plan_id} {'approved' if approve else 'rejected'} by you · now {status}", "approval")
     if status == "confirmed":
         text = f"Plan #{plan_id} is confirmed. It is in the Calendar tab."
+        for change in (get_plan(database, plan_id) or {}).get("replaced_days", []):
+            if change["kept"]:
+                note = (f"On {days_label(change['days'])}, plan #{plan_id} replaces plan #{change['plan_id']}; "
+                        f"plan #{change['plan_id']}'s other days are unchanged.")
+            else:
+                note = f"Plan #{change['plan_id']} was replaced: plan #{plan_id} covers all its days."
+            text += " " + note
+            log(note, "approval")
     elif status == "stale":
         text = f"Plan #{plan_id} was not saved: your tasks changed after it was drafted. Use Replan in the Plan tab."
     elif status == "canceled":
@@ -799,11 +824,7 @@ with chat_col, st.container(key="card-chat"):
             )
             for because in waiting.get("because", []):
                 st.caption(f"Why: {safe(because)}")
-            approve, reject = st.columns(2)
-            approve.button("Approve plan", type="primary", key=f"chat-approve-{waiting['id']}", width="stretch",
-                           on_click=decide_plan, args=(waiting["id"], True))
-            reject.button("Reject", key=f"chat-reject-{waiting['id']}", width="stretch",
-                          on_click=decide_plan, args=(waiting["id"], False))
+            decision_buttons(waiting, "chat-")
 
 # Side panel
 with side_col, st.container(key="card-side"):
@@ -1140,13 +1161,7 @@ with plan_tab:
         if status == "draft":
             if plan.get("replaces_plan_id"):
                 st.caption(f"Approving replaces plan #{plan['replaces_plan_id']}; it stays in force if you reject this.")
-            elif any(plan_days_overlap(saved, plan) for saved in confirmed_plans(database)):
-                st.caption("Approving replaces the confirmed plan for these days.")
-            approve, reject = st.columns(2)
-            approve.button("Approve plan", type="primary", key=f"approve-{plan['id']}", width="stretch",
-                           on_click=decide_plan, args=(plan["id"], True))
-            reject.button("Reject", key=f"reject-{plan['id']}", width="stretch",
-                          on_click=decide_plan, args=(plan["id"], False))
+            decision_buttons(plan, "")
         elif status == "stale":
             st.warning(f"These tasks changed after the draft was made: {', '.join(plan['changed_tasks'])}.")
             if st.button("Replan", type="primary", key=f"replan-{plan['id']}", width="stretch"):
@@ -1161,6 +1176,8 @@ with plan_tab:
         with st.expander(f"Confirmed sessions ({len(saved)})"):
             for session in reversed(saved):
                 st.markdown(f"**Plan #{session['id']}**")
+                for trim in session.get("trimmed", []):
+                    st.caption(f"{days_label(trim['days'])} replaced by plan #{trim['by_plan_id']}")
                 for block in sorted(session["blocks"], key=lambda b: (b.get("day", session["day"]), b["start"])):
                     detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
                     when = short_day(block.get("day", session["day"]))

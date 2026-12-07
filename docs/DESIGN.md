@@ -441,6 +441,19 @@ draft over the same days, adding earlier days
 when a deadline moved before the plan starts. The reply leads with the
 reasons and says the current plan stays until the student approves.
 
+**Overlapping plans.** A new draft that shares days with a confirmed plan (a
+plan for tomorrow over a confirmed weekly plan) says so before approval: the
+reply and the approval bar name the confirmed plan, the shared days, how many
+study blocks there would be replaced, and any task the confirmed plan also
+schedules on its other days, which would then be studied twice. The buttons
+become **Replace Tue Dec 8** and **Keep plan #1** instead of Approve and
+Reject. Replacing changes the confirmed plan on the shared days only; its other
+days stay confirmed, and the plan records which days were taken by which plan
+(shown under Confirmed sessions). A draft that covers all of a confirmed plan's
+days ends it. Keeping changes nothing. Before this, approving any overlapping
+draft silently superseded the whole confirmed plan, every day of it
+(`tests/test_plan_overlap.py`).
+
 **Replies.** Replies that report actions are built by code from tool results
 (`describe_creation`, `sync_summary`, `describe_plan`). Lookup replies are
 rendered from the saved task records, keeping each title paired with its date:
@@ -483,7 +496,7 @@ fixed templates.
 | Gmail token expired, API error | Sign-out or toast; saved tasks remain | `gmail_account`, `run_gmail_check` |
 | Repeated syncs | Idempotent: seen ids skipped, same source updates, deleted tasks stay deleted | `seen_messages`, `import_records` |
 | Tasks change under a draft | Draft becomes stale at approval, names the changed tasks | `resolve_plan` |
-| Two approvals racing | `BEGIN IMMEDIATE`; only one confirmed plan per day | `task_store.py` |
+| Two approvals racing | `BEGIN IMMEDIATE`; only one confirmed plan per day; an overlapping plan loses only the shared days | `task_store.py` |
 | Database from an older version | Missing columns and tables are added on open | `ADDED_COLUMNS` |
 
 **Why.** Every feature except free-form chat works without the model, so an
@@ -543,7 +556,7 @@ the app run on the same computer.
 | G12 | Subjects and titles are data: the instructions say so | Prompt policy | `INSTRUCTIONS` |
 | G13 | Lookup replies are rendered from the task records returned by `retrieve_context`. The reply pairs each task with its own date and addresses false premises and dates outside the retrieved period | Grounded response | `premise_notes`, `render_lookup` |
 | G14 | Other text answers with dates or claims of actions are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
-| G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved | Approval boundary | `resolve_plan`, `save_plan_draft` |
+| G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved; a draft that overlaps a confirmed plan names the conflict, and the student chooses to replace the shared days or keep the confirmed plan | Approval boundary | `resolve_plan`, `save_plan_draft`, `overlaps_in` |
 | G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
 | G17 | Reading email from chat needs a positive action request; negated requests, how-to questions, and ordinary statements are refused even if the model calls the tool | Consent and tool precondition | `email_sync_requested`, `Workflow.list_gmail_messages` |
 
@@ -598,7 +611,7 @@ flowchart LR
         G12["G12 titles are data"]
         G13["G13 lookup grounding"]
         G14["G14 code-built replies, block claims"]
-        G15["G15 draft, snapshot, buttons"]
+        G15["G15 draft, snapshot, buttons, overlap choice"]
         G16["G16 read-only scope, token in memory"]
         G17["G17 mail read only when asked"]
     end
@@ -791,7 +804,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-289 unittest tests (`python evaluate.py --tests`) run with scripted models
+294 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"

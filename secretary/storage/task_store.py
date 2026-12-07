@@ -397,6 +397,37 @@ def plan_days(proposal: dict) -> set[str]:
     return set(proposal.get("days") or [proposal["day"]])
 
 
+def overlaps_in(connection: sqlite3.Connection, proposal: dict) -> list[dict]:
+    """Confirmed plans that share days with this proposal (other than a plan it revises): which days, how
+    many study blocks there would be replaced, and which of the proposal's tasks those plans also schedule
+    on their other days (they would then be studied twice)."""
+    days = plan_days(proposal)
+    titles = {block["title"] for block in proposal.get("blocks", [])}
+    found = []
+    for row in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed' ORDER BY id").fetchall():
+        if row["id"] == proposal.get("replaces_plan_id"):
+            continue
+        saved = json.loads(row["proposal"])
+        shared = sorted(plan_days(saved) & days)
+        if not shared:
+            continue
+        blocks = saved.get("blocks", [])
+        kept = [block for block in blocks if block.get("day", saved["day"]) not in shared]
+        found.append({
+            "plan_id": row["id"],
+            "days": shared,
+            "blocks": len(blocks) - len(kept),
+            "keeps_days": sorted(plan_days(saved) - set(shared)),
+            "repeated": sorted(titles & {block["title"] for block in kept}),
+        })
+    return found
+
+
+def plan_overlaps(path: Path, proposal: dict) -> list[dict]:
+    with closing(open_tasks(path)) as connection:
+        return overlaps_in(connection, proposal)
+
+
 def latest_plan(path: Path) -> dict | None:
     """Read the latest proposal and its persisted status."""
     with closing(open_tasks(path)) as connection:
@@ -427,11 +458,31 @@ def resolve_plan(path: Path, plan_id: int, *, approve: bool) -> str:
             current = {tuple(row) for row in study_snapshot(connection)}
             status = "confirmed" if before == current else "stale"
             if status == "confirmed":
-                # A confirmed plan replaces the plan it revises and any confirmed plan for the same days.
-                days = plan_days(proposal)
-                for row in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed'").fetchall():
-                    if row["id"] == proposal.get("replaces_plan_id") or plan_days(json.loads(row["proposal"])) & days:
-                        connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (row["id"],))
+                # A confirmed plan replaces the plan it revises. Another confirmed plan loses only the days the
+                # two share ("plan tomorrow" over a weekly plan keeps the week's other days); the draft named
+                # those days to the student before approval (overlaps_in).
+                replaced = proposal.get("replaces_plan_id")
+                overlaps = overlaps_in(connection, proposal)
+                if replaced is not None:
+                    connection.execute(
+                        "UPDATE plans SET status = 'superseded' WHERE id = ? AND status = 'confirmed'", (replaced,))
+                for overlap in overlaps:
+                    row = connection.execute("SELECT proposal FROM plans WHERE id = ?", (overlap["plan_id"],)).fetchone()
+                    saved = json.loads(row["proposal"])
+                    if not overlap["keeps_days"]:
+                        connection.execute("UPDATE plans SET status = 'superseded' WHERE id = ?", (overlap["plan_id"],))
+                        continue
+                    shared = set(overlap["days"])
+                    saved["blocks"] = [b for b in saved.get("blocks", []) if b.get("day", saved["day"]) not in shared]
+                    saved["days"] = overlap["keeps_days"]
+                    saved["day"] = overlap["keeps_days"][0]
+                    if saved.get("budgets"):
+                        saved["budgets"] = {d: b for d, b in saved["budgets"].items() if d not in shared}
+                    saved.setdefault("trimmed", []).append({"days": overlap["days"], "by_plan_id": plan_id})
+                    connection.execute("UPDATE plans SET proposal = ? WHERE id = ?", (json.dumps(saved), overlap["plan_id"]))
+                if overlaps:
+                    proposal["replaced_days"] = [{"plan_id": o["plan_id"], "days": o["days"],
+                                                  "kept": bool(o["keeps_days"])} for o in overlaps]
             if status == "stale":
                 proposal["changed_tasks"] = sorted({row[1] for row in before ^ current})
         connection.execute(
