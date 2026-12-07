@@ -30,6 +30,7 @@ from secretary.agent.guardrails import (
     ISO_DATE,
     MONTH_DATE,
     SLASH_DATE,
+    DOT_DATE,
     WEEKDAY_DATE,
     email_sync_requested,
     explicit_due_date,
@@ -42,6 +43,7 @@ from secretary.agent.planner import (
     plan_conflicts,
     revise_plan,
 )
+from secretary.processing.courses import course_key, display_title, prepare_task, task_course
 from secretary.processing.dedupe import apply_corrections, merge_records, title_key
 from secretary.processing.email_screen import screen
 from secretary.processing.email_parser import category_of, extract_tasks, gmail_link, message_records, strip_quoted
@@ -271,7 +273,7 @@ class Workflow:
             records = [{**record, "source_sender": self.senders.get(message_id),
                         "source_received": self.received.get(message_id)} for record in records]
         # Memory: the student's earlier corrections are applied before anything is saved.
-        records = apply_corrections(records, corrections)
+        records = [prepare_task(r) for r in apply_corrections(records, corrections)]
         with self.lock:
             shown = []
             for record in records:
@@ -296,6 +298,7 @@ class Workflow:
             return {"status": "rejected", "detail": "Pass the task title as the student wrote it."}
         due = explicit_due_date(message)  # The date comes from the student's words, never from the model.
         record = {
+            "course": task_course({"title": title, "source_subject": message}),
             "title": title[0].upper() + title[1:],
             "due": due.isoformat() if due else None,
             "category": category_of(title, message, None),
@@ -339,14 +342,15 @@ class Workflow:
             self.clarify = {"kind": "due_date", "title": record["title"]}
             return {"status": "needs_date", "title": record["title"]}
         key = title_key(record["title"])
-        same = [t for t in list_tasks(self.database, include_completed=False) if title_key(t["title"]) == key]
+        same = [t for t in list_tasks(self.database, include_completed=False) if record.get("course") and title_key(t["title"]) == key
+                and course_key(task_course(t)) == course_key(record.get("course"))]
         if same and same[0]["due"] is None:  # A task waiting for a date gets this one.
             update_task_due(self.database, same[0], date.fromisoformat(record["due"]))
             return {"status": "updated", "title": same[0]["title"], "due": record["due"]}
         if same and same[0]["due"] != record["due"]:
             return {"status": "exists_with_other_date", "title": same[0]["title"], "due": same[0]["due"]}
         try:
-            return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]))
+            return save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]), course=record.get("course"))
         except ValueError:
             return {"status": "needs_title"}
 
@@ -406,18 +410,21 @@ class Workflow:
                     self.log("retrieve_context", str(task_id), "no such task")
                     return {"status": "unknown_task", "detail": "Use a task_id or title from retrieve_context."}
                 result["preferences"] = prefs
+                if result.get("status") == "ambiguous_task":
+                    self.log("retrieve_context", str(task_id), "ambiguous task · specify a course")
+                    return result
                 self.log("retrieve_context", str(task_id), f"{result['task']['title']} · {len(result['similar'])} similar")
                 return result
             rows = list_tasks(self.database, period, include_completed=False)
             lookup = {
                 "period": period,
                 "dated": [
-                    {"task_id": r["source_id"], "title": r["title"], "due": r["due"], "category": r["category"],
+                    {"task_id": r["source_id"], "title": display_title(r), "course": task_course(r), "due": r["due"], "category": r["category"],
                      "source": r["source_subject"][:80]}
                     for r in rows if r["due"]
                 ],
                 "needs_review": [
-                    {"task_id": r["source_id"], "title": r["title"], "source": r["source_subject"][:80]}
+                    {"task_id": r["source_id"], "title": display_title(r), "course": task_course(r), "source": r["source_subject"][:80]}
                     for r in rows if not r["due"]
                 ],
             }
@@ -435,19 +442,25 @@ class Workflow:
 
     def task_context(self, task_id: str, all_tasks: list[dict], history: list[dict], preferences: dict) -> dict | None:
         key = title_key(task_id)
-        task = next((t for t in all_tasks if t["source_id"] == task_id), None) or next(
-            (t for t in all_tasks if title_key(t["title"]) == key), None
-        )
+        task = next((t for t in all_tasks if t["source_id"] == task_id), None)
+        if task is None:
+            course = task_course({"title": task_id})
+            matches = [t for t in all_tasks if title_key(t["title"]) == key
+                       and (not course or course_key(task_course(t)) == course_key(course))]
+            if len(matches) > 1:
+                return {"status": "ambiguous_task", "detail": "Several tasks have that name; ask which course/task.",
+                        "choices": [{"task_id": t["source_id"], "title": display_title(t), "due": t["due"]} for t in matches]}
+            task = matches[0] if matches else None
         if task is None:
             return None
         minutes, basis = estimate(task, history, preferences)
         steps = list_steps(self.database).get(task["source_id"], [])
         similar = [
-            {"title": t["title"], "due": t["due"], "completed": bool(t["completed"]),
+            {"title": display_title(t), "course": task_course(t), "due": t["due"], "completed": bool(t["completed"]),
              "took_minutes": t["actual_minutes"]}
             for t in all_tasks if t["source_id"] != task["source_id"] and t["category"] == task["category"]
         ][:8]
-        view = {"task_id": task["source_id"], "title": task["title"], "due": task["due"], "category": task["category"],
+        view = {"task_id": task["source_id"], "title": display_title(task), "course": task_course(task), "due": task["due"], "category": task["category"],
                 "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
                 "steps": [f"{s['title']} ({s['minutes']} min){' done' if s['done'] else ''}" for s in steps]}
         dated = [view] if task["due"] else []
@@ -502,7 +515,7 @@ class Workflow:
             return result
 
 
-DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE))
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, DOT_DATE, WEEKDAY_DATE))
 
 
 def chat_title(text: str) -> str:
@@ -510,7 +523,7 @@ def chat_title(text: str) -> str:
     ("Add a statistics homework due Dec 10" → "statistics homework")."""
     title = " ".join(str(text or "").split())
     title = re.sub(DATE_WORDS, " ", title, flags=re.I)
-    title = re.sub(r"\b(?:due|by|on|before)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+    title = re.sub(r"\b(?:(?:is\s+)?due(?:\s+on)?|by|on|before)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
     title = re.sub(r"^(?:(?:please|add|create|remind me to|a|an|the|my)\s+)+", "", title, flags=re.I)
     return " ".join(title.split()).strip(" .,:;\"'")[:160]
 
@@ -520,6 +533,7 @@ def candidate_view(candidate_id: str, record: dict) -> dict:
     view = {
         "candidate_id": candidate_id,
         "title": record["title"],
+        "course": task_course(record),
         "category": record.get("category", "assignment"),
         "due": record["due"],
         "excerpt": (record.get("excerpt") or "")[:200],

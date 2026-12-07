@@ -23,7 +23,9 @@ from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, DEMO_DATE, MAX_CHAT_CHARS
 from secretary.models import model_label
 from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
+from secretary.processing.courses import assignment_title, course_key, display_title, task_course
 from secretary.processing.dates import day_name, month_name, short_date
+from secretary.processing.dedupe import title_key
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
 from secretary.storage.task_store import (
@@ -43,6 +45,9 @@ from secretary.storage.task_store import (
     recent_activity,
     record_seen,
     resolve_duplicate,
+    merge_duplicate_task,
+    reconcile_task_duplicates,
+    set_task_course,
     resolve_plan,
     set_gmail_check,
     save_preferences,
@@ -558,6 +563,7 @@ def run_chat(question: str) -> tuple[str, str]:
         else:
             st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
         st.session_state["gmail_report"] = turn.report
+    reconcile_task_duplicates(database)
     record(database, turn, f"Chat · {question[:80]}")
     # The turn ends with a question (keep it pending) or a draft (show it), or neither.
     clarify = turn.clarify or {}
@@ -681,6 +687,9 @@ with st.container(key="card-sources"):
         )
 
 # At a glance (read after the imports above, so the numbers include them).
+cleanup = reconcile_task_duplicates(database)
+if cleanup["merged"]:
+    st.toast(f"Merged {cleanup['merged']} duplicate task(s); kept the original task and its sources.")
 all_tasks = list_tasks(database, "all")
 open_tasks = [task for task in all_tasks if not task["completed"]]
 preferences = load_preferences(database)
@@ -831,7 +840,7 @@ with tasks_tab:
                 on_change=toggle_task, args=(task,), label_visibility="collapsed",
             )
             # The section heading says the status; the row says how far away the deadline is.
-            title = safe(task["title"])
+            title = safe(display_title(task))
             if task["completed"]:
                 title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
@@ -873,7 +882,8 @@ with tasks_tab:
             else:
                 effort = ""
             by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
-            body.markdown(f"{title} {kind} {check_badge}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
+            course_note = ":gray[Course not set · choose it in Correct]" if not task.get("course") and task["category"] == "assignment" else ""
+            body.markdown(f"{title} {kind} {check_badge} {course_note}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
             with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
                 assignment = task["category"] == "assignment"
                 tabs = st.tabs(["Details", "Time & steps", "Correct"] if assignment else ["Details", "Correct"])
@@ -889,8 +899,8 @@ with tasks_tab:
                                    for t in (saved, task)]
                         if all(senders):
                             st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
-                        st.caption("Is this the same task as the saved one? Your answer is remembered for both "
-                                   "senders, so their later emails are not flagged again.")
+                        st.caption("Is this the same assignment? Different task keeps these entries separate. "
+                                   "For more than two entries, choose which task to keep below.")
                         same_col, other_col = st.columns(2)
                         same_col.button(
                             "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
@@ -900,6 +910,22 @@ with tasks_tab:
                             "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
                             on_click=settle_duplicate, args=(task, False),
                         )
+                    candidates = [t for t in all_tasks if t["source_id"] != key
+                                  and not (task.get("course") and t.get("course")
+                                           and course_key(task["course"]) != course_key(t["course"]))]
+                    candidates = [t for t in candidates if title_key(t["title"]) == title_key(task["title"])]
+                    if candidates:
+                        options = {t["source_id"]: t for t in candidates}
+                        choice = st.selectbox("Same assignment? Choose the task to keep", [None, *options],
+                            key=f"merge-target-{key}", format_func=lambda value: "Select a task" if value is None else
+                            f"{display_title(options[value])} · {options[value]['due'] or 'No date'} · {source_label(options[value])}")
+                        st.caption("Merge only if both entries are the same assignment. The selected task's date is kept; completion and steps are preserved.")
+                        if st.button("Merge and remove duplicate", key=f"merge-{key}", disabled=choice is None):
+                            result = merge_duplicate_task(database, key, choice)
+                            if result["status"] == "merged":
+                                log(f"Merged duplicate into {result['title']}")
+                                st.rerun()
+                            st.warning("The tasks changed or belong to different courses. Reopen the menu.")
                     if task["link"]:
                         if link_problem(task["link"], task["category"]):
                             # Shown as text, never as a button: the student checks it before visiting.
@@ -987,6 +1013,12 @@ with tasks_tab:
                                 st.rerun()
                 with tabs[-1]:
                     # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
+                    new_course = st.text_input("Course", value=task.get("course") or "", key=f"course-{key}",
+                                               placeholder="e.g. COMS 4995 or Artificial Intelligence", max_chars=100)
+                    if st.button("Save course", key=f"save-course-{key}", disabled=new_course.strip() == (task.get("course") or "")):
+                        if set_task_course(database, task, new_course):
+                            st.rerun()
+                        st.warning("The task changed; reopen the menu.")
                     new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
                     new_category = st.selectbox(
                         "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
@@ -1050,8 +1082,8 @@ with calendar_tab:
     def cell(day: date, *, out: bool = False, limit: int = 4) -> str:
         key = day.isoformat()
         items = [
-            f"<span class='ss-cal-due{' done' if t['completed'] else ''}' title='{html.escape(t['title'])}'>"
-            f"⚑ {html.escape(t['title'])}</span>" for t in due_on.get(key, [])
+            f"<span class='ss-cal-due{' done' if t['completed'] else ''}' title='{html.escape(display_title(t))}'>"
+            f"⚑ {html.escape(display_title(t))}</span>" for t in due_on.get(key, [])
         ] + [
             f"<span class='ss-cal-block' title='{html.escape(b['title'])}'>{b['start']} {html.escape(b['title'])}</span>"
             for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
@@ -1068,7 +1100,7 @@ with calendar_tab:
             st.caption(":gray[Nothing due.]")
         for task in due_today:
             mark = "~~" if task["completed"] else ""
-            st.markdown(f"{mark}{safe(task['title'])}{mark} :gray[· {source_label(task)}]")
+            st.markdown(f"{mark}{safe(display_title(task))}{mark} :gray[· {source_label(task)}]")
         st.caption("Study plan")
         today_blocks = blocks_on.get(focus.isoformat(), [])
         if today_blocks:
