@@ -89,3 +89,10 @@ Needs `GEMINI_API_KEY` (free-tier project). Without a key the sync buttons still
 - A task-specific question is matched against saved task names even if the model requests the full task list. Numbered aliases such as HW3/Homework 3 are recognized; multiple matches list only their saved deadlines, while a course-qualified query narrows the result.
 - Chat plan replies summarize the date, start time, block count and approval impact. Unscheduled tasks and detailed task-change reasons remain available in collapsed Plan sections, leaving confirmed sessions and study preferences accessible.
 - Legacy repeated review fragments are normalized without changing task IDs, deadlines, completion states or duplicate decisions. The duplicate-warning suffix stays attached to its warning so it cannot accumulate on later updates. No database schema changes.
+
+### Clear task follow-ups and current schedule
+
+- Short chat dates such as 12-09 are parsed as month/day and removed from task titles. Partial saves explicitly name Needs details; new questions and email requests can interrupt course-number follow-ups. A bare course number resolves only if saved courses identify one department.
+- Plan shows all upcoming confirmed sessions under Current schedule, separately from the newest draft. Preferences stay at the top; long schedules scroll and secondary lists stay collapsed. Replacement requires approval and changes only the shared days; past sessions remain available separately.
+- Chat omits technical trace captions (Activity retains them), folds legacy long replies, and avoids appending plan-change warnings to every task edit. All task menus use Details, Time and Correct; reminders explain why study-time estimates do not apply.
+- No database schema, task deletion, scheduling algorithm, or automatic plan-approval changes.

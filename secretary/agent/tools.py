@@ -31,6 +31,7 @@ from secretary.agent.guardrails import (
     MONTH_DATE,
     OPENER,
     SLASH_DATE,
+    SHORT_DASH_DATE,
     CLAUSE_SPLIT,
     DOT_DATE,
     RELATIVE_DAY,
@@ -718,7 +719,7 @@ class Workflow:
 
 
 # A dotted date is removed with its "due"; a relative day only at the end, so "Tonight's reading" keeps its name.
-DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, SHORT_DASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
 
 
 # Vague or relative "when" words a student puts after a task's name ("due soon", "in two weeks", "at 11:59pm").
@@ -737,7 +738,7 @@ def chat_title(text: str) -> str:
     title = re.sub(r"[\s,]+(?:thanks|thx|pls|plz|please)[.!]*$", "", title.strip(), flags=re.I)
     for _ in range(3):  # "due at 11:59pm", then "due"
         title = re.sub(rf"[\s,]*\b{VAGUE_WHEN}[\s.!?]*$", "", title.strip(), flags=re.I)
-        title = re.sub(r"\b(?:due|by|on|before|for|at)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+        title = re.sub(r"\b(?:due|by|on|before|for|at|to)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
     title = re.sub(r"^(?:(?:please|pls|plz|yo|hey|add|create|put(?:\s+down)?|remind\s+me\s+(?:to|about|of)|"
                    r"(?:a\s+)?task(?:\s+for)?:?|a|an|the|my)\s+)+", "", title.strip(), flags=re.I)
     return " ".join(title.split()).strip(" .,:;\"'")[:160]

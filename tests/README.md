@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (363 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite (374 tests). Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
@@ -46,3 +46,4 @@ python -m unittest discover    # this suite only, from the repository root
 | `test_date_interaction.py` | Both deadline-clarification flows in `experiments/date_interaction.py`, via Streamlit AppTest. |
 
 | `test_concise_demo.py` | Focused deadline answers and ambiguity handling, stable review notes, concise plan replies with approval boundaries, and collapsed secondary plan details. |
+| `test_clear_workflow.py` | Short dashed deadlines, task-title cleanup, switching topics during a course follow-up, safe bare course numbers, consistent detail tabs, and current schedules kept visible through draft creation, rejection and replacement. |

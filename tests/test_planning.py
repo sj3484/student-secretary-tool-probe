@@ -295,7 +295,7 @@ class ConflictTest(unittest.TestCase):
         self.assertEqual(turn.report["updated"], 1)
         self.assertIsNone(turn.plan)
         self.assertEqual(latest_plan(self.database)["id"], self.confirmed)
-        self.assertIn("Plan conflict:", turn.text)
+        self.assertIn("Tasks changed.", turn.text)
         self.assertNotIn("build_plan", [e["tool"] for e in turn.events])
         turn = run_turn("Please revise my plan.", self.database, model=planner())
         revision = turn.plan
@@ -323,7 +323,7 @@ class ConflictTest(unittest.TestCase):
     def test_new_deadline_inside_the_plan_is_explained(self):
         synced = self.sync(("sample-new", "Quiz notice", "Statistics Quiz Prep is due 2026-12-06."))
         self.assertIsNone(synced.plan)
-        self.assertIn("Plan conflict:", synced.text)
+        self.assertIn("Tasks changed.", synced.text)
         self.assertTrue(any(r.startswith("New deadline:") for c in synced.workflow.conflicts for r in c["reasons"]))
         turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["because"], [
@@ -338,7 +338,7 @@ class ConflictTest(unittest.TestCase):
         update_task_due(self.database, algebra, date(2026, 12, 5))
         turn = run_turn("Check whether my plan still works.", self.database, model=planner())
         self.assertIsNone(turn.plan)
-        self.assertIn("Plan conflict:", turn.text)
+        self.assertIn("Tasks changed.", turn.text)
         self.assertEqual(latest_plan(self.database)["id"], self.confirmed)
         turn = run_turn("Please revise my plan.", self.database, model=planner())
         self.assertEqual(turn.plan["status"], "draft")

@@ -122,13 +122,14 @@ class ConciseDemoTest(unittest.TestCase):
         self.seed()
         first = make_plan(self.database, "tomorrow", 30, "10:00")
         resolve_plan(self.database, first["plan_id"], approve=True)
+        make_plan(self.database, "tomorrow", 30, "11:00")
         with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}):
             app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
             self.assertFalse(app.exception)
             details = next(e for e in app.expander if e.label.startswith("Not scheduled ("))
             self.assertFalse(details.proto.expanded)
             self.assertTrue(any(e.label == "Study preferences" for e in app.expander))
-            self.assertTrue(any(e.label.startswith("Confirmed sessions") for e in app.expander))
+            self.assertIn("**Current schedule**", [m.value for m in app.markdown])
 
     def test_a_short_deadline_answer_keeps_a_review_indicator(self):
         self.seed()

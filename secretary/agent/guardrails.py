@@ -12,6 +12,7 @@ ISO_DATE = r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 MONTH_DATE = r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"
 SLASH_DATE = r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?![\d/])"
+SHORT_DASH_DATE = r"(?<![\d-])(\d{1,2})-(\d{1,2})(?![\d-])"
 DAY_MONTH_DATE = r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(MONTHS) + r")[a-z]*\.?(?:,?\s+(\d{4}))?\b"
 # "the 10th": that day of this month, or of next month once it has passed.
 ORDINAL_DAY = r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:" + "|".join(MONTHS) + r"))"
@@ -178,7 +179,7 @@ def retracted(text: str) -> bool:
     return bool(RETRACTION.search(" ".join(text.split())))
 
 
-DATE_ANY = (rf"(?:{ISO_DATE}(?:T\d{{2}}:\d{{2}})?|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|"
+DATE_ANY = (rf"(?:{ISO_DATE}(?:T\d{{2}}:\d{{2}})?|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|{SHORT_DASH_DATE}|"
             r"\b(?:this\s+|next\s+)?(?:" + "|".join(WEEKDAYS) + r")\b|"
             r"\b(?:(?:the\s+)?day\s+after\s+tomorrow|tomorrow|tonight|today)\b|\b\d{1,2}\.\d{1,2}\b|" + ORDINAL_DAY + ")")
 DURATION = (r"(?:\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?)\b|"
@@ -343,6 +344,8 @@ def mentioned_dates(text: str) -> set[date | None]:
         add(year, MONTHS.index(month.lower()) + 1, day)
     for month, day, year in re.findall(SLASH_DATE, text):
         add(year, month, day)
+    for month, day in re.findall(SHORT_DASH_DATE, text):
+        add(None, month, day)
     for day, month, year in re.findall(DAY_MONTH_DATE, text, re.I):
         add(year, MONTHS.index(month.lower()) + 1, day)
     for day in re.findall(ORDINAL_DAY, text, re.I):
