@@ -15,7 +15,7 @@ from secretary.config import (
     MINUTES_PER_TASK,
     STUDY_CATEGORIES,
 )
-from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes
+from secretary.processing.dedupe import answer_pair, correction_key, is_newer, split_notes, title_key
 
 Period = Literal["today", "this_week", "next_week", "this_month", "all"]
 
@@ -178,6 +178,13 @@ def save_manual_task(path: Path, title: str, due: date) -> dict:
     deadline = due.isoformat()
     source_id = f"manual:{deadline}:{title.casefold()}"
     with closing(open_tasks(path)) as connection, connection:
+        # Serialise the duplicate check with the insert across chat turns/sessions.
+        connection.execute("BEGIN IMMEDIATE")
+        existing = next((row for row in connection.execute(
+            "SELECT title, due FROM tasks WHERE due = ? AND deleted = 0", (deadline,)
+        ) if title_key(row["title"]) == title_key(title)), None)
+        if existing is not None:
+            return {"status": "already_exists", **dict(existing)}
         cursor = connection.execute(
             """
             INSERT INTO tasks (source_id, source_subject, excerpt, title, due)
