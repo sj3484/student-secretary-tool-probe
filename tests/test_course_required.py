@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from secretary.agent.secretary_agent import run_turn
-from secretary.processing.courses import course_number, email_course, missing_details
+from secretary.processing.courses import course_number, email_course, missing_details, task_course
 from secretary.storage.task_store import list_tasks
 from tests.helpers import scripted
 
@@ -38,6 +38,19 @@ class CourseNumberTest(unittest.TestCase):
         self.assertIsNone(email_course("Two classes", "COMS 4111 and STAT 4001 both have quizzes."))
         self.assertEqual(email_course("Two classes", "COMS 4111 and STAT 4001 both have quizzes.",
                                       "STAT 4001 quiz on Friday"), "STAT 4001")
+
+
+class EmailTest(unittest.TestCase):
+    def test_the_same_title_in_two_courses_is_not_a_possible_duplicate(self):
+        from secretary.pipeline import save_merged
+        from secretary.processing.email_parser import message_records
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        save_merged(database, message_records("m1", "[COMS 4995] HW3 released", "HW3 is due December 11."))
+        save_merged(database, message_records("m2", "[PHYS 1401] HW3", "HW3 is due December 15."))
+        tasks = list_tasks(database)
+        self.assertEqual(sorted((task_course(t), t["due"]) for t in tasks),
+                         [("COMS 4995", "2026-12-11"), ("PHYS 1401", "2026-12-15")])
+        self.assertFalse(any("Possible duplicate" in (t["review"] or "") for t in tasks))
 
 
 class ChatTest(unittest.TestCase):
