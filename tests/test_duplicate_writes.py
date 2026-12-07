@@ -20,24 +20,24 @@ class DuplicateWriteTest(unittest.TestCase):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
 
     def add(self, title):
-        return run_turn("Add HW 3 due 2026-12-10", self.database, model=scripted(
+        return run_turn("Add HW 3 for COMS 4995 due 2026-12-10", self.database, model=scripted(
             [("extract_action_items", {"source_id": "chat", "text": title})],
             [("upsert_task", {"candidate_id": "c1"})],
         ), extract_model=None)
 
     def test_chat_alias_does_not_create_a_second_task(self):
-        save_manual_task(self.database, "Homework 3", date(2026, 12, 10))
+        save_manual_task(self.database, "Homework 3", date(2026, 12, 10), course="COMS 4995")
         self.add("HW 3")
         self.assertEqual(len(list_tasks(self.database)), 1)
 
     def test_chat_does_not_duplicate_an_email_task(self):
-        import_records(self.database, message_records("one", "Course", "HW 3 is due 2026-12-10."))
+        import_records(self.database, message_records("one", "[COMS 4995] Course", "HW 3 is due 2026-12-10."))
         self.add("HW 3")
         self.assertEqual(len(list_tasks(self.database)), 1)
 
     def test_adding_a_completed_task_again_does_not_reopen_it(self):
         from secretary.storage.task_store import set_task_completion
-        save_manual_task(self.database, "Homework 3", date(2026, 12, 10))
+        save_manual_task(self.database, "Homework 3", date(2026, 12, 10), course="COMS 4995")
         original = list_tasks(self.database)[0]
         set_task_completion(self.database, original["source_id"], True)
         self.add("HW 3")
@@ -46,9 +46,9 @@ class DuplicateWriteTest(unittest.TestCase):
         self.assertTrue(tasks[0]["completed"])
 
     def test_manual_aliases_are_safe_across_concurrent_writers(self):
-        save_manual_task(self.database, "Homework 3", date(2026, 12, 10))
+        save_manual_task(self.database, "Homework 3", date(2026, 12, 10), course="COMS 4995")
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda title: save_manual_task(self.database, title, date(2026, 12, 10)),
+            list(pool.map(lambda title: save_manual_task(self.database, title, date(2026, 12, 10), course="COMS 4995"),
                           ["HW 3", "HW3", "Homework #3", "Homework 3"]))
         self.assertEqual(len(list_tasks(self.database)), 1)
 

@@ -7,6 +7,7 @@ Email (Gmail or the sample inbox) is the only data source. It goes through the a
 from datetime import date
 from pathlib import Path
 
+from secretary.processing.courses import prepare_task
 from secretary.processing.dedupe import apply_corrections, merge_records
 from secretary.storage.task_store import (
     add_task_note,
@@ -23,7 +24,7 @@ def save_merged(database: Path, records: list[dict]) -> int:
 
     The student's earlier title and category fixes are applied first, so a corrected task is recognized.
     """
-    records = apply_corrections(records, load_corrections(database))
+    records = [prepare_task(r) for r in apply_corrections(records, load_corrections(database))]
     saved = list_tasks(database)
     saved_ids = {task["source_id"] for task in saved}
     # Rows already saved under the same source go straight to storage, where they are skipped.
