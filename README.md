@@ -116,9 +116,9 @@ deleted task stays deleted.
 - **Sync.** **Sync Gmail** or **Sync sample inbox** (or "check my email" in
   chat). The **Last sync** panel lists each email read and what happened to it:
   added, updated, already known, no deadline found, or rejected.
-- **Questions.** "What is due this week?" The reply may only state dates that
-  `retrieve_context` returned; otherwise the app replaces it with a list built
-  from the data, and Activity shows the replacement.
+- **Questions.** "What is due this week?" The app writes the reply from the
+  tasks `retrieve_context` returned, never from the model's own text, and
+  Activity records this as "Output check replaced".
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
 - **Planning.** "I have two hours on Saturday from 10:00", "plan my week, 2

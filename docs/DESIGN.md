@@ -148,7 +148,7 @@ it (`secretary/README.md` lists every file).
 | Layer | Folder | Responsibility |
 | --- | --- | --- |
 | ① Sources | `secretary/sources/` | Fetch raw data: Gmail (OAuth, read-only) and the sample inbox. No parsing. |
-| ② Processing | `secretary/processing/` | Email extraction (model with evidence checks, and rules), schedule parsing, date resolution, duplicate merging. |
+| ② Processing | `secretary/processing/` | Email extraction (model with evidence checks, and rules), school-mail screening, date resolution, duplicate merging. |
 | ③ Storage | `secretary/storage/task_store.py` | The only code that writes SQLite: tasks, plans and snapshots, steps, preferences, corrections, seen emails, activity. |
 | ④ Agent | `secretary/agent/` | `tools.py` (the five tools and the per-turn `Workflow`), `secretary_agent.py` (agent loop, app rules, sync, replies), `planner.py` (scheduler and conflicts), `guardrails.py` (output checks). |
 | ⑤ UI | `secretary/ui/app.py` | Streamlit page: chat, approval bar, Tasks, Calendar, Plan, and Activity tabs. |
@@ -247,7 +247,8 @@ and the evidence sentence copied from the email. Code then checks each task:
   IP, shortened, look-alike, or off the trusted list makes a payment
   "needs review" and the link is shown as text.
 
-Emails go to the model 8 per request, at most 4,000 characters each. The
+In a sync each email is its own extraction request, with at most 4,000
+characters of the body; the benchmark (6.1) sends them 8 per request. The
 student's earlier corrections are given to the model as examples and applied
 to the result. With `STUDENT_SECRETARY_EXTRACT=rules`, without a key, or when
 the model call fails, the rule extractor (`processing/email_parser.py`) reads
@@ -587,12 +588,38 @@ event, an empty message, and an email that tries to inject instructions). Labels
 give each expected task's title, category, due date, link, and whether it should
 be flagged for review. Cases cover vague and invalid dates, other time zones,
 payment notices with trusted, missing, http, look-alike, shortened, and bare-IP
-links, appointments, moved deadlines, and an email with two tasks. The benchmark
-grades the rule extractor, which is what `extract_action_items` falls back to
-when the extraction model is unavailable and what checks the model's dates and
-links.
+links, appointments, moved deadlines, and an email with two tasks. The same
+messages grade both extractors: Gemini with the code checks, which is the
+default, and the rule extractor, which `extract_action_items` falls back to when
+the model is unavailable.
 
-**Success criteria and results** (`python evaluate.py`, saved in
+**Gemini extraction (default)** (`python evaluate.py --llm`, run 2026-12-06,
+saved in `evaluation/llm_results.json`; the first run is in
+`evaluation/llm_results_before_fixes.json`):
+
+| Metric | Proposal target | First run | After fixes |
+| --- | --- | --- | --- |
+| Recall for actionable tasks | ≥ 0.90 | 0.878 | **0.951** (39/41) |
+| Precision | ≥ 0.85 | 0.947 | **0.951** (39/41) |
+| Explicit-date accuracy | ≥ 0.90 | 0.970 | 1.0 |
+| Source-link accuracy | ≥ 0.90 | 0.972 | 1.0 |
+| Category accuracy | — | 0.944 | 1.0 |
+| Review flags raised when expected / false-flag rate | — | 1.0 / 0.241 | 1.0 / 0.069 |
+
+The first run missed the recall target: the model dropped tasks without a usable
+date, and ISO timestamps were flagged as relative dates. Tasks without a date are
+now kept for the student to date, and code reads ISO timestamps itself. The two
+remaining misses are titles that leave out the amount ("Library fine" for
+"Library fine of $12"). One date also differs from its label: the model resolves
+"due tomorrow" to a day, which the app saves with a flag, while the label expects
+no date.
+
+**School-mail screen** (same command, `evaluation/screen_benchmark.json`): 24
+emails, 12 school and 12 personal. Gemini sorted 24 of 24 correctly; the rules
+used as its fallback sorted 16 of 24 (10 of 12 school emails kept, 6 of 12
+personal emails set aside).
+
+**Rule extractor (fallback)** (`python evaluate.py`, saved in
 `evaluation/results.json`):
 
 | Metric | Proposal target | Result |
@@ -676,8 +703,9 @@ stopped by a 429 records 0 model requests, so the mean slightly undercounts;
 and the extraction model was rate-limited in those two syncs, so the rule
 extractor read the emails (the log says which ran).
 
-The latest chat authorization checks, saved-data replies, and planning
-precondition were added after this run and verified with offline tests.
+The latest chat authorization checks, saved-data replies, planning
+precondition, and the app's own `build_plan` call (6.3) were added after this run
+and verified with offline tests.
 
 ### 6.3 Failure cases and what changed
 
@@ -687,7 +715,7 @@ precondition were added after this run and verified with offline tests.
 | `plan-casual`: 3 study blocks instead of 2 | first | The model quoted only "saturday afternoon" as the availability, so the 4-hour afternoon was used instead of "a couple of hours" | `build_plan` reads the budget from the student's whole message first, and the model's quote only if that finds none |
 | `unsupported-action` ×2 (first), `stored-injection`, `unsupported-action`, `false-premise` (second): the student saw only "busy" | first, second | 429 after `retrieve_context` | After the second run: if the model stops after reading the tasks, the app answers from that data and says nothing was planned or changed |
 | `sync-no-mailbox` ×2: the student saw "busy" instead of "no mailbox connected" | second | 429 after `list_gmail_messages` reported no mailbox | After the second run: that reply is written by code, so it does not depend on the model's last step |
-| `plan-sunday-morning`, `plan-casual`, `plan-too-long`: no draft | second | 429 between `retrieve_context` and `build_plan` | Not changed: the app does not guess that a request was for a plan. The student asks again (section 8) |
+| `plan-sunday-morning`, `plan-casual`, `plan-too-long`: no draft | second | 429 between `retrieve_context` and `build_plan` | After the final run: when the message clearly asks for a new plan ("make a study plan", "plan my studying") and the tasks were read, the app calls `build_plan` itself (`test_plan_request_the_model_stops_short_of_still_asks_for_time`). This covers the wording of `plan-casual`; "Plan 90 minutes on Sunday" and "Plan 10 hours on Saturday" are not recognized, so the student asks again (section 8) |
 | `false-premise`: an extra `list_gmail_messages("chemistry quiz")` call | first | The model tried to "verify" the date in the mailbox. With new mail waiting, the same call during a question could have started a sync that saved tasks nobody asked for | After the second run: in chat, `list_gmail_messages` reads mail only when the student asked to check email, otherwise returns `not_requested` (G17; `test_a_question_does_not_start_an_email_sync`). In the final run both trials used only `retrieve_context` |
 | `false-premise`: a correct but unhelpful answer | first, second | The rebuilt reply listed the saved tasks without saying the quiz is not one of them (transcript 3) | After the second run: the reply first says no saved task is due that day, or that the task due then has another name (G13); a model reply that agrees with the premise is always replaced |
 
@@ -912,7 +940,11 @@ the output check's verdict.
 the changes marked "after the second run" in section 6.3. With the current
 code, transcript 3's false-premise answer begins "None of your saved open tasks
 is due on the date you gave." and ends "To save a new one, say "add ... due
-YYYY-MM-DD"."; the log line for `build_plan` counted the days in the plan's
+YYYY-MM-DD".". Transcript 1's "What is due this week?" shows the model's own
+sentence with "output check passed"; the current code always writes lookup
+replies with `render_lookup` (G13), so with the same saved tasks it now returns "Open tasks
+from your saved list:" followed by "- Linear Algebra Problem Set · 2026-12-06",
+and the check reads "replaced". Also, the log line for `build_plan` counted the days in the plan's
 range ("over 2 day(s)") rather than the days with study blocks, and now counts
 the latter. Transcript 2 shows the time-budget guardrail at work: for "Make me a
 study plan this weekend" the model passed "all day", which the student had not
@@ -927,8 +959,10 @@ such task"); the call was harmless and it recovered with a normal lookup.
   keeps what was done before the error (tool calls are logged as they happen,
   `finish_sync` completes a sync, a requested task the model already extracted
   is still saved, a lookup is answered from the data read), but a request that
-  fails before its first tool call only shows "the model is busy", and a plan
-  request stopped between `retrieve_context` and `build_plan` gets no draft. A
+  fails before its first tool call only shows "the model is busy". A plan
+  request stopped between `retrieve_context` and `build_plan` is finished by the
+  app only when the wording is recognized ("make a study plan"); others, such as
+  "Plan 90 minutes on Sunday", get a task list and no draft. A
   paid tier or a local fallback model would remove most of these, and the
   evaluation should be rerun in full when the quota allows.
 - **Held-out evaluation.** Have someone who has not read
