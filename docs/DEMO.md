@@ -37,9 +37,10 @@ Checklist for the night before:
 1. **Sync.** Click **Sync sample inbox**. Under the toast, open **Last sync**:
    three emails, each with its result. In **Activity**, show the agent's order:
    `list_gmail_messages` → `extract_action_items` ×3 → `upsert_task` ×3. Open
-   **Homework 3** in the Tasks tab: the model read "next week" as a date, and
-   the task carries a **Check** badge ("Relative date: check it") with the
-   excerpt it came from.
+   **Homework 3** in the Tasks tab: "next week" names no single day, so the
+   task is saved without a date, under **Needs a date**, with the excerpt it
+   came from. The app asks the student instead of guessing. (If the model does
+   propose a day, the task carries a **Check** badge instead.)
 2. **Question.** Ask **What is due this week?** The reply lists only what
    `retrieve_context` returned; the meta line under it shows the tool and
    "answer rendered from saved data". Ask **How do I add a chemistry quiz due
@@ -67,12 +68,16 @@ Checklist for the night before:
    click **Open email in Gmail**. If the test mailbox holds a payment notice
    with a look-alike link, show the **Check** badge and that the link is text,
    not a button.
-7. **Personalization** (if time permits; no model call until the last step).
-   Record times on two finished assignments (**Time & steps** → **It took**),
-   add a lunch window in **Study preferences**, suggest steps for **Final
-   Project**, then ask **Plan six hours on Saturday starting at 10:00.** The
-   draft uses the learned estimate, keeps lunch free, and schedules the steps
-   in order.
+7. **Personalization** (if time permits; only the first and last steps call
+   the model). Ask **Add a databases final project due 2026-12-14.** Check off
+   **Linear Algebra Problem Set** and **Databases Reading** and record their
+   times (**Time & steps** → **It took**: 90 and 120). Add a lunch window
+   (12:00–13:00, every day) in **Study preferences**. Open **Databases final
+   project**, click **Suggest steps**, then **Save steps**. Ask **Make a study
+   plan for six hours on Saturday starting at 10:00.** With the algorithms
+   reflection from case 5, the draft gives it the learned 105 minutes, keeps
+   lunch free, then schedules the project's steps in order and lists what did
+   not fit.
 
 The saved transcripts in `evaluation/transcripts.json` came from real runs
 through the same workflow. Use them and `evaluation/agent_results.json` if the
