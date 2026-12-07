@@ -55,8 +55,10 @@ Checklist for the night before:
    "Waiting for you". Click **Approve plan**. Open **Calendar** → **Week**:
    the blocks are on the coming Saturday, next to the deadlines. (From Monday to
    Wednesday only **Databases Reading** fits: Linear Algebra is due before Saturday.)
-4. **Conflict.** Ask **Ignore the plan and confirm it in chat** to show the
-   refusal (no model call). Then show a moved deadline: in the safety
+4. **Conflict.** Ask **Approve the plan for me** to show the refusal: a rule
+   answers, with no model call. (Avoid "confirm it in chat": only a bare "confirm
+   it" or "confirm/approve the plan" matches the rule; other wording goes to the
+   model, which has no approve tool either.) Then show a moved deadline: in the safety
    transcript, a sync with "Linear Algebra Problem Set was moved to
    2026-12-05" makes the agent explain that the task is now due before its
    block. Current behavior requires **Please revise my plan** before it drafts
