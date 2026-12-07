@@ -66,7 +66,17 @@ from secretary.processing.email_parser import (
 )
 from secretary.processing.llm_extractor import extract_with_model, normalize, title_in
 from secretary.sources.sample_inbox import SAMPLE_INBOX
-from secretary.processing.courses import chat_course, course_key, display_title, identity, numbered, task_course
+from secretary.processing.courses import (
+    chat_course,
+    course_key,
+    course_number,
+    display_title,
+    email_course,
+    missing_details,
+    identity,
+    numbered,
+    task_course,
+)
 from secretary.storage.task_store import (
     Period,
     add_task_note,
@@ -315,6 +325,9 @@ class Workflow:
                         "source_received": self.received.get(message_id)} for record in records]
         # Memory: the student's earlier corrections are applied before anything is saved.
         records = apply_corrections(records, corrections)
+        # The course number, from the subject or the email's text; without one the task waits under Needs details.
+        records = [{**record, "course": record.get("course") or email_course(subject, body, record.get("excerpt"))}
+                   for record in records]
         records += self.cancellations(source_id, subject, body, records)
         with self.lock:
             shown = []
@@ -431,18 +444,20 @@ class Workflow:
         if isinstance(same, dict):  # The course decides which task it is: ask.
             return same
         if record["due"] is None:
-            # Saved under "Needs a date"; a bare date in the next message fills it in.
+            # Saved under "Needs details"; a bare date in the next message fills it in.
             if same:
                 return {"status": "already_exists", "title": display_title(same[0]), "due": same[0]["due"]}
             self.ask_due_date(asked)
             try:
-                return {**save_manual_task(self.database, record["title"], None, course), "title": shown, "asked": asked}
+                saved = save_manual_task(self.database, record["title"], None, course)
             except ValueError:
                 return {"status": "needs_title"}
+            return self.ask_course_number({**saved, "title": shown, "asked": asked}, record["title"], course, None)
         waiting = next((t for t in same if t["due"] is None), None)
         if waiting:  # A task waiting for a date gets this one.
             update_task_due(self.database, waiting, date.fromisoformat(record["due"]))
-            return {"status": "updated", "title": display_title(waiting), "due": record["due"]}
+            return self.ask_course_number({"status": "updated", "title": display_title(waiting), "due": record["due"]},
+                                          waiting["title"], task_course(waiting), record["due"])
         exact = next((t for t in same if t["due"] == record["due"]), None)
         if exact:  # "HW3" after "Homework 3" on the same date: keep the saved one.
             return {"status": "already_exists", "title": display_title(exact), "due": exact["due"]}
@@ -452,15 +467,31 @@ class Workflow:
             saved = save_manual_task(self.database, record["title"], date.fromisoformat(record["due"]), course)
         except ValueError:
             return {"status": "needs_title"}
-        return {**saved, "title": shown} if saved["status"] == "created" else saved
+        if saved["status"] != "created":
+            return saved
+        return self.ask_course_number({**saved, "title": shown}, record["title"], course, record["due"])
+
+    def ask_course_number(self, outcome: dict, title: str, course: str | None, due: str | None) -> dict:
+        """A saved chat task without a course number waits under Needs details. A pending question (its date,
+        or another task's) goes first; the course number is asked once nothing else is."""
+        if course_number(course):
+            return outcome
+        saved = next((t for t in list_tasks(self.database, include_completed=False)
+                      if t["title"] == title and t["due"] == due and course_key(task_course(t)) == course_key(course)), None)
+        if saved is None:
+            return outcome
+        question = {"kind": "course", "title": display_title(saved), "due": due, "course": course,
+                    "choices": [], "task_id": saved["source_id"]}
+        if not self.clarify:
+            self.clarify = question
+        return {**outcome, "needs": missing_details(saved), "number_question": question}
 
     def same_task(self, record: dict) -> list[dict] | dict:
         """The saved open tasks this chat task is, by course and title (docs: secretary/processing/courses.py).
 
-        Same course and title: the same task, whatever the date. Two known courses: different tasks. One
-        course known and the other not: a question for the student (returned as a needs_course outcome),
-        unless they already answered it this turn (`course_choice`). A title without a number ("Reading")
-        repeats, so it is the same task only on the same date or while the saved one has no date."""
+        A known course and title identify the task. An omitted course needs clarification when any matching
+        task has a course, even if another match has no course. A title without a number ("Reading") repeats,
+        so it matches only on the same date or while the saved one has no date."""
         course, work = identity(record)
         named = [t for t in list_tasks(self.database, include_completed=False) if identity(t)[1] == work]
         if not numbered(work) and record["due"] is not None:
@@ -474,10 +505,11 @@ class Workflow:
             return chosen
         same = [t for t in named if identity(t)[0] == course]
         unsure = [t for t in named if bool(identity(t)[0]) != bool(course)]
-        if same or not unsure:
+        if not unsure or (course and same):
             return same
+        options = unsure if course else named
         choices = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]}
-                   for t in unsure]
+                   for t in options]
         if not (self.clarify and self.clarify.get("kind") == "course"):
             self.clarify = {"kind": "course", "title": record["title"], "due": record["due"],
                             "course": record.get("course"), "choices": choices}
@@ -486,7 +518,7 @@ class Workflow:
     def ask_due_date(self, title: str) -> None:
         """Ask for this task's date; with several in one message, the next ones wait in a queue."""
         if self.clarify and self.clarify.get("kind") == "course":
-            return  # One question at a time: the course first; the task waits under Needs a date.
+            return  # One question at a time: the course first; the task waits under Needs details.
         if self.clarify and self.clarify.get("kind") == "due_date":
             if title != self.clarify["title"] and title not in self.clarify.get("queue", []):
                 self.clarify["queue"] = [*self.clarify.get("queue", []), title]
@@ -730,7 +762,7 @@ def finish_sync(workflow: Workflow) -> None:
     still handled. The calls are logged as made by the app.
     """
     workflow.driver = "app"
-    if not workflow.listed and not workflow.personal and workflow.mailbox is not None:
+    if not workflow.mail_checked and workflow.mailbox is not None:
         workflow.list_gmail_messages("", MAX_LIST)
     for source_id in list(workflow.listed):
         workflow.extract_action_items("", source_id)

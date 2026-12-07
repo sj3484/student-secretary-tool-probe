@@ -108,6 +108,13 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(again["messages"], [])
         self.assertEqual(gmail.downloaded, [])
 
+    def test_an_empty_agent_check_does_not_list_the_mailbox_again(self):
+        gmail = FakeGmail({})
+        turn = sync_gmail_session(gmail.session, self.database, self.account, after=NOW - 7 * DAY, now=NOW,
+                                  model=scripted([("list_gmail_messages", {})]), extract_model=None)
+        self.assertEqual(turn.report["messages"], [])
+        self.assertEqual(len(gmail.queries), 1)
+
     def test_repeat_and_moved_notices_are_reported_as_such(self):
         self.check(FakeGmail({"a": ("Course", "Lab 6 is due December 9.")}))
         report = self.check(FakeGmail({
@@ -215,6 +222,14 @@ class ScreenTest(unittest.TestCase):
         with patch("secretary.sources.gmail.read_messages") as read:
             at.run()
         read.assert_not_called()
+
+    def test_sync_gmail_button_checks_an_empty_inbox_without_an_agent_round_trip(self):
+        at = self.page()
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=scripted()) as chat_model:
+            read = self.click(at, "Sync Gmail", [])
+        chat_model.assert_not_called()
+        read.assert_called_once()
+        self.assertTrue(any(t.value == "No new emails" for t in at.toast))
 
     def test_manual_date_remains_available_and_sync_continues_its_range(self):
         from datetime import date, datetime, timedelta

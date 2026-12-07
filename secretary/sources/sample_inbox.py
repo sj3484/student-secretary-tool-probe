@@ -19,9 +19,9 @@ BODY = (
 SAMPLE_INBOX = (
     (
         "sample-algebra",
-        "Linear Algebra course announcement",
+        "[MATH 2010] Linear Algebra course announcement",
         f"Linear Algebra Problem Set is due {ALGEBRA_DUE}.",
     ),
     ("sample-homework", SUBJECT, BODY),
-    ("sample-reading", "Databases course announcement", f"Databases Reading is due {READING_DUE}."),
+    ("sample-reading", "[COMS 4111] Databases course announcement", f"Databases Reading is due {READING_DUE}."),
 )

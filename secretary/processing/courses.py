@@ -135,3 +135,36 @@ def display_title(task: dict) -> str:
     if not course or course_key(course) in course_key(title):
         return title
     return f"{course} · {title}"
+
+
+# Words before a 4-digit number that are not departments ("due 2026", "Fall 2026", "by 2359").
+NOT_DEPARTMENTS = {"DUE", "BY", "ON", "IN", "OF", "AT", "THE", "FOR", "FROM", "UNTIL", "TO", "AND", "YEAR", "TERM",
+                   "SUMMER", "WINTER", "CLASS", "COURSE", "SPRNG", "FALL", "SPRING", "SEM", "VER", "VERSION"}
+
+
+def course_number(value: str | None) -> str | None:
+    """The course label if it is a course number ("COMS 4995", "STAT 4001"), else None ("Algebra")."""
+    value = clean_course(value)
+    match = re.fullmatch(COURSE_CODE, value or "", re.I)
+    return value if match and match[1].upper() not in NOT_COURSES | NOT_DEPARTMENTS else None
+
+
+def missing_details(task: dict) -> list[str]:
+    """What a task still needs before it counts as saved: a course number and a due date.
+
+    A task missing either waits under Needs details until the student fills it in."""
+    missing = [] if course_number(task_course(task)) else ["course number"]
+    return missing + ([] if task.get("due") else ["due date"])
+
+
+def email_course(subject: str | None, body: str | None, excerpt: str | None = None) -> str | None:
+    """The course number of an email task: the subject's, else its own sentence's, else the only one in the body."""
+    if code := course_number(subject_course(subject)):
+        return code
+    for text in (excerpt, body):
+        # Case-sensitive here: in running text a course number is written in capitals ("COMS 4995"), and
+        # "due 2026" or "Room 2026" must not count.
+        codes = {course_number(m[0]) for m in re.finditer(COURSE_CODE, text or "")} - {None}
+        if len(codes) == 1:
+            return codes.pop()
+    return None

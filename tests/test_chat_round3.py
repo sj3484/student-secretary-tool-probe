@@ -1,8 +1,10 @@
 """The ten chat cases from team testing on 2026-12-07, one test (or more) each. The tests fix today at
 Friday 2026-12-04, 08:00."""
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from secretary.agent.guardrails import due_for, retracted
 from secretary.agent.planner import day_budgets, make_plan, revise_plan
@@ -39,7 +41,10 @@ class AddTest(unittest.TestCase):
     def test_each_task_keeps_its_own_date(self):
         turn = run_turn("Add HW due Dec 9 and Quiz due Dec 11", self.database, model=add("HW", "Quiz"))
         self.assertEqual(saved(self.database), [("HW", "2026-12-09"), ("Quiz", "2026-12-11")])
-        self.assertEqual(turn.text, "Added: HW, due 2026-12-09. Added: Quiz, due 2026-12-11.")
+        # Without a course number each waits under Needs details, and the first one's number is asked.
+        self.assertTrue(turn.text.startswith("Added: HW, due 2026-12-09. It waits under Needs details"))
+        self.assertIn("Added: Quiz, due 2026-12-11.", turn.text)
+        self.assertIn("What is the course number for HW?", turn.text)
 
     def test_clauses_share_a_later_date_but_never_an_earlier_one(self):
         self.assertEqual(str(due_for("HW", "Add HW and Quiz due Dec 11")), "2026-12-11")
@@ -91,21 +96,23 @@ class AddTest(unittest.TestCase):
     def test_never_mind_leaves_the_task_waiting(self):
         run_turn("Add an essay", self.database, model=add("essay"))
         turn = run_turn("never mind", self.database, pending_title="Essay", model=None)
-        self.assertIn("stays under Needs a date", turn.text)
+        self.assertIn("stays under Needs details", turn.text)
         self.assertIsNone(turn.clarify)
 
     # 5
     def test_each_missing_date_is_asked_in_turn(self):
         first = run_turn("Add HW and Quiz", self.database, model=add("HW", "Quiz"))
         self.assertEqual(first.clarify, {"kind": "due_date", "title": "HW", "queue": ["Quiz"]})
-        self.assertIn("Added HW and Quiz under Needs a date. What is the due date for HW?", first.text)
+        self.assertIn("Added: HW. It waits under Needs details until it has a course number and a due date.", first.text)
+        self.assertIn("What is the due date for HW?", first.text)
         bad = run_turn("Feb 30", self.database, pending_title="HW", pending_queue=["Quiz"], model=None)
         self.assertEqual(bad.clarify, {"kind": "due_date", "title": "HW", "queue": ["Quiz"]})
         second = run_turn("Dec 9", self.database, pending_title="HW", pending_queue=["Quiz"], model=None)
         self.assertEqual(second.clarify, {"kind": "due_date", "title": "Quiz"})
         self.assertIn("What is the due date for Quiz?", second.text)
         third = run_turn("Dec 11", self.database, pending_title="Quiz", pending_queue=[], model=None)
-        self.assertIsNone(third.clarify)
+        # Dates done; without a course number each still waits under Needs details, and Quiz's number is asked.
+        self.assertEqual((third.clarify["kind"], third.clarify["title"]), ("course", "Quiz"))
         self.assertEqual(saved(self.database), [("HW", "2026-12-09"), ("Quiz", "2026-12-11")])
 
 
@@ -121,10 +128,30 @@ class LookupTest(unittest.TestCase):
         turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
         self.assertTrue(turn.text.startswith("You have 2 open tasks (1 without a due date):"))
 
+    def test_an_off_topic_request_gets_help_instead_of_the_task_list(self):
+        for model in (lookup(), scripted(text="Here's the weather forecast.")):
+            with self.subTest(model=model):
+                turn = run_turn("What's the weather tomorrow?", self.database, model=model)
+                self.assertTrue(turn.text.startswith("I can’t help with that request in Student Secretary."))
+                self.assertIn("check deadlines, add a task, or make a study plan", turn.text)
+                self.assertNotIn("Databases Reading", turn.text)
+
+    def test_open_tasks_and_counts_exclude_overdue_tasks(self):
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-10T09:00"}):
+            turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
+            overdue = run_turn("What tasks are overdue?", self.database, model=lookup())
+        self.assertTrue(turn.text.startswith("You have 1 open task (1 without a due date):"))
+        self.assertNotIn("Databases Reading", turn.text)
+        self.assertIn("Homework 3", turn.text)
+        self.assertIn("Databases Reading · 2026-12-09", overdue.text)
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-09T09:00"}):
+            today = run_turn("List my open tasks", self.database, model=lookup())
+        self.assertIn("Databases Reading · 2026-12-09", today.text)
+
     # 7
     def test_one_day(self):
         turn = run_turn("Which tasks are due Dec 9?", self.database, model=lookup())
-        self.assertEqual(turn.text, "Due 2026-12-09:\n- Databases Reading · 2026-12-09")
+        self.assertEqual(turn.text, "Due 2026-12-09:\n- COMS 4111 · Databases Reading · 2026-12-09")
         # A day with nothing due keeps the full answer, which says so first.
         empty = run_turn("Which tasks are due Dec 10?", self.database, model=lookup())
         self.assertIn("None of your saved open tasks is due on the date you gave.", empty.text)
@@ -132,7 +159,7 @@ class LookupTest(unittest.TestCase):
     # 8
     def test_completed(self):
         turn = run_turn("Show completed tasks", self.database, model=lookup())
-        self.assertEqual(turn.text, "Completed tasks:\n- Linear Algebra Problem Set · 2026-12-06")
+        self.assertEqual(turn.text, "Completed tasks:\n- MATH 2010 · Linear Algebra Problem Set · 2026-12-06")
         still = run_turn("What is not done yet?", self.database, model=lookup())
         self.assertIn("Open tasks", still.text)
 

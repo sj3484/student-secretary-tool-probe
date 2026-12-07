@@ -36,6 +36,17 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
                "October", "November", "December")
 
 
+def resolve_weekday(today: date, weekday: int, modifier: str = "") -> date:
+    """Resolve calendar weeks (Monday–Sunday) or the nearest occurrence of a bare weekday."""
+    offset = weekday - today.weekday()
+    if modifier == "this":
+        return today + timedelta(days=offset)
+    if modifier == "next":
+        return today + timedelta(days=offset + 7)
+    upcoming = offset % 7
+    return today + timedelta(days=upcoming - 7 if modifier == "last" else upcoming)
+
+
 def day_name(day: date, short: bool = True) -> str:
     """English weekday name; strftime("%a") follows the computer's locale and can print another language."""
     name = DAY_NAMES[day.weekday()]

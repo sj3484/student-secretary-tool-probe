@@ -152,7 +152,7 @@ class ScreenTest(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.database = Path(folder) / "tasks.sqlite3"
         self.enterContext(patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}))
-        save_merged(self.database, message_records("m1", "Course", "Final Project is due December 14."))
+        save_merged(self.database, message_records("m1", "[COMS 4995] Course", "Final Project is due December 14."))
         self.source_id = list_tasks(self.database)[0]["source_id"]
 
     def test_time_is_shown_and_saved_from_the_task_menu(self):

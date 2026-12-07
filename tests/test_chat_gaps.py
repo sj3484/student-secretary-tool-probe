@@ -62,7 +62,7 @@ class UndatedTaskTest(unittest.TestCase):
         turn = run_turn("Add an essay", self.database, model=add("essay"))
         self.assertEqual(turn.outcomes[0]["status"], "created")
         self.assertEqual(turn.clarify, {"kind": "due_date", "title": "Essay"})
-        self.assertIn("Needs a date", turn.text)
+        self.assertIn("Needs details", turn.text)
         self.assertEqual([(t["title"], t["due"]) for t in list_tasks(self.database)], [("Essay", None)])
 
     def test_adding_it_again_does_not_duplicate(self):

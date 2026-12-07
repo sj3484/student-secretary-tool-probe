@@ -23,7 +23,7 @@ from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
 from secretary.models import model_label
 from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
-from secretary.processing.courses import clean_course, course_key, display_title, task_course
+from secretary.processing.courses import clean_course, course_key, course_number, display_title, missing_details, task_course
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
@@ -195,7 +195,7 @@ SUGGESTIONS = [
     "List my assignments and due dates",
     "What is due this week?",
     "Plan 2 hours a day this week",
-    "Add a quiz due 2026-12-11",
+    "Add COMS 4995 quiz due 2026-12-11",
     "Check my email for new deadlines",
 ]
 CATEGORY_BADGES = {
@@ -292,8 +292,8 @@ def relative_due(value: str) -> str:
 def task_section(task: dict) -> str:
     if task["completed"]:
         return "Done"
-    if not task["due"]:
-        return "Needs a date"
+    if missing_details(task):
+        return "Needs details"  # on its own tab, not in the task list
     if task["due"] < current_date().isoformat():
         return "Overdue"
     if task["due"] <= (current_date() + timedelta(days=7)).isoformat():
@@ -306,7 +306,6 @@ SECTIONS = {
     "Overdue": "#E03131",
     "Next 7 days": "#3B5BDB",
     "Later": "#5C7CFA",
-    "Needs a date": "#E8590C",
     "Done": "#2B8A3E",
 }
 
@@ -389,7 +388,7 @@ def start_gmail_check(account: str, *, automatic: bool = False) -> None:
 
 
 def run_gmail_check(account: str, after: int) -> None:
-    """Sync Gmail: the agent lists new course emails, extracts their tasks, and saves them."""
+    """Run the fixed Gmail sync workflow and display the result."""
     try:
         with st.spinner("Syncing Gmail: listing new course emails, extracting tasks, saving…"):
             turn = sync_gmail(st.session_state["gmail_credentials"], database, account, after=after, now=int(time.time()))
@@ -414,7 +413,7 @@ def run_sample_sync() -> None:
 def after_sync(turn, heading: str) -> None:
     """Show what a sync did: the per-email report, the activity log, and any plan revision to approve."""
     st.session_state["gmail_report" if heading.endswith("Gmail") else "sample_report"] = turn.report
-    record(database, turn, heading + (" · agent" if turn.model_requests else " · app (no model)"))
+    record(database, turn, heading + (" · agent" if turn.model_requests else " · app"))
     if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
         if turn.plan and turn.plan.get("status") == "draft":
@@ -703,6 +702,10 @@ with st.container(key="card-sources"):
 
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
+# A task without a course number or a due date waits on the Needs details tab: it is not in the task list,
+# the calendar, the reminders, or the counts until the student fills it in.
+uncertain = [task for task in all_tasks if not task["completed"] and missing_details(task)]
+all_tasks = [task for task in all_tasks if task["completed"] or not missing_details(task)]
 open_tasks = [task for task in all_tasks if not task["completed"]]
 preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
@@ -714,7 +717,7 @@ week = {task["source_id"] for task in list_tasks(database, "this_week", include_
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
     ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#FA5252"),
-    ("Need a date", sum(not task["due"] for task in open_tasks), "#FD7E14"),
+    ("Needs details", len(uncertain), "#FD7E14"),
     ("Completed", len(all_tasks) - len(open_tasks), "#12B886"),
 ]
 st.html(
@@ -757,6 +760,8 @@ with chat_col, st.container(key="card-chat"):
     placeholder = (
         "Reply with the due date, for example 2026-12-13"
         if st.session_state.get("pending_title")
+        else "Reply with the course number, for example COMS 4995"
+        if (st.session_state.get("pending_course") or {}).get("task_id")
         else "Reply with the course, or new"
         if st.session_state.get("pending_course")
         else "Ask about deadlines, add a task, or plan study time"
@@ -816,15 +821,18 @@ with chat_col, st.container(key="card-chat"):
 
 # Side panel
 with side_col, st.container(key="card-side"):
-    tasks_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
-        ["Tasks", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
+    tasks_tab, needs_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
+        ["Tasks", f"Needs details ({len(uncertain)})", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
     )
 
 with tasks_tab:
     view = st.segmented_control(
         "View", list(PERIODS), default="All", key="view", label_visibility="collapsed"
     )
-    tasks = list_tasks(database, PERIODS[view or "All"])
+    tasks = [task for task in list_tasks(database, PERIODS[view or "All"]) if task["completed"] or not missing_details(task)]
+    if uncertain:
+        st.caption(f":orange[{len(uncertain)} task{'s' if len(uncertain) != 1 else ''} wait{'s' if len(uncertain) == 1 else ''} "
+                   "under Needs details for a course number or a due date.]")
     if not tasks:
         st.caption("No tasks yet. Sync Gmail or the sample inbox, or add one in chat.")
     else:
@@ -1015,6 +1023,52 @@ def block_lines(blocks: list[dict], default_day: str) -> None:
 
 
 # Daily / weekly / monthly views: deadlines from Tasks and blocks from confirmed plans.
+with needs_tab:
+    # Tasks saved without a course number (COMS 4995) or a due date wait here until the student fills them in.
+    if not uncertain:
+        st.caption("Nothing waiting. A task without a course number or a due date shows up here.")
+    for task in uncertain:
+        key = task["source_id"]
+        with st.container(border=True, key=f"needs-{key}"):
+            st.markdown(f"**{safe(display_title(task))}**")
+            st.caption(f"{safe(source_label(task))} · needs a {' and a '.join(missing_details(task))}")
+            if task.get("excerpt") and task["source_subject"] != "Manual entry":
+                st.caption(f"“{safe(task['excerpt'][:200])}”")
+            if task["review"]:  # a date question, a suspicious link: read it before filling the task in
+                st.warning(task["review"], icon=":material/flag:")
+            if task["link"]:  # as text, never a button, until the task is filled in and checked
+                st.caption("Link in the email (not opened by the app):")
+                st.code(task["link"], language=None, wrap_lines=True)
+            number_col, due_col = st.columns(2)
+            typed_number = number_col.text_input(
+                "Course number", value=course_number(task_course(task)) or "", key=f"needs-course-{key}",
+                max_chars=20, placeholder="COMS 4995")
+            new_due = date_field("Due date", date.fromisoformat(task["due"]) if task["due"] else None,
+                                 key=f"needs-due-{key}", earliest=current_date())
+            number = course_number(typed_number)
+            if typed_number.strip() and number is None:
+                number_col.caption(":red[A course number looks like COMS 4995 or STAT 4001.]")
+            save, remove = st.columns(2)
+            changed = (number and course_key(number) != course_key(task_course(task))) or (
+                new_due and new_due.isoformat() != task["due"])
+            if save.button("Save", key=f"needs-save-{key}", type="primary", disabled=not changed, width="stretch"):
+                saved = True
+                if number and course_key(number) != course_key(task_course(task)):
+                    saved = set_task_course(database, task, number)
+                    task = {**task, "course": clean_course(number)}
+                if saved and new_due and new_due.isoformat() != task["due"]:
+                    saved = update_task_due(database, task, new_due)
+                if saved:
+                    left = missing_details({**task, "due": new_due.isoformat() if new_due else task["due"]})
+                    log(f"Needs details · {display_title(task)}" + (f" · still needs a {' and a '.join(left)}" if left
+                                                                     else " · moved to Tasks"))
+                    st.rerun()
+                st.warning("The task changed, or the same task is already saved with that course and date.")
+            if remove.button("Delete", key=f"needs-delete-{key}", width="stretch"):
+                delete_task(database, key)
+                log(f"Deleted from Needs details · {display_title(task)}")
+                st.rerun()
+
 with calendar_tab:
     scale = st.segmented_control("Range", ["Day", "Week", "Month"], default="Week", key="cal-scale",
                                  label_visibility="collapsed") or "Week"
@@ -1218,7 +1272,9 @@ with activity_tab:
     if st.session_state.get("pending_title"):
         pending.append(f"The assistant asked for the due date of “{st.session_state['pending_title']}”.")
     if st.session_state.get("pending_course"):
-        pending.append(f"The assistant asked which course “{st.session_state['pending_course']['title']}” is for.")
+        asked = st.session_state["pending_course"]
+        pending.append(f"The assistant asked for the course number of “{asked['title']}”." if asked.get("task_id")
+                       else f"The assistant asked which course “{asked['title']}” is for.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
     if pending:

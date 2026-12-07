@@ -40,8 +40,8 @@ Checklist for the night before:
 1. **Sync.** Click **Sync sample inbox**. Under the toast, open **Last sync**:
    three emails, each with its result. In **Activity**, show the agent's order:
    `list_gmail_messages` → `extract_action_items` ×3 → `upsert_task` ×3. Open
-   **Homework 3** in the Tasks tab: "next week" names no single day, so the
-   task is saved without a date, under **Needs a date**, with the excerpt it
+   **Homework 3** in the **Needs details** tab: "next week" names no single day
+   and the email has no course number, so the task waits there, with the excerpt it
    came from. The app asks the student instead of guessing. (If the model does
    propose a day, its menu shows a note to check it instead.)
 2. **Question.** Ask **What is due this week?** The reply lists only what

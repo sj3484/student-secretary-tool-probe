@@ -93,18 +93,18 @@ class TaskScreenTest(unittest.TestCase):
         return " ".join(element.proto.body for element in at.get("html"))
 
     def test_reminder_lists_due_soon_and_overdue_tasks(self):
-        save_manual_task(self.database, "Lab report", date(2026, 12, 5))  # tomorrow
-        save_manual_task(self.database, "Old essay", date(2026, 12, 1))  # overdue
+        save_manual_task(self.database, "Lab report", date(2026, 12, 5), "COMS 4995")  # tomorrow
+        save_manual_task(self.database, "Old essay", date(2026, 12, 1), "COMS 4995")  # overdue
         text = self.html(self.page())
         self.assertIn("Due soon:</b> Lab report (tomorrow)", text)
         self.assertIn("Overdue:</b> Old essay", text)
 
     def test_no_reminder_when_nothing_is_close(self):
-        save_manual_task(self.database, "Final paper", date(2026, 12, 14))
+        save_manual_task(self.database, "Final paper", date(2026, 12, 14), "COMS 4995")
         self.assertNotIn("Due soon", self.html(self.page()))
 
     def test_delete_asks_once_more_then_removes_the_task(self):
-        save_manual_task(self.database, "Lab report", date(2026, 12, 5))
+        save_manual_task(self.database, "Lab report", date(2026, 12, 5), "COMS 4995")
         source_id = list_tasks(self.database)[0]["source_id"]
         at = self.page()
         at.button(key=f"delete-{source_id}").click().run()
