@@ -23,6 +23,7 @@ from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
 from secretary.models import model_label
 from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
+from secretary.processing.courses import clean_course, course_key, display_title, task_course
 from secretary.processing.dates import day_name, month_name, short_date
 from secretary.processing.email_parser import gmail_link, link_problem
 from secretary.sources.gmail import client_config, gmail_query, revoke, sign_in
@@ -31,6 +32,7 @@ from secretary.storage.task_store import (
     PROTECTED_DAYS,
     confirmed_plans,
     correct_task,
+    set_task_course,
     delete_task,
     forget_sender_answer,
     last_gmail_check,
@@ -564,6 +566,7 @@ def run_chat(question: str) -> tuple[str, str]:
             mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
             pending_queue=st.session_state.get("pending_queue"),
+            pending_course=st.session_state.get("pending_course"),
             pending_plan=st.session_state.get("pending_plan", False),
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
@@ -589,6 +592,7 @@ def run_chat(question: str) -> tuple[str, str]:
     else:
         st.session_state.pop("pending_title", None)
         st.session_state.pop("pending_queue", None)
+    st.session_state["pending_course"] = clarify if clarify.get("kind") == "course" else None
     st.session_state["pending_plan"] = clarify.get("kind") == "availability"
     st.session_state["pending_plan_horizon"] = clarify.get("horizon")
     st.session_state["pending_plan_start"] = clarify.get("start_time")
@@ -771,6 +775,8 @@ with chat_col, st.container(key="card-chat"):
     placeholder = (
         "Reply with the due date, for example 2026-12-13"
         if st.session_state.get("pending_title")
+        else "Reply with the course, or new"
+        if st.session_state.get("pending_course")
         else "Ask about deadlines, add a task, or plan study time"
     )
     # The hint changes after a due-date question. Keep the widget identity stable
@@ -858,7 +864,7 @@ with tasks_tab:
                 on_change=toggle_task, args=(task,), label_visibility="collapsed",
             )
             # The section heading says the status; the row says how far away the deadline is.
-            title = safe(task["title"])
+            title = safe(display_title(task))
             if task["completed"]:
                 title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
             elif not task["due"]:
@@ -1014,16 +1020,33 @@ with tasks_tab:
                 with tabs[-1]:
                     # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
                     new_title = st.text_input("Title", value=task["title"], key=f"title-{key}", max_chars=160)
+                    # The course tells this task from another course's task of the same name ("HW3").
+                    course = task_course(task) or ""
+                    new_course = st.text_input("Course", value=course, key=f"course-{key}", max_chars=60,
+                                               placeholder="For example COMS 4995 or Algebra",
+                                               help="Leave empty if the task has no course.")
                     new_category = st.selectbox(
                         "Category", CATEGORIES, index=CATEGORIES.index(task["category"]), key=f"category-{key}",
                         format_func=CATEGORY_NAMES.get,
                     )
-                    changed = new_title.strip() != task["title"] or new_category != task["category"]
-                    if st.button("Save correction", key=f"correct-{key}", disabled=not changed or not new_title.strip()):
-                        if correct_task(database, task, title=new_title, category=new_category):
-                            log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})")
-                            st.rerun()
-                        st.warning("The task changed; reopen the menu and try again.")
+                    details_changed = new_title.strip() != task["title"] or new_category != task["category"]
+                    course_changed = course_key(new_course) != course_key(course)
+                    if st.button("Save correction", key=f"correct-{key}",
+                                 disabled=not (details_changed or course_changed) or not new_title.strip()):
+                        saved = True
+                        try:
+                            if details_changed:
+                                saved = correct_task(database, task, title=new_title, category=new_category)
+                            if saved and course_changed:
+                                saved = set_task_course(database, task, new_course)
+                        except ValueError as error:
+                            st.warning(str(error))
+                        else:
+                            if saved:
+                                log(f"Corrected · {task['title']} → {new_title.strip()} ({CATEGORY_NAMES[new_category]})"
+                                    + (f" · course {clean_course(new_course) or 'none'}" if course_changed else ""))
+                                st.rerun()
+                            st.warning("The task changed; reopen the menu and try again.")
                     if task["source_subject"] != "Manual entry":
                         st.caption("Future imports of this notice will use your correction.")
 
@@ -1245,6 +1268,8 @@ with activity_tab:
         pending.append(f"Plan #{waiting['id']} waits for your approval (chat or Plan tab).")
     if st.session_state.get("pending_title"):
         pending.append(f"The assistant asked for the due date of “{st.session_state['pending_title']}”.")
+    if st.session_state.get("pending_course"):
+        pending.append(f"The assistant asked which course “{st.session_state['pending_course']['title']}” is for.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
     if pending:

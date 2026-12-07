@@ -414,6 +414,13 @@ def render_lookup(lookup: dict, message: str = "") -> str:
     due Dec 11, right?"), the answer says so first instead of leaving them to notice it in a list.
     """
     lead, contradicted = premise_notes(message, lookup)
+    if name := lookup.get("ambiguous"):  # "When is HW3 due?" with HW3 saved for two courses.
+        found = [*lookup["dated"], *lookup["needs_review"]]
+        rows = [f"- {row['title']} · {row['due'] or 'no due date'}" for row in found]
+        course = next((row["course"] for row in found if row.get("course")), None)
+        example = f", for example “When is {course} {name} due?”" if course else ""
+        return "\n".join([f"Several saved tasks are named {name}:", *rows, "",
+                          f"Which course do you mean? Ask again with the course{example}"])
     if task := lookup.get("task"):
         due = f"Due {task['due']}" if task["due"] else "No due date saved"
         status = "Completed" if task["completed"] else "Open"

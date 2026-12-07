@@ -312,6 +312,29 @@ as one source). A platform sender is never remembered this way. The list is
 under Plan → Remembered senders, where an answer can be forgotten.
 A student's rename or recategorization is reused only
 for later notices from the same course or sender ("homework 3 @ coms4111").
+
+**Chat tasks and courses** (`secretary/processing/courses.py`). A task added in
+chat is identified by its course and its normalized title, for example
+"Algebra" + "homework 3". The date is not part of the identity, so a later date
+for the same homework is a date change, not a second task. A title without a
+number ("Reading") repeats, so it is also matched by date. The course comes from
+the student's words: a course code ("COMS 4995 HW3", "for coms4995"),
+capitalized words before a numbered task ("Algebra HW3"), "for <Course>", or a
+course already in use ("for algebra"). Without one, the course is unknown.
+Matching rules:
+
+- Same course, or both unknown: the same task.
+- Two different known courses: different tasks.
+- One known and the other unknown: the chat asks ("Which course is HW3 for?",
+  or "Is HW3 for COMS 4995 the saved HW3, which has no course?") and saves
+  nothing until the student answers. The answer is a course, "yes", or "new".
+
+A question about a name that several courses share ("When is HW3 due?") lists
+them and asks for the course. The course is stored in a nullable `tasks.course`
+column, which older databases gain when they are opened; existing rows are
+never rewritten. An email task shows the course its subject names until the
+student sets one under Correct, where the course can also be cleared. The email
+merge rules above still read the course from the subject.
 Before extraction, a reply's quoted history ("On …
 wrote:", "> …") is removed, so an old deadline quoted back is not saved again.
 These rules came from a live Gmail test on 2026-12-06: before them, a
@@ -822,7 +845,7 @@ failed; and dates shown in the computer's language (Chinese on the test machine)
 because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
-323 unittest tests (`python evaluate.py --tests`) run with scripted models
+336 unittest tests (`python evaluate.py --tests`) run with scripted models
 (Pydantic AI `FunctionModel`) and a fake Gmail session, with no network.
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
