@@ -656,7 +656,7 @@ def describe_plan(result: dict) -> str:
         days = len({block.get("day", result["day"]) for block in result["blocks"]})  # Days that got study time.
         because = result.get("because") or []
         span = f" over {days} days" if days > 1 else ""
-        text = f"The draft has {count} study blocks{span}. Approve or reject it below or in the Plan tab."
+        text = f"The draft has {count} study block{'s' if count != 1 else ''}{span}. Approve or reject it below or in the Plan tab."
         if because:
             text = (f"I suggest revising your confirmed plan because {'; '.join(because)}. "
                     "The current plan stays in place until you approve. ") + text
