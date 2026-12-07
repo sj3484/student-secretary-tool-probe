@@ -657,6 +657,9 @@ def seen_message_ids(path: Path, account: str) -> set[str]:
 
 
 def record_seen(path: Path, account: str, results: list[dict], checked_at: int) -> None:
+    """Record the emails a sync finished. One marked retry (the model failed and the rules read it) is left
+    out, so the next sync reads it with the model again; tasks already saved from it are not duplicated."""
+    results = [r for r in results if not r.get("retry")]
     with closing(open_tasks(path)) as connection, connection:
         connection.executemany(
             """
