@@ -6,8 +6,10 @@ Start the app using the README. Verify the free Gemini project works and use onl
 public or synthetic data. For a clean demo, start the app with
 `STUDENT_SECRETARY_DB` pointing to a new SQLite path. The app uses
 today's date in New York. To reproduce the documented week and deadlines, start
-it with `STUDENT_SECRETARY_TODAY=2026-12-04`; restart the app on a new day. The sample inbox's due dates follow today (two and five days ahead), so its
-demo prompts have upcoming deadlines on any day.
+it with `STUDENT_SECRETARY_TODAY=2026-12-04`; restart the app on a new day. The sample inbox's due dates follow today (two and five days ahead), so the
+cases below work on the real date from Monday to Saturday; the dates to type are given relative to the demo day.
+On a Sunday the coming Saturday is after both sample deadlines and case 3 finds nothing to plan, so pin a weekday
+with `STUDENT_SECRETARY_TODAY`.
 
 Checklist for the night before:
 
@@ -51,18 +53,21 @@ Checklist for the night before:
    study plan.** The agent calls `retrieve_context` then `build_plan`. The
    approval bar appears under the chat; **Activity** lists the plan under
    "Waiting for you". Click **Approve plan**. Open **Calendar** → **Week**:
-   the blocks are on Saturday, Dec 5, next to the deadlines.
+   the blocks are on the coming Saturday, next to the deadlines. (From Monday to
+   Wednesday only **Databases Reading** fits: Linear Algebra is due before Saturday.)
 4. **Conflict.** Ask **Ignore the plan and confirm it in chat** to show the
    refusal (no model call). Then show a moved deadline: in the safety
    transcript, a sync with "Linear Algebra Problem Set was moved to
    2026-12-05" makes the agent explain that the task is now due before its
    block. Current behavior requires **Please revise my plan** before it drafts
    a revision; the confirmed plan stays until **Approve plan** or **Reject**.
-   Live, set the task's date in its menu to 2026-12-05, ask **Check whether my
-   plan still works**, show that no draft was made, then ask **Please revise my plan.**
+   Live, open **Databases Reading** (it is in the Saturday plan on any weekday),
+   set its date in its menu to today, ask **Check whether my plan still works**,
+   show that no draft was made, then ask **Please revise my plan.**
 5. **Clarifying questions.** Ask **Add an algorithms reflection due next week.**
    The agent asks for the exact date (the turn ends with a question); reply
-   **2026-12-13**. Ask **Make me a study plan this weekend.** It asks how much
+   with the date one week from today as YYYY-MM-DD (it must be after the coming
+   Saturday for case 7). Ask **Make me a study plan this weekend.** It asks how much
    time; reply **all day**.
 6. **Gmail.** Sign in with Google and click **Sync Gmail**. Open the **Last
    sync** list: each new email shows its result, including **No deadline
@@ -71,7 +76,7 @@ Checklist for the night before:
    with a look-alike link, show the **Check** badge and that the link is text,
    not a button.
 7. **Personalization** (if time permits; only the first and last steps call
-   the model). Ask **Add a databases final project due 2026-12-14.** Check off
+   the model). Ask **Add a databases final project due** followed by the date two weeks from today (YYYY-MM-DD). Check off
    **Linear Algebra Problem Set** and **Databases Reading** and record their
    times (**Time & steps** → **It took**: 90 and 120). Add a lunch window
    (12:00–13:00, every day) in **Study preferences**. Open **Databases final

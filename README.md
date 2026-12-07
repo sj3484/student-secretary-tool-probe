@@ -121,7 +121,7 @@ deleted task stays deleted.
 - **Questions.** "What is due this week?" The app writes the reply from the
   tasks `retrieve_context` returned, never from the model's own text, and
   Activity records this as "Output check replaced".
-- **Adding a task.** "Add a databases assignment due 2026-12-11." With only
+- **Adding a task.** "Add a databases assignment due Friday." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
 - **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
   or "plan my week, 2 hours a day". Planning needs an explicit request; a time
