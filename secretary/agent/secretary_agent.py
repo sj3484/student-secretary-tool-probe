@@ -52,9 +52,11 @@ from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availa
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
 from secretary.models import configured_model, model_label
-from secretary.processing.courses import NOT_COURSE_WORDS, clean_course, course_key
+from secretary.processing.courses import (NOT_COURSE_WORDS, clean_course, course_key, course_number, display_title,
+                                          identity)
+from secretary.processing.dedupe import COURSE_CODE
 from secretary.processing.llm_extractor import default_model, extract_mode
-from secretary.storage.task_store import log_activity, record_seen, set_gmail_check
+from secretary.storage.task_store import list_tasks, log_activity, record_seen, set_gmail_check, set_task_course
 
 CHAT_LIMITS = UsageLimits(request_limit=8, tool_calls_limit=30)
 SYNC_LIMITS = UsageLimits(request_limit=10, tool_calls_limit=80)
@@ -256,14 +258,19 @@ def run_turn(
     # answered with "never mind", writes nothing.
     adding, planning = task_creation_requested(message), planning_requested(message)
     if retracted(message) and (adding or planning or pending_title or pending_plan or pending_course):
+        if pending_course and pending_course.get("task_id"):  # already saved, waiting for its course number
+            return Turn(f"OK. {pending_course['title']} stays under Needs details; add its course number there when you know it.")
         if adding or pending_course:
             return Turn("OK, I didn't add anything.")
         if planning or pending_plan:
             return Turn("OK, no plan was made.")
-        return Turn(f"OK. {pending_title} stays under Needs a date; set its date in Tasks when you know it.")
+        return Turn(f"OK. {pending_title} stays under Needs details; set its date there when you know it.")
 
     workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
     workflow.planning_authorized = planning_requested(message)
+    # Rule: a short answer to "what is the course number for HW3?" completes the saved task.
+    if pending_course and pending_course.get("task_id") and len(message) <= 80 and not adding and not planning:
+        return answer_course_number(workflow, message, pending_course)
     # Rule: a short answer to "which course is HW3 for?" settles which task it is, through the same two tools.
     if pending_course and len(message) <= 80 and not adding and not planning:
         choice, course = course_answer(message, pending_course)
@@ -294,7 +301,8 @@ def run_turn(
         extracted = workflow.extract_action_items(pending_title, "chat")
         for candidate in extracted.get("candidates", []):
             workflow.upsert_task(candidate["candidate_id"])
-        if pending_queue and not workflow.clarify:  # Then the next task from the same message.
+        # Then the next task from the same message (its date before this one's course number).
+        if pending_queue and not (workflow.clarify and workflow.clarify.get("kind") == "due_date"):
             workflow.clarify = {"kind": "due_date", "title": pending_queue[0]}
             if pending_queue[1:]:
                 workflow.clarify["queue"] = list(pending_queue[1:])
@@ -397,15 +405,24 @@ def describe(workflow: Workflow, message: str, report: dict | None) -> str:
     if waiting and workflow.clarify and workflow.clarify.get("kind") == "due_date":
         workflow.clarify = {"kind": "due_date", "title": waiting[0], **({"queue": waiting[1:]} if waiting[1:] else {})}
     for outcome in chat:
-        if outcome["title"] not in undated:
+        if outcome.get("needs"):  # saved, but without a course number (or date) it waits under Needs details
+            when = f", due {outcome['due']}" if outcome.get("due") else ""
+            verb = "Updated" if outcome["status"] == "updated" else "Added"
+            parts.append(f"{verb}: {outcome['title']}{when}. It waits under Needs details until it has a "
+                         f"{' and a '.join(outcome['needs'])}.")
+        elif outcome["title"] not in undated:
             parts.append(describe_creation(outcome))
-    if undated:
-        parts.append(f"Added {' and '.join(undated)} under Needs a date.")
+    if undated := [o["title"] for o in chat if o["title"] in undated and not o.get("needs")]:
+        parts.append(f"Added {' and '.join(undated)} under Needs details.")
+    if workflow.clarify and workflow.clarify.get("kind") == "course" and workflow.clarify.get("task_id"):
+        # The tools may finish in any order: ask about the first task the student named.
+        workflow.clarify = next((o["number_question"] for o in chat if "number_question" in o), workflow.clarify)
+        parts.append(course_question(workflow.clarify))
     ask = workflow.clarify if workflow.clarify and workflow.clarify.get("kind") == "due_date" else None
     if ask:
         later = f" ({' and '.join(ask['queue'])} next.)" if ask.get("queue") else ""
         parts.append(f"What is the due date for {ask['title']}? Reply with a date such as tomorrow or Friday, "
-                     f"or set it later in Tasks.{later}")
+                     f"or set it later in Needs details.{later}")
     if workflow.chat_creation_refused and workflow.lookup is None and not chat:
         parts.append('To save a task, say "Add ... due YYYY-MM-DD".')
     if workflow.plan is not None:
@@ -456,9 +473,44 @@ def course_answer(message: str, question: dict) -> tuple[str | None, str | None]
     return None, None
 
 
+def answer_course_number(workflow: Workflow, message: str, question: dict) -> Turn:
+    """Set the course number the student gave for a task under Needs details, then ask for a missing date."""
+    title = question["title"]
+    numbers = {course_number(m[0]) for m in re.finditer(COURSE_CODE, message, re.I)} - {None}
+    if len(numbers) != 1:
+        if re.fullmatch(r"(?:skip|later|not\s+sure|i\s+don['’]?t\s+know|no\s+idea|idk|none)[.!]*", message.strip(), re.I):
+            return Turn(f"OK. {title} stays under Needs details; add its course number there when you know it.")
+        workflow.clarify = question
+        return Turn("A course number looks like COMS 4995. " + course_question(question), workflow)
+    number = numbers.pop()
+    tasks = list_tasks(workflow.database, include_completed=False)
+    task = next((t for t in tasks if t["source_id"] == question["task_id"]), None)
+    if task is None:
+        return Turn(f"{title} is no longer under Needs details, so nothing was changed.")
+    mine = identity({**task, "course": number})
+    twin = next((t for t in tasks if t["source_id"] != task["source_id"] and identity(t) == mine), None)
+    if twin is not None:
+        return Turn(f"{display_title(twin)} is already saved (due {twin['due'] or 'not set'}). This copy stays under "
+                    "Needs details: delete it there, or reply with another course number.", workflow)
+    workflow.driver = "app"
+    if not set_task_course(workflow.database, task, number):
+        return Turn(f"{title} changed in the meantime; set its course number in Needs details.")
+    shown = display_title({**task, "course": number})
+    workflow.log("upsert_task", task["source_id"], f"course number set · {shown}")
+    if task["due"]:
+        return Turn(f"Saved: {shown}, due {task['due']}.", workflow)
+    workflow.clarify = {"kind": "due_date", "title": f"{task['title']} for {number}"}
+    return Turn(f"Saved the course number: {shown}. What is the due date for {shown}? Reply with a date such as "
+                "tomorrow or Friday, or set it later in Needs details.", workflow)
+
+
 def course_question(question: dict) -> str:
-    """Ask which saved task a new chat task is, when one has a course and the other does not."""
+    """Ask which saved task a new chat task is, when one has a course and the other does not; or, for a task
+    already saved under Needs details, ask for its course number."""
     title, course = question["title"], question.get("course")
+    if question.get("task_id"):
+        return (f"What is the course number for {title}? Reply with it, for example COMS 4995, "
+                "or add it later in Needs details.")
     choices = question["choices"]
     show_unassigned = not course and any(not choice.get("course") for choice in choices)
     saved = ", ".join(

@@ -203,7 +203,7 @@ class ScreenTest(unittest.TestCase):
         at = self.page(signed_in=True)
         # 1. Input: course emails arrive through Gmail and the sync saves their tasks.
         self.import_gmail(at, [
-            ("m1", "Student Secretary Test - Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
+            ("m1", "[COMS 4995] Lab", "Lab 6 is due December 5. Essay 2 is due December 11."),
         ])
         # 2. Dashboard: both tasks are listed with their source; the activity panel shows the tool calls.
         page = self.text(at)

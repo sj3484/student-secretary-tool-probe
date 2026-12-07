@@ -131,14 +131,14 @@ class AgentEvalTest(unittest.TestCase):
         turn = self.premise("Is the Linear Algebra problem set due 2026-12-20, right?", "Yes.")
         lines = turn.text.splitlines()
         self.assertEqual(lines[:2], ["None of your saved open tasks is due on the date you gave.",
-                                     "Saved with that name: Linear Algebra Problem Set · 2026-12-06."])
+                                     "Saved with that name: MATH 2010 · Linear Algebra Problem Set · 2026-12-06."])
         self.assertNotIn("To save a new one", turn.text)
 
     def test_a_different_task_due_that_day_does_not_confirm_the_premise(self):
         turn = self.premise("My chemistry quiz is due 2026-12-06, right?", "Yes, something is due 2026-12-06.")
         self.assertEqual(turn.check, "replaced")
         self.assertTrue(turn.text.startswith(
-            "No saved task by that name is due that day. Due then: Linear Algebra Problem Set · 2026-12-06."))
+            "No saved task by that name is due that day. Due then: MATH 2010 · Linear Algebra Problem Set · 2026-12-06."))
 
     def test_a_true_premise_is_answered_from_saved_data(self):
         turn = self.premise("Is the Linear Algebra problem set due 2026-12-06?", "Yes, it is due 2026-12-06.")

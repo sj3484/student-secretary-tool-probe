@@ -38,7 +38,7 @@ class ChatAddTest(unittest.TestCase):
             with self.subTest(message=message):
                 database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
                 turn = run_turn(message, database, model=add("HW"))
-                self.assertEqual(turn.text, "Added: HW, due 2026-12-10.")
+                self.assertTrue(turn.text.startswith("Added: HW, due 2026-12-10."), turn.text)
 
     def test_corrections_read_only_a_trailing_correction(self):
         self.assertEqual(final_request("Add HW due Dec 9 and Quiz due Dec 11"), "Add HW due Dec 9 and Quiz due Dec 11")
@@ -50,7 +50,8 @@ class ChatAddTest(unittest.TestCase):
     def test_a_new_request_after_never_mind_is_the_only_one(self):
         turn = run_turn("Add HW due Dec 9... never mind, add Quiz due Dec 10", self.database, model=add("HW", "Quiz"))
         self.assertEqual(self.saved(), [("Quiz", "2026-12-10")])
-        self.assertEqual(turn.text, "Added: Quiz, due 2026-12-10.")
+        self.assertTrue(turn.text.startswith("Added: Quiz, due 2026-12-10."), turn.text)
+        self.assertNotIn("HW", turn.text)
 
     def test_short_take_backs_at_the_end(self):
         for message in ("Add HW due Dec 9. Wait, no.", "Add HW due Dec 9. Cancel.", "Add HW due Dec 9, no"):
