@@ -42,7 +42,7 @@ class AddTest(unittest.TestCase):
         turn = run_turn("Add HW due Dec 9 and Quiz due Dec 11", self.database, model=add("HW", "Quiz"))
         self.assertEqual(saved(self.database), [("HW", "2026-12-09"), ("Quiz", "2026-12-11")])
         # Without a course number each waits under Needs details, and the first one's number is asked.
-        self.assertTrue(turn.text.startswith("Added: HW, due 2026-12-09. It waits under Needs details"))
+        self.assertTrue(turn.text.startswith("Added: HW, due 2026-12-09. Saved in Needs details"))
         self.assertIn("Added: Quiz, due 2026-12-11.", turn.text)
         self.assertIn("What is the course number for HW?", turn.text)
 
@@ -103,7 +103,7 @@ class AddTest(unittest.TestCase):
     def test_each_missing_date_is_asked_in_turn(self):
         first = run_turn("Add HW and Quiz", self.database, model=add("HW", "Quiz"))
         self.assertEqual(first.clarify, {"kind": "due_date", "title": "HW", "queue": ["Quiz"]})
-        self.assertIn("Added: HW. It waits under Needs details until it has a course number and a due date.", first.text)
+        self.assertIn("Added: HW. Saved in Needs details.", first.text)
         self.assertIn("What is the due date for HW?", first.text)
         bad = run_turn("Feb 30", self.database, pending_title="HW", pending_queue=["Quiz"], model=None)
         self.assertEqual(bad.clarify, {"kind": "due_date", "title": "HW", "queue": ["Quiz"]})

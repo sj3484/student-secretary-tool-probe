@@ -148,8 +148,7 @@ class CourseIdentityTest(unittest.TestCase):
         result = workflow.retrieve_context(task_id="HW3")
         self.assertEqual(result["status"], "ambiguous_task")
         self.assertEqual(render_lookup(workflow.lookup, "When is HW3 due?"),
-                         "Several saved tasks are named HW3:\n- Algebra · HW3 · 2026-12-11\n- Physics · HW3 · 2026-12-12\n\n"
-                         "Which course do you mean? Ask again with the course, for example “When is Algebra HW3 due?”")
+                         "Which HW3 do you mean?\n- Algebra · HW3 · 2026-12-11\n- Physics · HW3 · 2026-12-12")
         one = Workflow(self.database, "When is Algebra HW3 due?").retrieve_context(task_id="Algebra HW3")
         self.assertEqual((one["task"]["title"], one["task"]["due"]), ("Algebra · HW3", "2026-12-11"))
 

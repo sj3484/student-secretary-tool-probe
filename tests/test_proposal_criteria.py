@@ -222,7 +222,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual({t["title"]: t["due"] for t in list_tasks(self.database)}["Essay 2"], "2026-12-05")
         # 6. Sync explains the conflict without planning. The student explicitly requests a revision.
         self.assertEqual(latest_plan(self.database)["id"], draft["plan_id"])
-        self.assertIn("Plan conflict:", self.text(at))
+        self.assertIn("Tasks changed.", self.text(at))
         with patch("secretary.agent.secretary_agent.chat_model", return_value=scripted(
                 [("retrieve_context", {})], [("build_plan", {})])):
             at.chat_input[0].set_value("Please revise my plan.").run()

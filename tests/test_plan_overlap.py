@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from secretary.agent.planner import describe_plan, make_plan
+from secretary.agent.planner import describe_plan, make_plan, overlap_notice
 from secretary.storage.task_store import get_plan, import_records, plan_overlaps, resolve_plan
 
 
@@ -27,10 +27,12 @@ class OverlapTest(unittest.TestCase):
             "repeated": ["Homework 1"],  # Plan 1 studies it on Dec 4 too.
         }])
         text = describe_plan(tomorrow)
-        self.assertIn(f"Conflict: your confirmed plan #{self.week} already covers Sat Dec 5 (1 study block there).", text)
-        self.assertIn("its other days stay", text)
-        self.assertIn("Homework 1 on other days", text)
-        self.assertIn(f"Nothing changes until you choose: replace, or keep plan #{self.week}.", text)
+        self.assertIn("Replaces existing sessions on Sat Dec 5 only if approved", text)
+        notice = overlap_notice(tomorrow["overlaps"])
+        self.assertIn(f"Plan #{self.week}", notice)
+        self.assertIn("keep 6 other day(s)", notice)
+        self.assertIn("also appear on other days", notice)
+        self.assertIn("nothing changes before your decision", notice)
         # Nothing has changed yet.
         self.assertEqual(len(get_plan(self.database, self.week)["days"]), 7)
 
@@ -55,7 +57,7 @@ class OverlapTest(unittest.TestCase):
     def test_a_draft_covering_every_day_ends_the_old_plan(self):
         again = make_plan(self.database, "week", 120, None)
         self.assertFalse(again["overlaps"][0]["keeps_days"])
-        self.assertIn("Replacing ends plan", describe_plan(again))
+        self.assertIn("Replacing ends plan", overlap_notice(again["overlaps"]))
         resolve_plan(self.database, again["plan_id"], approve=True)
         self.assertEqual(get_plan(self.database, self.week)["status"], "superseded")
 

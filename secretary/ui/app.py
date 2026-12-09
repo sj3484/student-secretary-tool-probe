@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, replan_stale
+from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -31,6 +31,7 @@ from secretary.storage.task_store import (
     CATEGORIES,
     PROTECTED_DAYS,
     confirmed_plans,
+    normalize_task_reviews,
     correct_task,
     set_task_course,
     delete_task,
@@ -217,16 +218,18 @@ PLAN_STATUS = {
 TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
 
 
-def decision_buttons(plan: dict, prefix: str) -> None:
+def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> None:
     """Approve or reject a draft. When it shares days with a confirmed plan, say so first and make the
     choice explicit: replace those days, or keep the confirmed plan."""
     overlaps = plan_overlaps(database, plan)
     if overlaps:
-        st.warning(overlap_notice(overlaps), icon=":material/warning:")
-        others = " and ".join(f"#{o['plan_id']}" for o in overlaps)
         shared = sorted({day for o in overlaps for day in o["days"]})
+        if show_notice:
+            st.info(f"Existing sessions on {days_label(shared)} will be replaced only if you approve.")
+            with st.expander("Replacement details"):
+                st.caption(overlap_notice(overlaps))
         yes = f"Replace {days_label(shared)}" if len(shared) <= 2 else f"Replace {len(shared)} days"
-        no = f"Keep plan {others}"
+        no = "Keep current schedule"
     else:
         yes, no = "Approve plan", "Reject"
     approve, reject = st.columns(2)
@@ -244,6 +247,17 @@ def log(text: str, kind: str = "app") -> None:
 def safe(text: str) -> str:
     """Show stored titles as plain text in Markdown."""
     return re.sub(r"([\\`*_{}\[\]<>()#+\-.!|~:$])", r"\\\1", text)
+
+
+def chat_reply(text: str) -> None:
+    """Keep old verbose replies from filling the chat after upgrading the app."""
+    if len(text) <= 700:
+        st.markdown(text)
+        return
+    preview = text[:320].rsplit(" ", 1)[0].rstrip(" ,;:")
+    st.markdown(preview + "…")
+    with st.expander("Full response"):
+        st.markdown(text)
 
 
 def short_day(value: str) -> str:
@@ -700,6 +714,8 @@ with st.container(key="card-sources"):
             icon=":material/key:",
         )
 
+# Repair legacy duplicated warning fragments once; subsequent reruns leave valid notes unchanged.
+normalize_task_reviews(database)
 # At a glance (read after the imports above, so the numbers include them).
 all_tasks = list_tasks(database, "all")
 # A task without a course number or a due date waits on the Needs details tab: it is not in the task list,
@@ -757,15 +773,7 @@ with chat_col, st.container(key="card-chat"):
     st.html("<p class='ss-card-title'>Assistant</p>")
     history = st.container(height=520, border=False)
     suggestions = st.empty()
-    placeholder = (
-        "Reply with the due date, for example 2026-12-13"
-        if st.session_state.get("pending_title")
-        else "Reply with the course number, for example COMS 4995"
-        if (st.session_state.get("pending_course") or {}).get("task_id")
-        else "Reply with the course, or new"
-        if st.session_state.get("pending_course")
-        else "Ask about deadlines, add a task, or plan study time"
-    )
+    placeholder = "Ask about deadlines, add a task, or plan study time"
     # The hint changes after a due-date question. Keep the widget identity stable
     # so the next submitted reply is not discarded when Streamlit reruns the page.
     typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS, key="chat-message")
@@ -792,9 +800,10 @@ with chat_col, st.container(key="card-chat"):
             )
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
-                st.markdown(text)
-                if meta:
-                    st.caption(meta)
+                if role == "assistant":
+                    chat_reply(text)
+                else:
+                    st.markdown(text)
         if question:
             messages.append(("user", question, None))
             with st.chat_message("user", avatar=AVATARS["user"]):
@@ -802,8 +811,7 @@ with chat_col, st.container(key="card-chat"):
             with st.chat_message("assistant", avatar=AVATARS["assistant"]):
                 with st.spinner("Working…"):
                     text, meta = run_chat(question)
-                st.markdown(text)
-                st.caption(meta)
+                chat_reply(text)
             messages.append(("assistant", text, meta))
 
     waiting = latest_plan(database)
@@ -815,9 +823,8 @@ with chat_col, st.container(key="card-chat"):
             st.markdown(
                 f"**Plan #{waiting['id']} is waiting for you** · {len(waiting['blocks'])} block(s), {span}{reason}"
             )
-            for because in waiting.get("because", []):
-                st.caption(f"Why: {safe(because)}")
-            decision_buttons(waiting, "chat-")
+            st.caption("Your current schedule stays in place until you approve.")
+            decision_buttons(waiting, "chat-", show_notice=False)
 
 # Side panel
 with side_col, st.container(key="card-side"):
@@ -893,41 +900,10 @@ with tasks_tab:
                 effort = ""
             by_ai = " (AI)" if task.get("extracted_by") == "model" else ""
             body.markdown(f"{title} {kind}  \n{due} :gray[· {source_label(task)}{by_ai}{effort}]")
-            with menu.popover("", icon=":material/more_horiz:", type="tertiary"):
+            with menu.popover("", icon=":material/more_horiz:", type="tertiary"), st.container(width=480):
                 assignment = task["category"] == "assignment"
-                tabs = st.tabs(["Details", "Time", "Correct"] if assignment else ["Details", "Correct"])
+                tabs = st.tabs(["Details", "Time", "Correct"])
                 with tabs[0]:
-                    if task.get("extracted_by") == "model":
-                        st.caption("Found by the model in this sentence of the email (checked by the app):")
-                    st.caption(task["excerpt"])
-                    if task["review"]:
-                        st.warning(task["review"], icon=":material/flag:")
-                    if task.get("duplicate_of") and "Possible duplicate" in (task["review"] or ""):
-                        saved = next((t for t in all_tasks if t["source_id"] == task["duplicate_of"]), {})
-                        senders = [parseaddr(t.get("source_sender") or "")[0] or parseaddr(t.get("source_sender") or "")[1]
-                                   for t in (saved, task)]
-                        if all(senders):
-                            st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
-                        st.caption("Is this the same task as the saved one? Your answer is remembered for both "
-                                   "senders, so their later emails are not flagged again.")
-                        same_col, other_col = st.columns(2)
-                        same_col.button(
-                            "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
-                            on_click=settle_duplicate, args=(task, True),
-                        )
-                        other_col.button(
-                            "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
-                            on_click=settle_duplicate, args=(task, False),
-                        )
-                    if task["link"]:
-                        if link_problem(task["link"], task["category"]):
-                            # Shown as text, never as a button: the student checks it before visiting.
-                            st.caption("Link in the email (not opened by the app):")
-                            st.code(task["link"], language=None, wrap_lines=True)
-                        else:
-                            st.link_button("Open link from email", task["link"], icon=":material/link:")
-                    if link := source_link(task):
-                        st.link_button(link[0], link[1], icon=":material/open_in_new:")
                     current = date.fromisoformat(task["due"]) if task["due"] else None
                     new_due = date_field("Due date", current, f"due-{key}")
                     if st.button("Save date", key=f"save-{key}", type="primary", disabled=new_due is None):
@@ -935,6 +911,38 @@ with tasks_tab:
                             log(f"Deadline updated · {task['title']} · {new_due}")
                             st.rerun()
                         st.warning("The task changed or would duplicate an existing task.")
+                    with st.expander("Source details"):
+                        st.caption(f"Source: {source_label(task)}")
+                        if task["source_subject"] != "Manual entry" and task.get("excerpt"):
+                            st.caption(task["excerpt"])
+                        if task["link"]:
+                            if link_problem(task["link"], task["category"]):
+                                # Shown as text, never as a button: the student checks it before visiting.
+                                st.caption("Link in the email (not opened by the app):")
+                                st.code(task["link"], language=None, wrap_lines=True)
+                            else:
+                                st.link_button("Open link from email", task["link"], icon=":material/link:")
+                        if link := source_link(task):
+                            st.link_button(link[0], link[1], icon=":material/open_in_new:")
+                    if task["review"]:
+                        with st.expander("Needs review", expanded=False):
+                            st.warning(task["review"], icon=":material/flag:")
+                            if task.get("duplicate_of") and "Possible duplicate" in (task["review"] or ""):
+                                saved = next((t for t in all_tasks if t["source_id"] == task["duplicate_of"]), {})
+                                senders = [parseaddr(t.get("source_sender") or "")[0] or parseaddr(t.get("source_sender") or "")[1]
+                                           for t in (saved, task)]
+                                if all(senders):
+                                    st.caption(f"The saved one is from **{safe(senders[0])}**, this one from **{safe(senders[1])}**.")
+                                st.caption("Same assignment? Merge with Same task, or keep both with Different task.")
+                                same_col, other_col = st.columns(2)
+                                same_col.button(
+                                    "Same task", key=f"dup-same-{key}", icon=":material/merge:", width="stretch",
+                                    on_click=settle_duplicate, args=(task, True),
+                                )
+                                other_col.button(
+                                    "Different task", key=f"dup-other-{key}", icon=":material/call_split:", width="stretch",
+                                    on_click=settle_duplicate, args=(task, False),
+                                )
                     st.divider()
                     # Two steps, so one stray click never removes a task.
                     if st.session_state.get("confirm_delete") != key:
@@ -973,6 +981,10 @@ with tasks_tab:
                             else:
                                 log(f"Time saved · {task['title']} · estimate {own or 'auto'} · took {took or '—'}")
                                 st.rerun()
+
+                else:
+                    with tabs[1]:
+                        st.caption("This is a reminder. Study-time estimates apply to assignments.")
 
                 with tabs[-1]:
                     # Fix the title or category. For imported tasks, later imports of the same notice reuse the fix.
@@ -1159,56 +1171,6 @@ with calendar_tab:
         st.caption(f"{len(month_due)} deadline(s) in {month_name(first, False)} · {sum(t['completed'] for t in month_due)} done")
 
 with plan_tab:
-    plan = latest_plan(database)
-    if plan is None:
-        st.caption("No study plan yet. Ask in chat: “I have two hours on Saturday. Make a study plan.”")
-    else:
-        label, color = PLAN_STATUS.get(plan["status"], (plan["status"], "gray"))
-        st.badge(f"Plan #{plan['id']} · {label}", color=color)
-        days = plan.get("days") or [plan["day"]]
-        span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
-        st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
-        st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
-        for because in plan.get("because", []):
-            st.info(f"Why this revision: {because}", icon=":material/sync_problem:")
-        with st.container(border=True):
-            if not plan["blocks"]:
-                st.caption("No study blocks.")
-            block_lines(plan["blocks"], plan["day"])
-        windows = sorted({(w["label"], w["start"], w["end"]) for w in plan.get("protected", [])})
-        for label_, start_, end_ in windows:
-            st.caption(f"🔒 {safe(label_)} {start_}–{end_} kept free")
-        if plan["conflicts"]:
-            st.caption("Not scheduled")
-            for conflict in plan["conflicts"]:
-                st.caption(f"{safe(conflict['title'])} · {conflict['reason'].lower()}")
-
-        status = plan["status"]
-        if status == "draft":
-            if plan.get("replaces_plan_id"):
-                st.caption(f"Approving replaces plan #{plan['replaces_plan_id']}; it stays in force if you reject this.")
-            decision_buttons(plan, "")
-        elif status == "stale":
-            st.warning(f"These tasks changed after the draft was made: {', '.join(plan['changed_tasks'])}.")
-            if st.button("Replan", type="primary", key=f"replan-{plan['id']}", width="stretch"):
-                revised = replan_stale(database, plan["id"])
-                log(f"Replan · build_plan → {revised['status'].replace('_', ' ')}", "build_plan")
-                if revised["status"] in ("draft", "plan_changed"):
-                    st.rerun()
-                st.info(describe_plan(revised))
-
-    saved = confirmed_plans(database)
-    if saved:
-        with st.expander(f"Confirmed sessions ({len(saved)})"):
-            for session in reversed(saved):
-                st.markdown(f"**Plan #{session['id']}**")
-                for trim in session.get("trimmed", []):
-                    st.caption(f"{days_label(trim['days'])} replaced by plan #{trim['by_plan_id']}")
-                for block in sorted(session["blocks"], key=lambda b: (b.get("day", session["day"]), b["start"])):
-                    detail = f" · {safe(block['detail'])}" if block.get("detail") else ""
-                    when = short_day(block.get("day", session["day"]))
-                    st.markdown(f":gray[{when} {block['start']}–{block['end']}] {safe(block['title'])}{detail}")
-
     # Study preferences: the planner applies these instead of asking.
     with st.expander("Study preferences"):
         with st.form("preferences"):
@@ -1249,6 +1211,69 @@ with plan_tab:
                 else:
                     log(f"Preferences saved · {len(rows)} protected time(s)")
                     st.rerun()
+
+    saved = confirmed_plans(database)
+    upcoming = [{**b, "day": b.get("day", session["day"])} for session in saved for b in session["blocks"]
+                if b.get("day", session["day"]) >= current_date().isoformat()]
+    st.markdown("**Current schedule**")
+    if upcoming:
+        st.caption("Confirmed sessions · new drafts leave these unchanged until approved.")
+        with st.container(height=320 if len(upcoming) > 5 else "content", border=True):
+            block_lines(upcoming, current_date().isoformat())
+    else:
+        st.caption("No upcoming confirmed sessions.")
+
+    plan = latest_plan(database)
+    changes = plan.get("because", []) if plan and plan["status"] in ("draft", "stale") else []
+    if not changes:
+        changes = [f"Plan #{c['plan_id']}: {reason}" for c in plan_conflicts(database) for reason in c["reasons"]]
+    if changes:
+        with st.expander(f"Task changes ({len(changes)})"):
+            for because in changes:
+                st.caption(because)
+    if plan is None:
+        st.caption("No study plan yet. Ask in chat: “I have two hours on Saturday. Make a study plan.”")
+    elif plan["status"] in ("draft", "stale"):
+        st.markdown("**New draft**")
+        label, color = PLAN_STATUS.get(plan["status"], (plan["status"], "gray"))
+        st.badge(f"Plan #{plan['id']} · {label}", color=color)
+        days = plan.get("days") or [plan["day"]]
+        span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
+        st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
+        st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
+        with st.container(height=320 if len(plan["blocks"]) > 5 else "content", border=True):
+            if not plan["blocks"]:
+                st.caption("No study blocks.")
+            block_lines(plan["blocks"], plan["day"])
+        windows = sorted({(w["label"], w["start"], w["end"]) for w in plan.get("protected", [])})
+        for label_, start_, end_ in windows:
+            st.caption(f"🔒 {safe(label_)} {start_}–{end_} kept free")
+        if plan["conflicts"]:
+            with st.expander(f"Not scheduled ({len(plan['conflicts'])})", expanded=False):
+                with st.container(height=220 if len(plan["conflicts"]) > 5 else "content", border=False):
+                    for conflict in plan["conflicts"]:
+                        st.caption(f"{safe(conflict['title'])} · {conflict['reason'].lower()}")
+
+        status = plan["status"]
+        if status == "draft":
+            if plan.get("replaces_plan_id"):
+                st.caption(f"Approving replaces plan #{plan['replaces_plan_id']}; it stays in force if you reject this.")
+            decision_buttons(plan, "")
+        elif status == "stale":
+            st.warning(f"These tasks changed after the draft was made: {', '.join(plan['changed_tasks'])}.")
+            if st.button("Replan", type="primary", key=f"replan-{plan['id']}", width="stretch"):
+                revised = replan_stale(database, plan["id"])
+                log(f"Replan · build_plan → {revised['status'].replace('_', ' ')}", "build_plan")
+                if revised["status"] in ("draft", "plan_changed"):
+                    st.rerun()
+                st.info(describe_plan(revised))
+
+    past = [{**b, "day": b.get("day", session["day"])} for session in saved for b in session["blocks"]
+            if b.get("day", session["day"]) < current_date().isoformat()]
+    if past:
+        with st.expander(f"Past sessions ({len(past)})"):
+            with st.container(height=220 if len(past) > 5 else "content", border=False):
+                block_lines(past, current_date().isoformat())
 
     # Answers to "Possible duplicate", remembered per pair of senders; forgetting one asks again next time.
     answers = load_sender_answers(database)

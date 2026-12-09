@@ -68,7 +68,7 @@ class ChatTest(unittest.TestCase):
 
     def test_without_a_course_number_it_waits_and_the_number_is_asked(self):
         turn = run_turn("Add HW3 due Dec 10", self.database, model=add("HW3"))
-        self.assertIn("Added: HW3, due 2026-12-10. It waits under Needs details until it has a course number.",
+        self.assertIn("Added: HW3, due 2026-12-10. Saved in Needs details.",
                       turn.text)
         self.assertIn("What is the course number for HW3?", turn.text)
         self.assertEqual(turn.clarify["kind"], "course")
@@ -82,7 +82,7 @@ class ChatTest(unittest.TestCase):
     def test_a_subject_name_is_not_a_course_number(self):
         turn = run_turn("Add HW3 due Dec 10", self.database, model=add("HW3"))
         again = run_turn("Algebra", self.database, pending_course=turn.clarify, model=None)
-        self.assertIn("A course number looks like COMS 4995.", again.text)
+        self.assertIn("Please include the department, for example COMS 4995.", again.text)
         self.assertEqual(again.clarify, turn.clarify)
         self.assertEqual(self.tasks(), [("HW3", None, "2026-12-10")])
 

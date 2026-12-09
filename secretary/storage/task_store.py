@@ -717,3 +717,18 @@ def recent_activity(path: Path, limit: int = 200) -> list[dict]:
     with closing(open_tasks(path)) as connection:
         return [dict(row) for row in connection.execute(
             "SELECT id, at, kind, text FROM activity ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def normalize_task_reviews(path: Path) -> int:
+    """Repair legacy duplicated review fragments without changing any task facts or decisions."""
+    changed = 0
+    with closing(open_tasks(path)) as connection, connection:
+        rows = connection.execute("SELECT source_id, review FROM tasks WHERE review IS NOT NULL").fetchall()
+        for row in rows:
+            review = "; ".join(split_notes(row["review"])) or None
+            if review != row["review"]:
+                changed += connection.execute(
+                    "UPDATE tasks SET review = ? WHERE source_id = ? AND review IS ?",
+                    (review, row["source_id"], row["review"]),
+                ).rowcount
+    return changed

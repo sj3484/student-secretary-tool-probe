@@ -31,6 +31,7 @@ from secretary.agent.guardrails import (
     MONTH_DATE,
     OPENER,
     SLASH_DATE,
+    SHORT_DASH_DATE,
     CLAUSE_SPLIT,
     DOT_DATE,
     RELATIVE_DAY,
@@ -75,6 +76,7 @@ from secretary.processing.courses import (
     missing_details,
     identity,
     numbered,
+    query_reference,
     task_course,
 )
 from secretary.storage.task_store import (
@@ -582,9 +584,12 @@ class Workflow:
             history = [t for t in all_tasks if t["completed"] and t["actual_minutes"]]
             plan = latest_plan(self.database)
             plan_state = {"status": plan["status"], "days": plan.get("days", [plan["day"]])} if plan else None
+            if task_id is None and not self.planning_authorized and not task_creation_requested(self.message):
+                task_id = query_reference(self.message, all_tasks)
             if task_id:
                 result = self.task_context(str(task_id), all_tasks, history, preferences)
                 if result is None:
+                    self.lookup = {"period": period, "dated": [], "needs_review": [], "missing": str(task_id)}
                     self.log("retrieve_context", str(task_id), "no such task")
                     return {"status": "unknown_task", "detail": "Use a task_id or title from retrieve_context."}
                 result["preferences"] = prefs
@@ -628,9 +633,11 @@ class Workflow:
         if task is None:  # A title: "HW3", or with its course, "Algebra HW3".
             known = tuple({c for t in all_tasks if (c := task_course(t))})
             course, work = identity({"title": task_id}, known)
-            matches = [t for t in all_tasks if identity(t)[1] == work and (not course or identity(t)[0] == course)]
+            matches = [t for t in all_tasks if (identity(t)[1] == work or (not course and re.search(
+                r"(?<!\w)" + re.escape(work) + r"(?!\w)", title_key(t["title"]))))
+                       and (not course or identity(t)[0] == course)]
             matches = [t for t in matches if not t["completed"]] or matches
-            if len({identity(t)[0] for t in matches}) > 1:  # "HW3" of two courses: list them and ask which one.
+            if len(matches) > 1:  # Different courses or dates: never choose one deadline arbitrarily.
                 rows = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]} for t in matches]
                 self.lookup = {"period": "all", "dated": [r for r in rows if r["due"]],
                                "needs_review": [r for r in rows if not r["due"]], "ambiguous": task_id}
@@ -712,7 +719,7 @@ class Workflow:
 
 
 # A dotted date is removed with its "due"; a relative day only at the end, so "Tonight's reading" keeps its name.
-DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
+DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, SHORT_DASH_DATE, WEEKDAY_DATE, DOT_DATE, RELATIVE_DAY + r"\W*$"))
 
 
 # Vague or relative "when" words a student puts after a task's name ("due soon", "in two weeks", "at 11:59pm").
@@ -731,7 +738,7 @@ def chat_title(text: str) -> str:
     title = re.sub(r"[\s,]+(?:thanks|thx|pls|plz|please)[.!]*$", "", title.strip(), flags=re.I)
     for _ in range(3):  # "due at 11:59pm", then "due"
         title = re.sub(rf"[\s,]*\b{VAGUE_WHEN}[\s.!?]*$", "", title.strip(), flags=re.I)
-        title = re.sub(r"\b(?:due|by|on|before|for|at)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
+        title = re.sub(r"\b(?:due|by|on|before|for|at|to)\s*$", "", title.strip(" .,:;\"'"), flags=re.I)
     title = re.sub(r"^(?:(?:please|pls|plz|yo|hey|add|create|put(?:\s+down)?|remind\s+me\s+(?:to|about|of)|"
                    r"(?:a\s+)?task(?:\s+for)?:?|a|an|the|my)\s+)+", "", title.strip(), flags=re.I)
     return " ".join(title.split()).strip(" .,:;\"'")[:160]
