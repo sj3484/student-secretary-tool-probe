@@ -224,11 +224,12 @@ def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> No
     overlaps = plan_overlaps(database, plan)
     if overlaps:
         shared = sorted({day for o in overlaps for day in o["days"]})
+        verb = "Clear" if plan.get("cleared") and not plan["blocks"] else "Replace"
         if show_notice:
-            st.info(f"Existing sessions on {days_label(shared)} will be replaced only if you approve.")
+            st.info(f"Existing sessions on {days_label(shared)} will be {verb.lower()}ed only if you approve.")
             with st.expander("Replacement details"):
                 st.caption(overlap_notice(overlaps))
-        yes = f"Replace {days_label(shared)}" if len(shared) <= 2 else f"Replace {len(shared)} days"
+        yes = f"{verb} {days_label(shared)}" if len(shared) <= 2 else f"{verb} {len(shared)} days"
         no = "Keep current schedule"
     else:
         yes, no = "Approve plan", "Reject"
@@ -599,7 +600,8 @@ def run_chat(question: str) -> tuple[str, str]:
     if any(event["by"] == "app" for event in turn.events):
         meta += " · app rule" if not turn.model_requests else " · finished by app"
     checks = {"replaced": "answer rendered from saved data",
-              "blocked": "output check blocked unverified dates"}
+              "blocked": "output check blocked unverified dates",
+              "safety": "safety rule: help lines, no model call"}
     if turn.check in checks:
         meta += f" · {checks[turn.check]}"
     if turn.model:
@@ -820,9 +822,11 @@ with chat_col, st.container(key="card-chat"):
             days = waiting.get("days") or [waiting["day"]]
             span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
             reason = f" · revises plan #{waiting['replaces_plan_id']}" if waiting.get("replaces_plan_id") else ""
-            st.markdown(
-                f"**Plan #{waiting['id']} is waiting for you** · {len(waiting['blocks'])} block(s), {span}{reason}"
-            )
+            what = (f"clears study on {', '.join(short_day(day) for day in waiting['cleared'])}"
+                    if waiting.get("cleared") and not waiting["blocks"] else f"{len(waiting['blocks'])} block(s), {span}")
+            if waiting.get("cleared") and waiting["blocks"]:
+                what += f" · clears {', '.join(short_day(day) for day in waiting['cleared'])}"
+            st.markdown(f"**Plan #{waiting['id']} is waiting for you** · {what}{reason}")
             st.caption("Your current schedule stays in place until you approve.")
             decision_buttons(waiting, "chat-", show_notice=False)
 
@@ -1239,11 +1243,18 @@ with plan_tab:
         st.badge(f"Plan #{plan['id']} · {label}", color=color)
         days = plan.get("days") or [plan["day"]]
         span = short_day(days[0]) + (f" – {short_day(days[-1])}" if len(days) > 1 else "")
-        st.html(f"<p class='ss-plan-head'>{span} · {plan['start']}, {plan['minutes']} min a day</p>")
+        if plan.get("cleared") and not plan["blocks"]:
+            head = "No study on " + ", ".join(short_day(day) for day in plan["cleared"])
+        else:
+            head = f"{span} · {plan['start']}, {plan['minutes']} min a day"
+            if plan.get("cleared"):
+                head += " · clears " + ", ".join(short_day(day) for day in plan["cleared"])
+        st.html(f"<p class='ss-plan-head'>{head}</p>")
         st.caption("Eastern time · earliest deadline first · estimates from your tasks · protected time kept free")
         with st.container(height=320 if len(plan["blocks"]) > 5 else "content", border=True):
             if not plan["blocks"]:
-                st.caption("No study blocks.")
+                st.caption("No study blocks. Approving removes the confirmed sessions on these days."
+                           if plan.get("cleared") else "No study blocks.")
             block_lines(plan["blocks"], plan["day"])
         windows = sorted({(w["label"], w["start"], w["end"]) for w in plan.get("protected", [])})
         for label_, start_, end_ in windows:

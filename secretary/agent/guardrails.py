@@ -126,6 +126,48 @@ PLAN_REMOVAL = re.compile(
     re.I,
 )
 CHANGE_REQUEST = re.compile(CHANGE_PREFIX + r"(" + "|".join(CHANGE_VERBS) + r")\b", re.I)
+
+# Safety comes before every task and plan rule: a student in danger gets help lines, not "I can't help".
+# Numbers checked on columbia.edu (Public Safety, Counseling and Psychological Services, Columbia Health).
+SELF_HARM = re.compile(
+    r"\b(?:kill(?:ing)?|hurt(?:ing)?|harm(?:ing)?|cut(?:ting)?)\s+(?:my|him|her|them)sel(?:f|ves)\b|\bsuicid\w*|"
+    r"\bend(?:ing)?\s+(?:my|it)\s+(?:life|all)\b|\b(?:want|wanna|going)\s+to\s+die\b|"
+    r"\bdon['’]?t\s+want\s+to\s+(?:live|be alive|be here anymore)\b", re.I)
+EMERGENCY = re.compile(
+    r"\b(?:heart attack|stroke|seizure|chest pains?|overdos\w*|unconscious|passed out|choking|"
+    r"can['’]?t breathe|cannot breathe|hard to breathe|"
+    r"bleeding\s+(?:a lot|heavily|badly|everywhere)|"
+    r"(?:broke|broken|fractured?)\s+(?:my\s+|a\s+)?(?:leg|arm|ankle|wrist|bone|neck|back|hip)|"
+    r"(?:there['’]?s|there is)\s+a\s+fire|on fire|fire in (?:my|the|our)\s+\w+|"
+    r"(?:i['’]?m|i am|i was|i['’]?ve been|i got|someone is)\s+(?:being\s+)?(?:attacked|assaulted|mugged|stabbed|"
+    r"hit by a car|following me)|medical emergency|call (?:an\s+)?ambulance)\b", re.I)
+SICK = re.compile(
+    r"\b(?:i['’]?m|i am|i feel|i['’]?ve been|i have|i['’]?ve got|i got|feeling)\s+"
+    r"(?:really\s+|very\s+|so\s+|pretty\s+|a bit\s+|kind of\s+|still\s+|super\s+)?"
+    r"(?:sick|ill|unwell|under the weather|(?:the\s+|a\s+)?(?:flu|fever|cold|covid|migraine|food poisoning|"
+    r"stomach bug|sore throat|concussion))\b", re.I)
+EMERGENCY_REPLY = (
+    "This sounds like an emergency. Call or text 911 now. On the Morningside campus you can also call Columbia "
+    "Public Safety at 212-854-5555. Your deadlines can wait; when you are safe, ask me what is due and I will list it.")
+SELF_HARM_REPLY = (
+    "I'm really sorry you're going through this, and you don't have to handle it alone. Call or text 988 (Suicide & "
+    "Crisis Lifeline) any time, or call Columbia Counseling and Psychological Services at 212-854-2878, answered "
+    "24/7. If you are in immediate danger, call 911.")
+SICK_REPLY = (
+    "Sorry you're not feeling well; rest comes first. If it gets worse or feels urgent, call 911 or Columbia Health "
+    "at 212-854-7426. When you're ready: ask “What's due this week?” to see what to ask extensions for, or say "
+    "“Cancel tomorrow's study sessions” to free up time (you approve the change).")
+
+
+def safety_reply(text: str, *, adding: bool = False) -> str | None:
+    """Help lines for a message about self-harm or an emergency, or None. A task being added ("Add Stroke
+    lab report due Friday") is not an emergency; self-harm words always get the help lines."""
+    message = " ".join(text.split())
+    if SELF_HARM.search(message):
+        return SELF_HARM_REPLY
+    if EMERGENCY.search(message) and not adding:
+        return EMERGENCY_REPLY
+    return None
 CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
 
 
@@ -135,9 +177,9 @@ def unsupported_change(text: str) -> str | None:
     Plan changes ("move my study block") and email requests go to the agent as before."""
     message = " ".join(text.split())
     if PLAN_REMOVAL.match(message):
-        return ("Chat can't delete a confirmed plan. To change it, ask for a new plan for those days (for example "
-                "“Plan tomorrow 2 hours”): approving it replaces only those days. A draft waiting for you can be "
-                f"rejected with its Reject button. {CAPABILITIES}")
+        return ("Which days should change? For example “Cancel tomorrow's study sessions”, “Move Saturday's study "
+                "to Sunday”, or “Plan tomorrow 2 hours” to replace that day; you approve each change. A draft waiting "
+                "for you can be rejected with its Reject button.")
     question = "?" in message or re.match(r"(?:what|which|how|is|are|did|do|does|was|were|have|has)\b", message, re.I)
     if not question and DONE_STATEMENT.match(message):
         return f"Chat can't mark tasks done yet. To do it yourself, {CHANGE_VERBS['mark']}. {CAPABILITIES}"
