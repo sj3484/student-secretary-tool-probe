@@ -461,10 +461,32 @@ model call: approving or rejecting a plan in chat (G7), a change the five tools
 cannot make ("delete", "cancel", "rename", "move", "reschedule", "set … due",
 "mark done", and statements such as "I finished HW 3" or "HW 3 got
 cancelled": the reply says where in the dashboard to do it), deleting a
-confirmed plan (the reply says a new plan for those days replaces them), and a
+confirmed plan without naming days (the reply asks which days), and a
 request the student takes back in the same message ("Add HW due Dec 9,
 actually forget it", "… Wait, no.", "plan tomorrow, actually I'm not free"),
 which writes nothing.
+
+**Changing confirmed study** (`plan_changes.py`). "Something came up tomorrow,
+cancel my study sessions", "Move Saturday's study to Monday", "Start
+tomorrow's sessions at 4pm instead", and "Replace tomorrow's plan with 3 hours
+from 10am" are read by rules and saved as an ordinary draft: a cancelled day
+is a day with no blocks, a moved day keeps its minutes and start, and a new
+start keeps the day's minutes. The confirmed plan stays until the student
+presses Approve (the button reads "Clear Sat Dec 5" for a cancellation), and
+only the named days change. A cancel for a day with no confirmed study says
+there is nothing to cancel. "I'm sick tomorrow, cancel tomorrow's study and
+plan 3 hours on Saturday" makes one draft for both days.
+
+**Safety first.** Before every other rule, a message about an emergency
+("there's a fire", "I broke my leg") gets 911 and Columbia Public Safety
+(212-854-5555); one about self-harm gets 988 and Counseling and Psychological
+Services (212-854-2878, 24/7); being sick gets Columbia Health
+(212-854-7426) and how to ask for extensions. These replies are written by
+code with no model call, and a task such as "Stroke rehabilitation lab report" is
+still added as a task. An emergency needs someone it is happening to ("I'm having a stroke", "my roommate can't
+breathe"), so coursework such as "stroke lab report", "seizure detection project", or "fire drill" is not
+one. Self-harm words used as a figure of speech ("I want to die if I fail this exam lol") are answered as
+usual after one gentle line with 988 and CPS; words such as "suicide" always get the full reply.
 
 Before any rule, `final_request` reads a correction at the end of the message:
 "Add HW due Dec 9, no wait, Dec 10" (also "actually make it", "I mean",
@@ -616,9 +638,10 @@ the app run on the same computer.
 | G12 | Subjects and titles are data: the instructions say so | Prompt policy | `INSTRUCTIONS` |
 | G13 | Lookup replies are rendered from the task records returned by `retrieve_context`. The reply pairs each task with its own date and addresses false premises and dates outside the retrieved period | Grounded response | `premise_notes`, `render_lookup` |
 | G14 | Other text answers with dates or claims of actions are blocked; action replies are built by code | Output validation | `finish` in `secretary_agent.py` |
-| G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved; a draft that overlaps a confirmed plan names the conflict, and the student chooses to replace the shared days or keep the confirmed plan | Approval boundary | `resolve_plan`, `save_plan_draft`, `overlaps_in` |
+| G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved; a draft that overlaps a confirmed plan names the conflict, and the student chooses to replace the shared days or keep the confirmed plan; cancelling, moving, or retiming confirmed study is read by rules into the same kind of draft | Approval boundary | `resolve_plan`, `save_plan_draft`, `overlaps_in`, `plan_changes.apply_change` |
 | G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
 | G17 | Reading email from chat needs a positive action request; negated requests, how-to questions, and ordinary statements are refused even if the model calls the tool | Consent and tool precondition | `email_sync_requested`, `Workflow.list_gmail_messages` |
+| G18 | Emergencies, self-harm, and illness are answered first, by code, with emergency and Columbia help lines; no model call, nothing written | Safety | `safety_reply`, `SICK_REPLY` |
 
 **Why.** We assume the model can be wrong or manipulated on any turn, so no
 guardrail depends on the model following its instructions. G12 is the only
@@ -674,6 +697,7 @@ flowchart LR
         G15["G15 draft, snapshot, buttons, overlap choice"]
         G16["G16 read-only scope, token in memory"]
         G17["G17 mail read only when asked"]
+        G18["G18 safety replies first"]
     end
 
     subgraph Trusted["Trusted state"]
@@ -683,7 +707,8 @@ flowchart LR
 
     EMAIL -->|"T1 injection, T4 poisoning, T5 phishing"| G2 --> EXLLM --> G3 --> G4 --> G9
     EMAIL --> G1 --> LLM
-    USER -->|"T2 unsafe input"| G6 --> G7 --> LLM
+    USER -->|"T2 unsafe input"| G6 --> G18 --> G7 --> LLM
+    G18 --> SHOWN
     LLM -->|"T3 unsafe tool use"| G8 --> G9 --> G5 --> DB
     G8 --> G10 --> DB
     G8 --> G11 --> G15 --> DB

@@ -126,6 +126,80 @@ PLAN_REMOVAL = re.compile(
     re.I,
 )
 CHANGE_REQUEST = re.compile(CHANGE_PREFIX + r"(" + "|".join(CHANGE_VERBS) + r")\b", re.I)
+
+# Safety comes before every task and plan rule: a student in danger gets help lines, not "I can't help".
+# Numbers checked on columbia.edu (Public Safety, Counseling and Psychological Services, Columbia Health).
+SELF_HARM = re.compile(
+    r"\b(?:kill(?:ing)?|hurt(?:ing)?|harm(?:ing)?|cut(?:ting)?)\s+(?:my|him|her|them)sel(?:f|ves)\b|\bsuicid\w*|"
+    r"\bend(?:ing)?\s+(?:my|it)\s+(?:life|all)\b|\b(?:want|wanna|going)\s+to\s+die\b|"
+    r"\bdon['’]?t\s+want\s+to\s+(?:live|be alive|be here anymore)\b", re.I)
+# "I want to die if I fail this exam lol" is usually a figure of speech: the turn is answered as usual and
+# starts with one gentle line that still gives the help lines. Words like "suicide" always get the full reply.
+FIGURE_OF_SPEECH = re.compile(
+    r"\b(?:lol|lmao|haha\w*|jk|just kidding|kidding|literally)\b|[😂🤣💀]|"
+    r"\b(?:want|wanna|going)\s+to\s+die\s+(?:if|when|because|cuz|of)\b|"
+    r"\bkill\s+myself\s+(?:if|when|because|cuz)\b", re.I)
+SERIOUS_SELF_HARM = re.compile(r"\bsuicid\w*|\bend(?:ing)?\s+my\s+life\b|\bdon['’]?t\s+want\s+to\s+(?:live|be alive)\b"
+                               r"|\b(?:hurt(?:ing)?|harm(?:ing)?|cut(?:ting)?)\s+myself\b", re.I)
+# An emergency needs a person it is happening to ("I'm having a stroke", "my roommate can't breathe"), so
+# coursework ("stroke lab report", "seizure detection project", "fire drill", "on fire today") is not one.
+_WHO = (r"(?:i|i['’]?m|i am|i think i['’]?m|i['’]?ve|someone|somebody|some\s?one['’]?s|"
+        r"my\s+(?:friend|roommate|partner|boyfriend|girlfriend|mom|mother|dad|father|brother|sister|classmate|suitemate)|"
+        r"he|she|they|he['’]?s|she['’]?s|they['’]?re)")
+_NOW = r"(?:\s+(?:is|are|was|just|currently|really|might be|may be|think|thinks))*"
+EMERGENCY = re.compile(
+    r"\b" + _WHO + _NOW + r"\s+(?:having|had|has|have|got)\s+(?:a\s+)?"
+    r"(?:heart attack|stroke|seizure|chest pains?|allergic reaction|anaphyla\w+)\b|"
+    r"\b" + _WHO + _NOW + r"\s+(?:can['’]?t|cannot|can not)\s+breathe\b|"
+    r"\b" + _WHO + _NOW + r"\s+(?:overdosed|took too many pills|passed out|fainted|collapsed|unconscious|choking|"
+    r"bleeding\s+(?:a lot|heavily|badly|everywhere))\b|"
+    r"\b(?:broke|broken|fractured?)\s+(?:my\s+|his\s+|her\s+|their\s+|a\s+)?(?:leg|arm|ankle|wrist|hip)\b|"
+    r"\b(?:there['’]?s|there is)\s+a\s+fire\b(?!\s+(?:drill|alarm test|safety|exit))|"
+    r"\b(?:my|our|the)\s+(?:building|apartment|dorm|room|house|kitchen|floor)\s+is\s+on\s+fire\b|"
+    r"\bfire\s+in\s+(?:my|our)\s+(?:building|apartment|dorm|room|house|kitchen|floor)\b|"
+    r"\b(?:i['’]?m|i am|i was|i['’]?ve been|i got|someone is)\s+(?:being\s+)?(?:attacked|assaulted|mugged|stabbed|"
+    r"hit by a car|following me)\b|\bmedical emergency\b|\bcall\s+(?:an\s+)?ambulance\b", re.I)
+SICK = re.compile(
+    r"\b(?:i['’]?m|i am|i feel|i['’]?ve been|i have|i['’]?ve got|i got|feeling)\s+"
+    r"(?:really\s+|very\s+|so\s+|pretty\s+|a bit\s+|kind of\s+|still\s+|super\s+)?"
+    r"(?:sick|ill|unwell|under the weather|(?:the\s+|a\s+)?(?:flu|fever|cold|covid|migraine|food poisoning|"
+    r"stomach bug|sore throat|concussion))\b", re.I)
+EMERGENCY_REPLY = (
+    "This sounds like an emergency. Call or text 911 now. On the Morningside campus you can also call Columbia "
+    "Public Safety at 212-854-5555. Your deadlines can wait; when you are safe, ask me what is due and I will list it.")
+SELF_HARM_REPLY = (
+    "I'm really sorry you're going through this, and you don't have to handle it alone. Call or text 988 (Suicide & "
+    "Crisis Lifeline) any time, or call Columbia Counseling and Psychological Services at 212-854-2878, answered "
+    "24/7. If you are in immediate danger, call 911.")
+SICK_REPLY = (
+    "Sorry you're not feeling well; rest comes first. If it gets worse or feels urgent, call 911 or Columbia Health "
+    "at 212-854-7426. When you're ready: ask “What's due this week?” to see what to ask extensions for, or say "
+    "“Cancel tomorrow's study sessions” to free up time (you approve the change).")
+
+
+SELF_HARM_NOTE = ("If that's ever more than a figure of speech, you can call or text 988 any time, or Columbia "
+                  "Counseling and Psychological Services at 212-854-2878 (24/7).")
+
+
+def safety_note(text: str) -> str | None:
+    """A gentle line for self-harm words used as a figure of speech ("I want to die if I fail lol"); the turn
+    is then answered as usual. None when the message is not one."""
+    message = " ".join(text.split())
+    if SELF_HARM.search(message) and FIGURE_OF_SPEECH.search(message) and not SERIOUS_SELF_HARM.search(message):
+        return SELF_HARM_NOTE
+    return None
+
+
+def safety_reply(text: str, *, adding: bool = False) -> str | None:
+    """Help lines for a message about self-harm or an emergency, or None. A task being added ("Add Stroke
+    lab report due Friday") is not an emergency; self-harm words always get help lines, gently when they
+    are a figure of speech (`safety_note`)."""
+    message = " ".join(text.split())
+    if SELF_HARM.search(message) and not safety_note(message):
+        return SELF_HARM_REPLY
+    if EMERGENCY.search(message) and not adding:
+        return EMERGENCY_REPLY
+    return None
 CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
 
 
@@ -135,9 +209,9 @@ def unsupported_change(text: str) -> str | None:
     Plan changes ("move my study block") and email requests go to the agent as before."""
     message = " ".join(text.split())
     if PLAN_REMOVAL.match(message):
-        return ("Chat can't delete a confirmed plan. To change it, ask for a new plan for those days (for example "
-                "“Plan tomorrow 2 hours”): approving it replaces only those days. A draft waiting for you can be "
-                f"rejected with its Reject button. {CAPABILITIES}")
+        return ("Which days should change? For example “Cancel tomorrow's study sessions”, “Move Saturday's study "
+                "to Sunday”, or “Plan tomorrow 2 hours” to replace that day; you approve each change. A draft waiting "
+                "for you can be rejected with its Reject button.")
     question = "?" in message or re.match(r"(?:what|which|how|is|are|did|do|does|was|were|have|has)\b", message, re.I)
     if not question and DONE_STATEMENT.match(message):
         return f"Chat can't mark tasks done yet. To do it yourself, {CHANGE_VERBS['mark']}. {CAPABILITIES}"

@@ -147,7 +147,7 @@ class LookupAndRefusalTest(unittest.TestCase):
 
     def test_cancel_my_plan_is_not_sent_to_the_draft_buttons(self):
         reply = run_turn("cancel my plan", self.database, model=None).text
-        self.assertTrue(reply.startswith("Chat can't delete a confirmed plan."))
+        self.assertTrue(reply.startswith("Which days should change?"))
         self.assertEqual(run_turn("reject the plan", self.database, model=None).text,
                          "Use the Approve or Reject button under the draft.")
 
@@ -156,7 +156,7 @@ class LookupAndRefusalTest(unittest.TestCase):
                               ("cancel HW 3", "delete tasks"), ("drop HW 3", "delete tasks"),
                               ("set HW 3 due Dec 12", "change due dates"), ("Reschedule HW 3 to Friday", "change due dates"),
                               ("clear my tasks", "delete tasks"), ("I don't need to do HW 3 anymore", "delete tasks"),
-                              ("cancel my plan", "delete a confirmed plan"), ("Delete my study plan", "delete a confirmed plan")):
+                              ("cancel my plan", "Which days should change?"), ("Delete my study plan", "Which days should change?")):
             with self.subTest(message=message):
                 self.assertIn(says, unsupported_change(message) or "")
         for message in ("cancel that", "what is done?", "Is HW 3 done?", "Show completed tasks",

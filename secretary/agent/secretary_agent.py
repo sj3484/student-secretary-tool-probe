@@ -36,6 +36,8 @@ from secretary.agent.guardrails import (
     SHORT_DASH_DATE,
     DOT_DATE,
     RELATIVE_DAY,
+    SICK,
+    SICK_REPLY,
     WEEKDAY_DATE,
     WEEKDAY_LOOKUP,
     STATE_CLAIM,
@@ -45,10 +47,13 @@ from secretary.agent.guardrails import (
     mentioned_dates,
     render_lookup,
     retracted,
+    safety_note,
+    safety_reply,
     task_creation_requested,
     task_lookup_requested,
     unsupported_change,
 )
+from secretary.agent.plan_changes import change_request
 from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
@@ -222,7 +227,16 @@ BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\
                  r"(?:\s+please)?[.!\s]*")
 
 
-def run_turn(
+def run_turn(message: str, database: Path, **options) -> Turn:
+    """One chat turn (`answer_turn`). Self-harm words used as a figure of speech ("I want to die if I fail
+    lol") are answered as usual, after one gentle line with the help lines."""
+    turn = answer_turn(message, database, **options)
+    if (note := safety_note(message.strip())) and turn.check != "safety":
+        turn.text = f"{note} {turn.text}".strip()
+    return turn
+
+
+def answer_turn(
     message: str,
     database: Path,
     *,
@@ -241,9 +255,29 @@ def run_turn(
     message = message.strip()
     if not message or len(message) > MAX_CHAT_CHARS:
         return Turn(f"Enter a message of 1–{MAX_CHAT_CHARS} characters.")
+    # Rule: self-harm or an emergency gets help lines before anything else, with no model call.
+    if help_lines := safety_reply(message, adding=task_creation_requested(message)):
+        return Turn(help_lines, check="safety")
     # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
     # "..., never mind, add Quiz due Dec 10" adds only Quiz.
     message = final_request(message)
+    # Rule: a change to the confirmed plan ("something came up tomorrow, cancel my study", "move it to
+    # Saturday", "I only have 1 hour tomorrow now") becomes a draft; only the Approve button applies it.
+    if not pending_plan and not retracted(message) and (change := change_request(message)) is not None:
+        workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
+        workflow.driver = "app"
+        workflow.planning_authorized = True
+        workflow.retrieve_context()
+        if workflow.change_plan(change):
+            turn = finish(Turn("", workflow), message)
+            if SICK.search(message):
+                turn.text = ("Sorry you're not feeling well; rest comes first. " + turn.text
+                             + " To ask for extensions, “What's due this week?” lists your deadlines.")
+            return turn
+    # Rule: being sick, with no request to act on, gets care, help lines and what chat can do next.
+    if (SICK.search(message) and not planning_requested(message) and not task_creation_requested(message)
+            and not task_lookup_requested(message) and not pending_plan):
+        return Turn(SICK_REPLY, check="safety")
     # "Cancel my plan" asks to delete a confirmed plan, which chat cannot do: say how to change it instead.
     if PLAN_REMOVAL.match(" ".join(message.split())):
         return Turn(unsupported_change(message))
