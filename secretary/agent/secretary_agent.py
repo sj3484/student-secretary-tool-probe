@@ -47,6 +47,7 @@ from secretary.agent.guardrails import (
     mentioned_dates,
     render_lookup,
     retracted,
+    safety_note,
     safety_reply,
     task_creation_requested,
     task_lookup_requested,
@@ -226,7 +227,16 @@ BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\
                  r"(?:\s+please)?[.!\s]*")
 
 
-def run_turn(
+def run_turn(message: str, database: Path, **options) -> Turn:
+    """One chat turn (`answer_turn`). Self-harm words used as a figure of speech ("I want to die if I fail
+    lol") are answered as usual, after one gentle line with the help lines."""
+    turn = answer_turn(message, database, **options)
+    if (note := safety_note(message.strip())) and turn.check != "safety":
+        turn.text = f"{note} {turn.text}".strip()
+    return turn
+
+
+def answer_turn(
     message: str,
     database: Path,
     *,

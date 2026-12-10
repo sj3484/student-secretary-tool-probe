@@ -226,7 +226,8 @@ def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> No
         shared = sorted({day for o in overlaps for day in o["days"]})
         verb = "Clear" if plan.get("cleared") and not plan["blocks"] else "Replace"
         if show_notice:
-            st.info(f"Existing sessions on {days_label(shared)} will be {verb.lower()}ed only if you approve.")
+            done = "cleared" if verb == "Clear" else "replaced"
+            st.info(f"Existing sessions on {days_label(shared)} will be {done} only if you approve.")
             with st.expander("Replacement details"):
                 st.caption(overlap_notice(overlaps))
         yes = f"{verb} {days_label(shared)}" if len(shared) <= 2 else f"{verb} {len(shared)} days"

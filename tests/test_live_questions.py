@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.guardrails import EMERGENCY_REPLY, SELF_HARM_REPLY, SICK_REPLY
+from secretary.agent.guardrails import EMERGENCY_REPLY, SELF_HARM_NOTE, SELF_HARM_REPLY, SICK_REPLY, safety_reply
 from secretary.agent.plan_changes import change_request
 from secretary.agent.planner import describe_plan, make_plan
 from secretary.agent.secretary_agent import run_turn
@@ -83,9 +83,32 @@ class PlanChangeTest(unittest.TestCase):
         draft = latest_plan(self.database)
         self.assertEqual(draft["cleared"], ["2026-12-05"])
         self.assertEqual({block["day"] for block in draft["blocks"]}, {"2026-12-07"})
-        self.assertEqual(draft["budgets"], {"2026-12-07": {"start": "14:00", "minutes": 60}})
+        # Monday keeps its own confirmed hour and gains Saturday's.
+        self.assertEqual(draft["budgets"], {"2026-12-07": {"start": "14:00", "minutes": 120}})
         self.assertIn("Approving it also clears Sat Dec 5", turn.text)
         self.assertIn("Replaces existing sessions on Mon Dec 7 only if approved", turn.text)
+
+    def test_moving_several_days_keeps_all_their_time(self):
+        self.turn("Move Friday and Saturday's study to Sunday.")
+        draft = latest_plan(self.database)
+        self.assertEqual(draft["cleared"], ["2026-12-04", "2026-12-05"])
+        # 60 min from Friday + 60 from Saturday, on top of Sunday's own confirmed 60.
+        self.assertEqual(draft["budgets"]["2026-12-06"]["minutes"], 180)
+
+    def test_moving_to_a_past_day_is_refused(self):
+        turn = self.turn("Move tomorrow's study to December 1.")
+        self.assertIn("before today", turn.text)
+        self.assertEqual(latest_plan(self.database)["id"], self.week)
+
+    def test_the_app_says_replaced_for_a_retimed_day(self):
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}), \
+                patch("secretary.agent.secretary_agent.chat_model", return_value=no_model()):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            app.chat_input[0].set_value("Can you start tomorrow's sessions at 4pm instead?").run()
+            self.assertFalse(app.exception)
+            notices = " ".join(str(item.value) for item in app.info)
+        self.assertIn("will be replaced only if you approve", notices)
+        self.assertNotIn("replaceed", notices)
 
     def test_change_a_days_time(self):
         for message, minutes, start in (("I only have 1 hour tomorrow now.", 60, "14:00"),
@@ -152,6 +175,28 @@ class SafetyTest(unittest.TestCase):
         for message in ("I'm sick today.", "I have the flu", "feeling really unwell", "I'm sick, push everything back."):
             with self.subTest(message=message):
                 self.assertEqual(self.turn(message).text, SICK_REPLY)
+
+    def test_coursework_is_not_an_emergency(self):
+        for message in ("When is my stroke lab report due?", "COMS 4995 seizure detection project due Friday?",
+                        "I'm on fire today, finished 3 problem sets", "There is a fire drill tomorrow, plan around it",
+                        "I broke my back studying for this midterm", "What's due for my heart attack case study?",
+                        "Plan time for the overdose pharmacology reading"):
+            with self.subTest(message=message):
+                self.assertIsNone(safety_reply(message))
+
+    def test_emergencies_with_someone_named(self):
+        for message in ("my roommate is having a seizure", "I think I'm having a stroke", "she can't breathe",
+                        "my friend overdosed", "our dorm is on fire", "he passed out and won't wake up"):
+            with self.subTest(message=message):
+                self.assertEqual(safety_reply(message), EMERGENCY_REPLY)
+
+    def test_a_figure_of_speech_is_answered_with_a_gentle_line(self):
+        for message in ("I want to die if I fail this exam lol", "this midterm makes me want to die haha"):
+            with self.subTest(message=message):
+                self.assertIsNone(safety_reply(message))
+                self.assertTrue(run_turn(message, self.database, model=None).text.startswith(SELF_HARM_NOTE))
+        # Serious words always get the full reply, joke markers or not.
+        self.assertEqual(safety_reply("thinking about suicide lol"), SELF_HARM_REPLY)
 
     def test_task_titles_are_not_emergencies(self):
         reply = run_turn("Add Stroke rehabilitation lab report for BIOL 2005 due Dec 18", self.database, model=None).text

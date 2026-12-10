@@ -14,10 +14,12 @@ the Approve button still makes every change.
 import re
 from datetime import date
 
-from secretary.agent.planner import days_named, horizon_days, make_plan, parse_availability, read_clock, relative_days
+from secretary.agent.planner import (current_date, days_named, horizon_days, invalid, make_plan, parse_availability,
+                                     read_clock, relative_days)
 from secretary.storage.task_store import confirmed_plans
 
-DAY_WORDS = r"(?:(?:this|next)\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|today|tonight|tomorrow|\d{4}-\d{2}-\d{2}"
+DAY_WORDS = (r"(?:(?:this|next)\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|today|tonight|tomorrow|\d{4}-\d{2}-\d{2}|"
+             r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}/\d{1,2}")
 STUDY_WORDS = r"(?:study(?:ing)?|sessions?|plans?|schedule|blocks?|study time)"
 CLEAR = re.compile(
     r"\b(?:cancel|clear|skip|drop|scrap|free up|remove|delete|call off|undo)\b[^.!?]{0,40}?\b" + STUDY_WORDS + r"\b"
@@ -100,10 +102,16 @@ def apply_change(database, request: dict) -> dict | None:
     clear = [day for day in request["clear"] if day.isoformat() in sessions]
     budgets = dict(request["budgets"])
     if request["move_to"] is not None:
+        target = request["move_to"]
+        if target < current_date():
+            return invalid(f"{target} is before today ({current_date()}); choose today or later.")
         if not clear:
             return {"status": "nothing_scheduled", "days": [day.isoformat() for day in request["clear"]]}
-        minutes, start = sessions[clear[0].isoformat()]
-        budgets.setdefault(request["move_to"], (minutes, start))
+        # Every moved day's time goes to the target, on top of what is already confirmed there.
+        minutes = sum(sessions[day.isoformat()][0] for day in clear)
+        kept = sessions.get(target.isoformat()) if target not in clear else None
+        start = kept[1] if kept else sessions[clear[0].isoformat()][1]
+        budgets.setdefault(target, (minutes + (kept[0] if kept else 0), start))
     for day, (minutes, start) in list(budgets.items()):
         saved = sessions.get(day.isoformat())
         if minutes is None and saved is None:

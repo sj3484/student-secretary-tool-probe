@@ -482,8 +482,11 @@ plan 3 hours on Saturday" makes one draft for both days.
 (212-854-5555); one about self-harm gets 988 and Counseling and Psychological
 Services (212-854-2878, 24/7); being sick gets Columbia Health
 (212-854-7426) and how to ask for extensions. These replies are written by
-code with no model call, and adding a task such as "Stroke rehabilitation lab report" is
-still added as a task.
+code with no model call, and a task such as "Stroke rehabilitation lab report" is
+still added as a task. An emergency needs someone it is happening to ("I'm having a stroke", "my roommate can't
+breathe"), so coursework such as "stroke lab report", "seizure detection project", or "fire drill" is not
+one. Self-harm words used as a figure of speech ("I want to die if I fail this exam lol") are answered as
+usual after one gentle line with 988 and CPS; words such as "suicide" always get the full reply.
 
 Before any rule, `final_request` reads a correction at the end of the message:
 "Add HW due Dec 9, no wait, Dec 10" (also "actually make it", "I mean",
