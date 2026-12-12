@@ -41,6 +41,7 @@ from secretary.agent.guardrails import (
     explicit_due_date,
     task_creation_requested,
 )
+from secretary.agent.plan_changes import apply_change
 from secretary.agent.planner import (
     DEFAULT_HORIZON,
     day_budgets,
@@ -716,6 +717,29 @@ class Workflow:
                 summary = result["status"].replace("_", " ") + (f" · {result['reason']}" if result.get("reason") else "")
             self.log("build_plan", args, summary)
             return result
+
+    def change_plan(self, request: dict) -> bool:
+        """A change to the confirmed plan read by rules (plan_changes.change_request): clear, move or re-time
+        days. It goes through make_plan like build_plan and waits for the Approve button. False when the
+        request does not concern the confirmed plan."""
+        with self.lock:
+            result = apply_change(self.database, request)
+            if result is None:
+                return False
+            self.plan = result
+            parts = [f"clear {', '.join(day.isoformat() for day in request['clear'])}"] if request["clear"] else []
+            parts += [f"{day.isoformat()} {minutes or 'same'} min from {start or 'same time'}"
+                      for day, (minutes, start) in sorted(request["budgets"].items())]
+            if request["move_to"] is not None:
+                parts.append(f"move to {request['move_to'].isoformat()}")
+            if result["status"] == "draft":
+                summary = (f"draft #{result['plan_id']} · {len(result['blocks'])} block(s)"
+                           + (f" · clears {len(result.get('cleared', []))} day(s)" if result.get("cleared") else "")
+                           + " · waiting for approval")
+            else:
+                summary = result["status"].replace("_", " ") + (f" · {result['reason']}" if result.get("reason") else "")
+            self.log("build_plan", "change · " + "; ".join(parts), summary)
+            return True
 
 
 # A dotted date is removed with its "due"; a relative day only at the end, so "Tonight's reading" keeps its name.

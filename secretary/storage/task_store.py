@@ -400,7 +400,7 @@ def overlaps_in(connection: sqlite3.Connection, proposal: dict) -> list[dict]:
             continue
         saved = json.loads(row["proposal"])
         shared = sorted(plan_days(saved) & days)
-        if not shared:
+        if not shared or not saved.get("blocks"):  # An approved "clear this day" plan has nothing left to replace.
             continue
         blocks = saved.get("blocks", [])
         kept = [block for block in blocks if block.get("day", saved["day"]) not in shared]

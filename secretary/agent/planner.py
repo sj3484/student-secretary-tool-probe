@@ -421,10 +421,13 @@ def make_plan(
     because: list[str] | None = None,
     days: list[date] | None = None,
     budgets: dict[date, tuple[int, str | None]] | None = None,
+    clear: list[date] | None = None,
 ) -> dict:
     """Schedule open coursework into the same study window on each day of the horizon and save a draft.
     `days` overrides the horizon (a revision that also offers the days before the plan). `budgets` gives
     each day its own (minutes, start time), as in "Saturday for 2 hours and Sunday for 4 hours".
+    `clear` names days that get no study time: approving the draft removes the confirmed sessions on
+    them ("something came up tomorrow"), alone or with new time on other days ("move it to Saturday").
 
     Earliest deadline first; a unit may continue on a later day of the horizon, never after its due date.
     """
@@ -432,6 +435,17 @@ def make_plan(
     preferences = inputs["preferences"]
     daily_max = preferences["max_daily_minutes"]
     moved_from = None
+    cleared = sorted(set(clear or []) - set(budgets or {}))
+    if cleared and cleared[0] < current_date():
+        return invalid(f"{cleared[0]} is before today ({current_date()}); choose today or later.")
+    if cleared and not budgets and available_minutes is None:
+        # Only days to clear: a draft with no study blocks, approved like any other.
+        proposal = {
+            "horizon": "days", "days": [day.isoformat() for day in cleared], "day": cleared[0].isoformat(),
+            "start": None, "minutes": 0, "daily_max": daily_max, "blocks": [], "conflicts": [], "protected": [],
+            "cleared": [day.isoformat() for day in cleared],
+        }
+        return save_draft(database, inputs, proposal, replaces, because)
     if budgets:
         days, session, requested_minutes = sorted(budgets), {}, 0
         start_assumed = not any(start for _, start in budgets.values())
@@ -587,6 +601,15 @@ def make_plan(
         proposal["moved_from"] = moved_from
     if budgets:
         proposal["budgets"] = {day.isoformat(): {"start": start, "minutes": minutes} for day, (start, minutes) in session.items()}
+    if cleared:  # "Move tomorrow's study to Saturday": Saturday gets the blocks, tomorrow is cleared.
+        proposal["days"] = sorted({*proposal["days"], *(day.isoformat() for day in cleared)})
+        proposal["horizon"] = "days"
+        proposal["cleared"] = [day.isoformat() for day in cleared]
+    return save_draft(database, inputs, proposal, replaces, because)
+
+
+def save_draft(database: Path, inputs: dict, proposal: dict, replaces: int | None, because: list[str] | None) -> dict:
+    """Name the plan it revises, the reasons, and the confirmed days it would replace, then save the draft."""
     if replaces is not None:
         proposal["replaces_plan_id"] = replaces
     if because:
@@ -704,14 +727,24 @@ def describe_plan(result: dict) -> str:
     status = result["status"]
     hours = round(result.get("daily_max", MAX_DAILY_STUDY_MINUTES) / 60, 1)
     hours = int(hours) if hours == int(hours) else hours
+    if status == "nothing_scheduled":
+        return (f"You have no confirmed study sessions on {days_label(result['days'])}, so there is nothing to cancel. "
+                "Your Current schedule is in the Plan tab.")
+    if status == "draft" and result.get("cleared") and not result["blocks"]:
+        removed = sum(o["blocks"] for o in result.get("overlaps", []))
+        return (f"Draft: no study on {days_label(result['cleared'])}. Approving it removes {removed} study "
+                f"block{'s' if removed != 1 else ''} there; your other days stay as they are. Review it in Plan.")
     if status == "draft":
         count = len(result["blocks"])
         days = sorted({b.get("day", result["day"]) for b in result["blocks"]}) or [result["day"]]
         span = days_label(days) if len(days) <= 2 else f"{day_label(days[0])}–{day_label(days[-1])}"
         across = f"over {len(days)} days ({span})" if len(days) > 1 else f"on {span}"
         text = f"Draft: {count} study block{'s' if count != 1 else ''} {across}; starts at {result['start']}."
-        if result.get("overlaps"):
-            shared = sorted({day for o in result["overlaps"] for day in o["days"]})
+        cleared = result.get("cleared") or []
+        if cleared:
+            text += f" Approving it also clears {days_label(cleared)}."
+        shared = sorted({day for o in result.get("overlaps", []) for day in o["days"]} - set(cleared))
+        if shared:
             text += f" Replaces existing sessions on {days_label(shared)} only if approved."
         elif result.get("because"):
             text += " Your confirmed plan stays in place until you approve."
@@ -754,8 +787,11 @@ def describe_plan(result: dict) -> str:
             label = "on " + ", ".join(f"{day_name(day)} {month_name(day)} {day.day}" for day in days)
         else:
             label = f"on {day_name(days[0])}, {month_name(days[0])} {days[0].day}" if days else f"for {horizon}"
+        # The per-day example names days of this horizon; a single day gets no per-day example.
+        per_day = (f"“{day_name(days[0], short=False)} 2 hours and {day_name(days[1], short=False)} 3 hours”, "
+                   if days and len(days) > 1 else "")
         return (f"How much time is available {label}? For example, “2 hours from 14:00”, "
-                f"“Monday 2 hours and Wednesday 3 hours”, or “all day” (up to {hours} hours a day).")
+                f"{per_day}or “all day” (up to {hours} hours a day).")
     prompts = {
         "needs_availability": "How much time is available this weekend? For example, “2 hours on Saturday from 14:00” "
                               f"or “all day Sunday” (up to {hours} hours a day).",
