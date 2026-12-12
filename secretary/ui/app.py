@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
+from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -337,7 +337,7 @@ def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> No
             st.info(f"Existing sessions on {days_label(shared)} will be {done} only if you approve.")
             with st.expander("Replacement details"):
                 st.caption(overlap_notice(overlaps))
-        yes = f"{verb} {days_label(shared)}" if len(shared) <= 2 else f"{verb} {len(shared)} days"
+        yes = approve_label(plan, shared)
         no = "Keep current schedule"
     else:
         yes, no = "Approve plan", "Reject"

@@ -707,6 +707,23 @@ def days_label(days: list[str]) -> str:
     return ", ".join(day_label(day) for day in days)
 
 
+def approve_label(plan: dict, shared: list[str]) -> str:
+    """The approve button for a draft that shares days with a confirmed plan. It names every day the click
+    changes: "Clear Sun Dec 13, add Mon Dec 14" for a move, not just the replaced day."""
+    block_days = {block.get("day", plan.get("day")) for block in plan.get("blocks", [])}
+
+    def part(verb: str, days: list[str]) -> str:
+        return f"{verb} {days_label(days)}" if len(days) <= 2 else f"{verb} {len(days)} days"
+
+    parts = [part(verb, days) for verb, days in (
+        ("Replace", [day for day in shared if day in block_days]),
+        ("Clear", [day for day in shared if day not in block_days]),
+        ("add", sorted(block_days - set(shared))),
+    ) if days]
+    label = ", ".join(parts) or part("Replace", shared)
+    return label[0].upper() + label[1:]
+
+
 def overlap_notice(overlaps: list[dict]) -> str:
     """Compact approval impact; the shared days and retained days stay explicit."""
     parts = []

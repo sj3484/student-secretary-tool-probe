@@ -604,11 +604,13 @@ class Workflow:
                 "period": period,
                 "dated": [
                     {"task_id": r["source_id"], "title": display_title(r), "due": r["due"], "category": r["category"],
-                     "source": r["source_subject"][:80]}
+                     "source": r["source_subject"][:80], "needs": missing_details(r)}
                     for r in rows if r["due"]
                 ],
+                # "needs" lists what keeps a task under Needs details (a course number, a due date), as in the UI.
                 "needs_review": [
-                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80]}
+                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80],
+                     "needs": missing_details(r)}
                     for r in rows if not r["due"]
                 ],
                 # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.
