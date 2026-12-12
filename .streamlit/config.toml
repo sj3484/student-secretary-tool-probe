@@ -1,15 +1,25 @@
 [client]
 toolbarMode = "minimal"
 
+# Warm paper and ink with system (San Francisco) type. Jade, slate, brass, clay, and plum are the only
+# accent colours; badges and coloured text pick them up from here.
 [theme]
 base = "light"
-primaryColor = "#4F46E5"
-backgroundColor = "#F6F7F9"
-secondaryBackgroundColor = "#F1F3F6"
-textColor = "#0F172A"
-borderColor = "#E3E6EB"
-baseRadius = "10px"
+primaryColor = "#2F2A24"
+backgroundColor = "#F6F3EC"
+secondaryBackgroundColor = "#EEE9DF"
+textColor = "#2F2A24"
+linkColor = "#4A6585"
+borderColor = "#D8D0C2"
+baseRadius = "12px"
 baseFontSize = 15
-font = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
-headingFont = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
-headingFontWeights = [650, 650, 600, 600, 600, 600]
+font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif"
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+redColor = "#A54E3B"
+orangeColor = "#A66A2C"
+yellowColor = "#B0863F"
+blueColor = "#4A6585"
+greenColor = "#2E6A53"
+violetColor = "#7B5A80"
+grayColor = "#6D665D"
