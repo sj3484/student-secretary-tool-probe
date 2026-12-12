@@ -6,11 +6,13 @@ daily / weekly / monthly views, the study plan with Approve and Reject, and an a
 logs each tool call and anything waiting for the student.
 """
 
+import base64
 import html
 import os
 import re
 import time
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from email.utils import parseaddr
 from pathlib import Path
 
@@ -55,136 +57,241 @@ from secretary.storage.task_store import (
     update_task_due,
 )
 
-st.set_page_config(page_title="Student Secretary", page_icon=":material/event_note:", layout="wide")
+ASSETS = Path(__file__).parent / "assets"
+# Logos and icons the stylesheet uses, by CSS variable name (--ic-<name>). See assets/README.md.
+ICONS = {
+    "app": "app-icon.svg", "gmail": "gmail.svg", "google": "google-g.svg", "calendar": "ion-calendar.svg",
+    "alert": "ion-alert-bold.svg", "help": "ion-help-bold.svg", "check": "ion-checkmark-bold.svg", "alarm": "ion-alarm.svg",
+}
+
+
+@lru_cache
+def asset_uri(name: str) -> str:
+    """A file in assets/ as a data URI, so the page needs no static file server."""
+    return "data:image/svg+xml;base64," + base64.b64encode((ASSETS / name).read_bytes()).decode()
+
+
+st.set_page_config(page_title="Student Secretary", page_icon=str(ASSETS / "app-icon.svg"), layout="wide")
+st.html("<style>:root {" + " ".join(f"--ic-{name}: url('{asset_uri(file)}');" for name, file in ICONS.items()) + "}</style>")
 st.html(
     """
     <style>
-      :root { --ss-ink: #0F172A; --ss-muted: #64748B; --ss-soft: #475569; --ss-line: #E6E8EC; --ss-line-2: #EEF0F3;
-        --ss-brand: #4F46E5; --ss-brand-soft: #EEF0FF; --ss-card: #FFFFFF; }
-      .block-container { max-width: 1240px; padding-top: 1.6rem; padding-bottom: 2.5rem; }
+      /* Warm paper, ink, and five quiet accents; system type; soft cards. */
+      :root { --ss-page: #F6F3EC; --ss-card: #FBFAF7; --ss-raised: #FFFDF9; --ss-fill: #EEE9DF;
+        --ss-ink: #2F2A24; --ss-soft: #4F483F; --ss-muted: #6D665D; --ss-faint: #948B7E;
+        --ss-line: rgb(47 42 36 / 0.12); --ss-line-2: rgb(47 42 36 / 0.07);
+        --ss-jade: #2E6A53; --ss-slate: #4A6585; --ss-plum: #7B5A80; --ss-brass: #B0863F; --ss-clay: #A54E3B;
+        --ss-brand: var(--ss-slate); --ss-brand-soft: #E9EEF4; --ss-brand-ink: #37506E;
+        --ss-pos-bg: #EEF8F0; --ss-pos-ink: #235747; --ss-pos-line: #B7DFC0;
+        --ss-warn-bg: #FFF8E4; --ss-warn-ink: #6C5014; --ss-warn-line: #E4D3A0;
+        --ss-neg-bg: #FBEEEA; --ss-neg-ink: #8F3F2F; --ss-neg-line: #EBC9C0;
+        --ss-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.06), 0 1px 2px rgb(47 42 36 / 0.05), 0 8px 24px rgb(47 42 36 / 0.04);
+        --ss-hl: inset 0 1px 0 rgb(255 255 255 / 0.62);
+        --ss-round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+        --ss-ease: cubic-bezier(0.2, 0.7, 0.2, 1); --ss-spring: cubic-bezier(0.32, 0.72, 0, 1); }
+      .block-container { max-width: 1240px; padding-top: 1.8rem; padding-bottom: 2.5rem; }
       [data-testid="stCaptionContainer"] { color: var(--ss-muted); }
 
-      /* Cards: white panels with a hairline border, no heavy shadow. */
+      /* Cards: raised paper, a hairline, and a soft shadow. */
       [class*="st-key-card-"] {
-        background: var(--ss-card); border: 1px solid var(--ss-line); border-radius: 16px;
-        padding: 1.15rem 1.25rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        background: var(--ss-card); border: 0; border-radius: 20px;
+        padding: 1.2rem 1.35rem; box-shadow: var(--ss-hl), var(--ss-shadow);
       }
-      .ss-card-title { font-size: 0.72rem; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase;
-        color: var(--ss-muted); margin: 0 0 0.2rem; }
+      .ss-card-title { font-size: 0.98rem; font-weight: 650; letter-spacing: -0.01em; color: var(--ss-ink); margin: 0 0 0.3rem; }
 
-      /* Header */
-      .ss-hero { display: flex; align-items: center; gap: 0.85rem; }
-      .ss-logo { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
-        background: var(--ss-brand); box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25); }
-      .ss-logo::after { content: ""; width: 22px; height: 22px; background: no-repeat center / contain
-        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='3'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13'/%3E%3C/svg%3E"); }
-      .ss-title { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.025em; margin: 0; line-height: 1.15; color: var(--ss-ink); }
-      .ss-sub { color: var(--ss-muted); font-size: 0.9rem; margin: 0.2rem 0 0; }
-      .ss-today { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.4rem 0.8rem;
-        border-radius: 999px; background: var(--ss-card); border: 1px solid var(--ss-line); color: var(--ss-soft);
-        font-size: 0.85rem; font-weight: 500; }
-      .ss-dot { width: 7px; height: 7px; border-radius: 50%; background: #10B981; display: inline-block;
-        box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15); }
+      /* Header: a large title, as on a system app's first screen. */
+      .ss-hero { display: flex; align-items: center; gap: 0.95rem; }
+      .ss-logo { width: 50px; height: 50px; background: var(--ic-app) center / contain no-repeat;
+        filter: drop-shadow(0 1px 1px rgb(47 42 36 / 0.10)) drop-shadow(0 6px 12px rgb(47 42 36 / 0.12)); }
+      .ss-title { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.035em; margin: 0; line-height: 1.1; color: var(--ss-ink); }
+      .ss-sub { color: var(--ss-muted); font-size: 0.92rem; margin: 0.25rem 0 0; }
+      .ss-today { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.9rem;
+        border-radius: 999px; background: var(--ss-card); box-shadow: var(--ss-hl), var(--ss-shadow); color: var(--ss-soft);
+        font-family: var(--ss-round); font-size: 0.85rem; font-weight: 550; }
+      .ss-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ss-jade); display: inline-block;
+        box-shadow: 0 0 0 3px rgb(46 106 83 / 0.16); }
 
-      /* Stats: one quiet row, the colour only in a small dot. */
-      .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
-      .ss-stat { background: var(--ss-card); border: 1px solid var(--ss-line); border-radius: 14px; padding: 0.85rem 1rem;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); display: flex; flex-direction: column-reverse; gap: 0.15rem; }
-      .ss-stat-value { font-size: 1.65rem; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1;
-        font-variant-numeric: tabular-nums; color: var(--ss-ink); }
-      .ss-stat-label { display: flex; align-items: center; gap: 0.45rem; color: var(--ss-muted); font-weight: 500; font-size: 0.82rem; }
-      .ss-stat-label::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+      /* Stats: a round coloured icon, the count beside it, and a plain label underneath. */
+      .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; }
+      .ss-stat { background: var(--ss-card); border-radius: 18px; padding: 0.8rem 0.95rem 0.75rem;
+        box-shadow: var(--ss-hl), var(--ss-shadow); transition: transform 320ms var(--ss-spring), box-shadow 320ms ease; }
+      .ss-stat:hover { transform: translateY(-2px);
+        box-shadow: var(--ss-hl), 0 0 0 0.5px rgb(47 42 36 / 0.06), 0 2px 4px rgb(47 42 36 / 0.05), 0 14px 30px rgb(47 42 36 / 0.08); }
+      .ss-stat-top { display: flex; align-items: center; justify-content: space-between; }
+      .ss-stat-icon { position: relative; width: 32px; height: 32px; border-radius: 50%; background: var(--accent);
+        box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px color-mix(in oklab, var(--accent) 45%, transparent); }
+      .ss-stat-icon::after { content: ""; position: absolute; inset: 0; background: #fff;
+        -webkit-mask: var(--ic) center / 56% no-repeat; mask: var(--ic) center / 56% no-repeat; }
+      .ss-stat-value { font-family: var(--ss-round); font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em;
+        line-height: 1; font-variant-numeric: tabular-nums; color: var(--ss-ink); }
+      .ss-stat-label { margin-top: 0.55rem; font-weight: 600; font-size: 0.92rem; color: var(--ss-muted); }
 
       /* Reminders */
-      .ss-remind, .ss-remind-urgent { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.7rem 1rem;
-        border-radius: 14px; font-size: 0.88rem; line-height: 1.6; }
-      .ss-remind { background: #FEF2F2; border: 1px solid #FBD5D5; color: #7F1D1D; }
-      .ss-remind-urgent { background: #FFFBEB; border: 1px solid #FCE7B2; color: #713F12; }
+      .ss-remind, .ss-remind-urgent { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.75rem 1.05rem;
+        border-radius: 16px; font-size: 0.88rem; line-height: 1.6; }
+      .ss-remind { background: var(--ss-neg-bg); box-shadow: inset 0 0 0 1px var(--ss-neg-line); color: var(--ss-neg-ink); }
+      .ss-remind-urgent { background: var(--ss-warn-bg); box-shadow: inset 0 0 0 1px var(--ss-warn-line); color: var(--ss-warn-ink); }
       .ss-remind b, .ss-remind-urgent b { font-weight: 650; }
-      .ss-bell { flex: none; width: 22px; height: 22px; margin-top: 0.05rem; border-radius: 7px; font-size: 0;
-        background: currentColor no-repeat center / 14px; opacity: 0.85;
-        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='13' r='8'/%3E%3Cpath d='M12 9v4l2 2M5 3 2 6M22 6l-3-3'/%3E%3C/svg%3E") no-repeat center / 16px;
-                mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='13' r='8'/%3E%3Cpath d='M12 9v4l2 2M5 3 2 6M22 6l-3-3'/%3E%3C/svg%3E") no-repeat center / 16px; }
+      .ss-bell { flex: none; width: 20px; height: 20px; margin-top: 0.12rem; font-size: 0; background: currentColor; opacity: 0.85;
+        -webkit-mask: var(--ic-alarm) center / contain no-repeat; mask: var(--ic-alarm) center / contain no-repeat; }
 
       /* Source tiles: part of the card, not a second card inside it. */
       [class*="st-key-tile-"] { background: transparent; border: 0; padding: 0.15rem 0 0; }
-      .ss-tile-head { display: flex; align-items: center; gap: 0.6rem; font-weight: 650; color: var(--ss-ink); font-size: 1rem; }
-      .ss-tile-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 0.95rem;
-        background: #FEF2F2 !important; }
-      .ss-tile-text { color: var(--ss-muted); font-size: 0.86rem; margin: 0.35rem 0 0.1rem; line-height: 1.5; max-width: 760px; }
-      .ss-mail::after { content: ""; width: 16px; height: 16px; background: #DC2626;
-        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='m3 7 9 6 9-6'/%3E%3C/svg%3E") no-repeat center / contain;
-                mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='m3 7 9 6 9-6'/%3E%3C/svg%3E") no-repeat center / contain; }
+      .ss-tile-head { display: flex; align-items: center; gap: 0.65rem; font-weight: 650; color: var(--ss-ink); font-size: 1rem; }
+      .ss-tile-icon { width: 26px; height: 26px; display: inline-block; }
+      .ss-tile-text { color: var(--ss-muted); font-size: 0.87rem; margin: 0.4rem 0 0.1rem; line-height: 1.5; max-width: 760px; }
+      .ss-mail { background: var(--ic-gmail) center / contain no-repeat; }
       .ss-avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff;
-        font-weight: 700; font-size: 0.85rem; background: #10B981; }
-      .ss-saved { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0.35rem 0 0; padding: 0.15rem 0.6rem;
-        border-radius: 999px; background: #ECFDF5; color: #047857; font-size: 0.78rem; font-weight: 600; }
+        font-family: var(--ss-round); font-weight: 700; font-size: 0.85rem; background: var(--ss-jade); }
+      .ss-saved { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0.4rem 0 0; padding: 0.16rem 0.65rem;
+        border-radius: 999px; background: var(--ss-pos-bg); box-shadow: inset 0 0 0 1px var(--ss-pos-line);
+        color: var(--ss-pos-ink); font-family: var(--ss-round); font-size: 0.78rem; font-weight: 600; }
+
+      /* Buttons: pills. The main action is ink; the others are paper with a hairline. */
+      [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-secondary"] {
+        border-radius: 999px; font-weight: 550; padding-inline: 1.05rem;
+        transition: transform 120ms var(--ss-ease), box-shadow 160ms ease, background 160ms ease; }
+      [data-testid="stBaseButton-primary"] { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(47 42 36 / 0.22); }
+      [data-testid="stBaseButton-secondary"] { background: var(--ss-raised); border-color: var(--ss-line);
+        box-shadow: 0 1px 1px rgb(47 42 36 / 0.04); }
+      [data-testid="stBaseButton-secondary"]:hover { background: #fff; border-color: rgb(47 42 36 / 0.22); color: var(--ss-ink); }
+      [data-testid="stBaseButton-primary"]:active, [data-testid="stBaseButton-secondary"]:active { transform: scale(0.98); }
+
+      .st-key-google-signin button { background: #fff; border-color: rgb(47 42 36 / 0.16); gap: 0.55rem; }
+      .st-key-google-signin button::before { content: ""; flex: none; width: 17px; height: 17px;
+        background: var(--ic-google) center / contain no-repeat; }
 
       /* Chat */
       [data-testid="stChatMessage"] { background: transparent; padding: 0.4rem 0.2rem; gap: 0.75rem; }
-      /* The student's messages (the only ones without a tool caption) sit in a light bubble. */
-      [data-testid="stChatMessage"]:not(:has([data-testid="stCaptionContainer"])) { background: #F4F5F8;
-        border-radius: 12px; padding: 0.55rem 0.7rem; margin: 0.35rem 0; }
+      /* The student's messages sit in an ink bubble on the right. */
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { flex-direction: row-reverse;
+        background: transparent; padding: 0.25rem 0.2rem; margin: 0.35rem 0; }
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) > :first-child { display: none; }
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stChatMessageContent"] {
+        flex: 0 1 auto; width: fit-content; max-width: 86%; margin-left: auto; background: var(--ss-ink);
+        border-radius: 18px 18px 6px 18px; padding: 0.5rem 0.9rem; }
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stMarkdownContainer"],
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stMarkdownContainer"] p {
+        color: #FBFAF7; }
       [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li { margin-bottom: 0.1rem; }
-      [data-testid="stChatInput"] { border-radius: 14px; }
+      [data-testid="stChatMessage"] img { border-radius: 0; background: transparent; }
+      [data-testid="stChatInput"] { border-radius: 999px; }
+      [data-testid="stChatInput"] > div { border-radius: 999px; background: var(--ss-raised); }
       .ss-empty { color: var(--ss-soft); font-size: 0.92rem; line-height: 1.6; padding: 0.3rem 0.1rem; }
-      .ss-empty h4 { color: var(--ss-ink); font-size: 1.1rem; font-weight: 650; letter-spacing: -0.01em; margin: 0 0 0.7rem; padding: 0; }
-      .ss-step { display: flex; gap: 0.75rem; align-items: flex-start; margin: 0.6rem 0; }
-      .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 8px; background: var(--ss-brand-soft); color: var(--ss-brand);
-        display: grid; place-items: center; font-size: 0.78rem; font-weight: 700; margin-top: 0.05rem; }
+      .ss-empty h4 { color: var(--ss-ink); font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 0.8rem; padding: 0; }
+      .ss-step { display: flex; gap: 0.8rem; align-items: flex-start; margin: 0.65rem 0; }
+      .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--ss-ink); color: var(--ss-page);
+        display: grid; place-items: center; font-family: var(--ss-round); font-size: 0.78rem; font-weight: 700; margin-top: 0.05rem; }
       .ss-step b { color: var(--ss-ink); font-weight: 600; }
-      .ss-note { margin-top: 1rem; padding: 0.65rem 0.85rem; border-radius: 10px; background: #F8FAFC;
-        border: 1px dashed #D9DEE5; font-size: 0.84rem; color: var(--ss-muted); }
+      .ss-note { margin-top: 1rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--ss-fill);
+        border: 0; font-size: 0.84rem; color: var(--ss-muted); }
 
-      /* Task rows */
-      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.55rem 0.25rem; border-bottom: 1px solid var(--ss-line-2);
-        border-radius: 8px; transition: background 0.12s ease; }
-      .st-key-task-list [data-testid="stHorizontalBlock"]:hover { background: #F8FAFC; }
+      /* Task rows: a grouped list with hairlines between rows. */
+      .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.6rem 0.3rem; border-bottom: 1px solid var(--ss-line-2);
+        border-radius: 10px; transition: background 0.16s ease; }
+      .st-key-task-list [data-testid="stHorizontalBlock"]:hover { background: rgb(47 42 36 / 0.03); }
       .st-key-task-list [data-testid="stMarkdownContainer"] p { margin-bottom: 0; line-height: 1.45; }
-      .ss-chip { width: 44px; border-radius: 10px; text-align: center; padding: 0.25rem 0 0.3rem;
-        background: var(--bg); color: var(--fg); line-height: 1.05; }
-      .ss-chip-m { font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-      .ss-chip-d { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-      .ss-section { display: flex; align-items: center; gap: 0.5rem; margin: 1rem 0 0.2rem; font-size: 0.72rem;
-        font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--c); }
-      .ss-section::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
-      .ss-count { background: #F1F3F6; color: var(--ss-soft); border-radius: 999px; padding: 0.05rem 0.5rem;
-        font-size: 0.7rem; letter-spacing: 0; }
+      /* The checkbox is a circle; done is jade. */
+      .st-key-task-list [data-testid="stCheckbox"] label > span + div { width: 21px; height: 21px; border-radius: 50%;
+        border-width: 1.5px; border-color: rgb(47 42 36 / 0.28);
+        transition: background 200ms ease, border-color 200ms ease, transform 260ms var(--ss-spring); }
+      .st-key-task-list [data-testid="stCheckbox"] label:hover > span + div { border-color: var(--ss-jade); }
+      .st-key-task-list [data-testid="stCheckbox"] label:active > span + div { transform: scale(0.88); }
+      .st-key-task-list [data-testid="stCheckbox"] label:has(input:checked) > span + div { background-color: var(--ss-jade);
+        border-color: var(--ss-jade); }
+      /* Date tile: a small calendar page, the month on a coloured band. */
+      .ss-chip { width: 46px; border-radius: 11px; overflow: hidden; text-align: center; background: var(--ss-raised);
+        box-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.16), 0 1px 2px rgb(47 42 36 / 0.08); line-height: 1; }
+      .ss-chip-m { font-size: 0.56rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
+        color: #fff; background: var(--fg); padding: 0.22rem 0 0.18rem; }
+      .ss-chip-d { font-family: var(--ss-round); font-size: 1.12rem; font-weight: 650; font-variant-numeric: tabular-nums;
+        color: var(--ss-ink); padding: 0.24rem 0 0.3rem; }
+      .ss-section { display: flex; align-items: baseline; gap: 0.45rem; margin: 1.1rem 0 0.2rem; font-size: 1rem;
+        font-weight: 700; letter-spacing: -0.015em; color: color-mix(in oklab, var(--c) 86%, var(--ss-ink)); }
+      .ss-count { color: var(--ss-faint); font-family: var(--ss-round); font-size: 0.86rem; font-weight: 600; letter-spacing: 0; }
 
-      /* Tabs */
-      [data-testid="stTabs"] button[role="tab"] p { font-weight: 550; }
+      /* Tabs: a segmented control. */
+      [data-testid="stTabs"] [role="tablist"] { background: var(--ss-fill); border-radius: 11px; padding: 3px;
+        gap: 2px; width: fit-content; max-width: 100%; height: auto; margin-bottom: 0.6rem; }
+      [data-testid="stTabs"] [role="tablist"]::after, [data-testid="stTabs"] .react-aria-SelectionIndicator,
+      [data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"] { display: none; }
+      [data-testid="stTabs"] [role="tab"] { height: auto; padding: 0.3rem 0.9rem; border-radius: 8.5px; cursor: pointer;
+        color: var(--ss-soft); transition: background 180ms ease, box-shadow 180ms ease, color 180ms ease; }
+      [data-testid="stTabs"] [role="tab"] p { font-weight: 550; font-size: 0.86rem; color: inherit; }
+      [data-testid="stTabs"] [role="tab"]:hover { color: var(--ss-ink); }
+      [data-testid="stTabs"] [role="tab"][aria-selected="true"] { background: var(--ss-raised); color: var(--ss-ink);
+        box-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.08), 0 1px 3px rgb(47 42 36 / 0.14); }
+
+      /* Filters (All / Today / ..., Day / Week / Month): capsules; the chosen one is ink. */
+      [data-testid="stButtonGroup"] [role="radiogroup"]:has(button[data-variant="segmented_control"]) { gap: 0.35rem; }
+      [data-testid="stButtonGroup"] button[data-variant="segmented_control"] { border-radius: 999px !important;
+        border: 1px solid var(--ss-line) !important; background: var(--ss-raised); color: var(--ss-soft);
+        padding-inline: 0.85rem; transition: background 160ms ease, color 160ms ease, border-color 160ms ease; }
+      [data-testid="stButtonGroup"] button[data-variant="segmented_control"] p { font-size: 0.82rem; font-weight: 550; color: inherit; }
+      [data-testid="stButtonGroup"] button[data-variant="segmented_control"]:hover { color: var(--ss-ink); border-color: rgb(47 42 36 / 0.24) !important; }
+      [data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] { background: var(--ss-ink) !important;
+        border-color: var(--ss-ink) !important; color: var(--ss-page) !important; }
 
       /* Plan */
-      .ss-time { font-variant-numeric: tabular-nums; color: var(--ss-brand); font-weight: 600; font-size: 0.86rem; }
-      .ss-plan-head { font-size: 1.05rem; font-weight: 650; color: var(--ss-ink); margin: 0.4rem 0 0.1rem; }
-      .ss-day-head { font-size: 0.74rem; font-weight: 700; color: var(--ss-muted); margin: 0.7rem 0 0.15rem;
-        text-transform: uppercase; letter-spacing: 0.08em; }
+      .ss-time { font-family: var(--ss-round); font-variant-numeric: tabular-nums; color: var(--ss-brand-ink); font-weight: 600; font-size: 0.86rem; }
+      .ss-plan-head { font-size: 1.05rem; font-weight: 650; letter-spacing: -0.01em; color: var(--ss-ink); margin: 0.4rem 0 0.1rem; }
+      .ss-day-head { font-size: 0.7rem; font-weight: 700; color: var(--ss-faint); margin: 0.8rem 0 0.15rem;
+        text-transform: uppercase; letter-spacing: 0.06em; }
 
-      /* Approval bar under the chat */
-      .st-key-approval { background: var(--ss-brand-soft); border: 1px solid #D4D7FB; border-radius: 12px; padding: 0.75rem 0.9rem; }
+      /* Approval under the chat: a raised sheet with a faint slate wash. */
+      .st-key-approval { background: linear-gradient(180deg, color-mix(in oklab, var(--ss-slate) 7%, var(--ss-raised)), var(--ss-raised) 70%);
+        border: 0; border-radius: 18px; padding: 0.9rem 1rem;
+        box-shadow: var(--ss-hl), 0 0 0 0.5px color-mix(in oklab, var(--ss-slate) 34%, transparent), 0 10px 28px rgb(47 42 36 / 0.10); }
 
       /* Calendar views */
       .ss-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.35rem; }
       .ss-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.25rem; }
-      .ss-cal-dow { font-size: 0.68rem; font-weight: 700; color: var(--ss-muted); text-transform: uppercase;
+      .ss-cal-dow { font-size: 0.66rem; font-weight: 700; color: var(--ss-faint); text-transform: uppercase;
         letter-spacing: 0.06em; text-align: center; }
-      .ss-cal-day { background: #FAFBFC; border: 1px solid var(--ss-line-2); border-radius: 10px; padding: 0.3rem 0.35rem;
-        min-height: 5.2rem; font-size: 0.72rem; line-height: 1.3; overflow: hidden; }
+      .ss-cal-day { background: var(--ss-raised); box-shadow: inset 0 0 0 1px var(--ss-line-2); border: 0; border-radius: 11px;
+        padding: 0.32rem 0.38rem; min-height: 5.2rem; font-size: 0.72rem; line-height: 1.3; overflow: hidden; }
       .ss-month .ss-cal-day { min-height: 3.6rem; }
-      .ss-cal-day.today { border: 1.5px solid var(--ss-brand); background: #FFFFFF; box-shadow: 0 0 0 3px var(--ss-brand-soft); }
+      .ss-cal-day.today { background: #fff; box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--ss-clay) 55%, transparent); }
       .ss-cal-day.out { opacity: 0.4; }
-      .ss-cal-n { font-weight: 650; color: var(--ss-ink); font-size: 0.76rem; }
-      .ss-cal-due { display: block; margin-top: 0.15rem; padding: 0.05rem 0.3rem; border-radius: 5px;
-        background: #FEE2E2; color: #991B1B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .ss-cal-due.done { background: #D1FAE5; color: #065F46; text-decoration: line-through; }
-      .ss-cal-block { display: block; margin-top: 0.15rem; padding: 0.05rem 0.3rem; border-radius: 5px;
-        background: #E0E7FF; color: #3730A3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ss-cal-n { font-family: var(--ss-round); font-weight: 650; color: var(--ss-ink); font-size: 0.78rem; }
+      .ss-cal-day.today .ss-cal-n { display: inline-grid; place-items: center; min-width: 1.35rem; height: 1.35rem;
+        padding: 0 0.25rem; border-radius: 999px; background: var(--ss-clay); color: #fff; }
+      .ss-cal-due { display: block; margin-top: 0.16rem; padding: 0.06rem 0.34rem; border-radius: 6px;
+        background: var(--ss-neg-bg); color: var(--ss-neg-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ss-cal-due.done { background: var(--ss-pos-bg); color: var(--ss-pos-ink); text-decoration: line-through; }
+      .ss-cal-block { display: block; margin-top: 0.16rem; padding: 0.06rem 0.34rem; border-radius: 6px;
+        background: var(--ss-brand-soft); color: var(--ss-brand-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       /* Activity */
-      .ss-act { font-size: 0.83rem; line-height: 1.5; padding: 0.35rem 0; border-bottom: 1px solid var(--ss-line-2); color: var(--ss-soft); }
-      .ss-act code { background: var(--ss-brand-soft); color: #3730A3; padding: 0 0.3rem; border-radius: 5px; font-size: 0.78rem; }
-      .ss-act-turn { font-weight: 650; color: var(--ss-ink); padding-top: 0.65rem; }
-      .ss-act-wait { color: #B45309; font-weight: 600; }
+      .ss-act { font-size: 0.83rem; line-height: 1.5; padding: 0.38rem 0; border-bottom: 1px solid var(--ss-line-2); color: var(--ss-soft); }
+      .ss-act code { background: var(--ss-fill); color: var(--ss-ink); padding: 0 0.34rem; border-radius: 6px; font-size: 0.78rem; }
+      .ss-act-turn { font-weight: 650; color: var(--ss-ink); padding-top: 0.7rem; }
+      .ss-act-wait { color: #8F6A22; font-weight: 600; }
+
+      /* Motion: things arrive from just below and settle, in order; nothing bounces or spins. */
+      @keyframes ss-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+      @keyframes ss-pop { from { opacity: 0; transform: translateY(10px) scale(0.92); } to { opacity: 1; transform: none; } }
+      @keyframes ss-fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+      .ss-hero, .ss-today { animation: ss-rise 600ms var(--ss-spring) both; }
+      .st-key-card-sources { animation: ss-rise 640ms var(--ss-spring) 60ms both; }
+      .ss-stat { animation: ss-rise 640ms var(--ss-spring) both; }
+      .ss-stat:nth-child(1) { animation-delay: 120ms; } .ss-stat:nth-child(2) { animation-delay: 170ms; }
+      .ss-stat:nth-child(3) { animation-delay: 220ms; } .ss-stat:nth-child(4) { animation-delay: 270ms; }
+      .ss-remind, .ss-remind-urgent { animation: ss-rise 640ms var(--ss-spring) 300ms both; }
+      .st-key-card-chat { animation: ss-rise 680ms var(--ss-spring) 340ms both; }
+      .st-key-card-side { animation: ss-rise 680ms var(--ss-spring) 400ms both; }
+      [data-testid="stChatMessage"] { animation: ss-pop 420ms var(--ss-spring) both; transform-origin: 0 100%; }
+      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { transform-origin: 100% 100%; }
+      .st-key-approval { animation: ss-rise 520ms var(--ss-spring) both; }
+      [data-testid="stTabPanel"] { animation: ss-fade 280ms ease both; }
+
+      /* Continuous ("squircle") corners where the browser has them. */
+      @supports (corner-shape: squircle) {
+        [class*="st-key-card-"], .ss-stat, .st-key-approval { corner-shape: squircle; border-radius: 30px; }
+        .ss-chip, .ss-cal-day, .ss-remind, .ss-remind-urgent, .ss-note { corner-shape: squircle; border-radius: 16px; }
+      }
+
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     </style>
     """
 )
@@ -205,7 +312,7 @@ CATEGORY_BADGES = {
     "deadline": ":gray-badge[Admin deadline]",
 }
 CATEGORY_NAMES = {"assignment": "Assignment", "payment": "Payment", "appointment": "Appointment", "deadline": "Admin deadline"}
-AVATARS = {"user": ":material/person:", "assistant": ":material/event_note:"}
+AVATARS = {"user": ":material/person:", "assistant": str(ASSETS / "app-icon.svg")}
 PLAN_STATUS = {
     "draft": ("Draft · waiting for your approval", "blue"),
     "stale": ("Stale · tasks changed", "orange"),
@@ -319,10 +426,10 @@ def task_section(task: dict) -> str:
 
 # Section order and colors in the task list.
 SECTIONS = {
-    "Overdue": "#E03131",
-    "Next 7 days": "#3B5BDB",
-    "Later": "#5C7CFA",
-    "Done": "#2B8A3E",
+    "Overdue": "#A54E3B",
+    "Next 7 days": "#4A6585",
+    "Later": "#7B8494",
+    "Done": "#2E6A53",
 }
 
 
@@ -665,7 +772,7 @@ with st.container(key="card-sources"):
                 "Read-only: the app can never send or delete mail.</p>"
             )
             with st.container(horizontal=True):
-                if st.button("Sign in with Google", icon=":material/login:", type="primary"):
+                if st.button("Sign in with Google", key="google-signin"):
                     sign_in_gmail()
                     st.rerun()
                 if st.button(
@@ -734,17 +841,18 @@ for label, slot in saved_slots.items():
         slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {'the sample inbox' if label == 'Sample email' else label}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
-    ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4C6EF5"),
-    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#FA5252"),
-    ("Needs details", len(uncertain), "#FD7E14"),
-    ("Completed", len(all_tasks) - len(open_tasks), "#12B886"),
+    ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4A6585", "calendar"),
+    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#A54E3B", "alert"),
+    ("Needs details", len(uncertain), "#B0863F", "help"),
+    ("Completed", len(all_tasks) - len(open_tasks), "#2E6A53", "check"),
 ]
 st.html(
     "<div class='ss-stats'>"
     + "".join(
-        f"<div class='ss-stat' style='--accent:{color}'><div class='ss-stat-value'>{value}</div>"
+        f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
+        f"<div class='ss-stat-top'><span class='ss-stat-icon'></span><span class='ss-stat-value'>{value}</span></div>"
         f"<div class='ss-stat-label'>{label}</div></div>"
-        for label, value, color in stats
+        for label, value, color, icon in stats
     )
     + "</div>"
 )
@@ -868,15 +976,15 @@ with tasks_tab:
             # The section heading says the status; the row says how far away the deadline is.
             title = safe(display_title(task))
             if task["completed"]:
-                title, colors = f":gray[~~{title}~~]", ("#F1F3F5", "#868E96")
+                title, colors = f":gray[~~{title}~~]", ("#F1EEE7", "#A39A8C")
             elif not task["due"]:
-                colors = ("#FFF4E6", "#E8590C")
+                colors = ("#FFF8E4", "#A66A2C")
             elif task["due"] < current_date().isoformat():
-                colors = ("#FFF5F5", "#E03131")
+                colors = ("#FBEEEA", "#A54E3B")
             elif task["due"] <= (current_date() + timedelta(days=1)).isoformat():
-                colors = ("#FFF9DB", "#E67700")
+                colors = ("#FFF8E4", "#B0863F")
             else:
-                colors = ("#EDF2FF", "#3B5BDB")
+                colors = ("#E9EEF4", "#4A6585")
             if task["due"]:
                 day = date.fromisoformat(task["due"])
                 month, number = month_name(day), str(day.day)
@@ -1125,7 +1233,7 @@ with calendar_tab:
             f"<span class='ss-cal-block' title='{html.escape(b['title'])}'>{b['start']} {html.escape(b['title'])}</span>"
             for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
         ]
-        more = f"<span style='color:#475467'>+{len(items) - limit} more</span>" if len(items) > limit else ""
+        more = f"<span style='color:#6D665D'>+{len(items) - limit} more</span>" if len(items) > limit else ""
         classes = "ss-cal-day" + (" today" if day == current_date() else "") + (" out" if out else "")
         return f"<div class='{classes}'><span class='ss-cal-n'>{day.day}</span>{''.join(items[:limit])}{more}</div>"
 
@@ -1328,4 +1436,4 @@ with activity_tab:
             if entry["kind"] in TOOL_NAMES:
                 text = re.sub(r"^(\w+)\(", r"<code>\1</code>(", text)
             css = {"turn": "ss-act ss-act-turn", "approval": "ss-act ss-act-wait", "question": "ss-act ss-act-wait"}
-            st.html(f"<div class='{css.get(entry['kind'], 'ss-act')}'><span style='color:#667085'>{entry['at']}</span> · {text}</div>")
+            st.html(f"<div class='{css.get(entry['kind'], 'ss-act')}'><span style='color:#948B7E'>{entry['at']}</span> · {text}</div>")
