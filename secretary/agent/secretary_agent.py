@@ -37,6 +37,7 @@ from secretary.agent.guardrails import (
     DOT_DATE,
     RELATIVE_DAY,
     SICK,
+    SICK_CARE,
     SICK_REPLY,
     WEEKDAY_DATE,
     WEEKDAY_LOOKUP,
@@ -229,8 +230,12 @@ BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\
 
 def run_turn(message: str, database: Path, **options) -> Turn:
     """One chat turn (`answer_turn`). Self-harm words used as a figure of speech ("I want to die if I fail
-    lol") are answered as usual, after one gentle line with the help lines."""
+    lol") are answered as usual, after one gentle line with the help lines. A sick student who also asks a
+    question ("I'm sick today. What's due soon?") gets the answer after one line of care."""
     turn = answer_turn(message, database, **options)
+    if (SICK.search(message) and turn.check != "safety" and not turn.error and turn.text
+            and not turn.text.startswith(SICK_CARE)):
+        turn.text = f"{SICK_CARE} {turn.text}"
     if (note := safety_note(message.strip())) and turn.check != "safety":
         turn.text = f"{note} {turn.text}".strip()
     return turn
@@ -271,7 +276,7 @@ def answer_turn(
         if workflow.change_plan(change):
             turn = finish(Turn("", workflow), message)
             if SICK.search(message):
-                turn.text = ("Sorry you're not feeling well; rest comes first. " + turn.text
+                turn.text = (SICK_CARE + " " + turn.text
                              + " To ask for extensions, “What's due this week?” lists your deadlines.")
             return turn
     # Rule: being sick, with no request to act on, gets care, help lines and what chat can do next.
