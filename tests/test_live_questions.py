@@ -11,10 +11,11 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from secretary.agent.guardrails import EMERGENCY_REPLY, SELF_HARM_NOTE, SELF_HARM_REPLY, SICK_REPLY, safety_reply
+from secretary.agent.guardrails import (EMERGENCY_REPLY, PANIC_REPLY, SELF_HARM_NOTE, SELF_HARM_REPLY, SICK_CARE,
+                                        SICK_REPLY, safety_reply)
 from secretary.agent.plan_changes import change_request
 from secretary.agent.planner import describe_plan, make_plan
-from secretary.agent.secretary_agent import run_turn
+from secretary.agent.secretary_agent import Turn, run_turn
 from secretary.storage.task_store import get_plan, import_records, latest_plan, resolve_plan
 
 
@@ -99,6 +100,27 @@ class PlanChangeTest(unittest.TestCase):
         turn = self.turn("Move tomorrow's study to December 1.")
         self.assertIn("before today", turn.text)
         self.assertEqual(latest_plan(self.database)["id"], self.week)
+
+    def test_a_move_can_name_a_new_time(self):
+        # Tomorrow (Sat Dec 5) has 60 minutes from 14:00; so does Monday Dec 7.
+        for message, minutes, start in (("Move tomorrow's study to Monday, starting at 3pm", 120, "15:00"),
+                                        ("Move tomorrow's study to Monday at 3pm", 120, "15:00"),
+                                        ("Move tomorrow's study to Monday from 15:00 for 1 hour", 60, "15:00"),
+                                        ("Move tomorrow's study to Monday for 90 minutes.", 90, "14:00"),
+                                        ("Move tomorrow's study to Monday", 120, "14:00")):
+            with self.subTest(message=message):
+                self.turn(message)
+                draft = latest_plan(self.database)
+                self.assertEqual(draft["status"], "draft")
+                self.assertEqual(draft["budgets"], {"2026-12-07": {"start": start, "minutes": minutes}})
+                self.assertEqual(draft["cleared"], ["2026-12-05"])  # The source day is only cleared.
+                resolve_plan(self.database, draft["id"], approve=False)
+
+    def test_a_move_time_does_not_reach_another_days_clause(self):
+        self.turn("Move tomorrow's study to Monday and I only have 30 minutes Tuesday now")
+        draft = latest_plan(self.database)
+        self.assertEqual(draft["budgets"], {"2026-12-07": {"start": "14:00", "minutes": 120},
+                                            "2026-12-08": {"start": "14:00", "minutes": 30}})
 
     def test_the_app_says_replaced_for_a_retimed_day(self):
         with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}), \
@@ -197,6 +219,33 @@ class SafetyTest(unittest.TestCase):
                 self.assertTrue(run_turn(message, self.database, model=None).text.startswith(SELF_HARM_NOTE))
         # Serious words always get the full reply, joke markers or not.
         self.assertEqual(safety_reply("thinking about suicide lol"), SELF_HARM_REPLY)
+
+    def test_emergencies_without_a_subject_or_degree(self):
+        for message in ("Help, chest pains and I can't move my arm", "I'm bleeding", "i am bleeding and dizzy",
+                        "chest pain, should I go to the ER?"):
+            with self.subTest(message=message):
+                self.assertEqual(safety_reply(message), EMERGENCY_REPLY)
+        for message in ("When is the chest pain case study due?", "Plan time for the bleeding disorders reading",
+                        "What's due for the panic attack case study?"):
+            with self.subTest(message=message):
+                self.assertIsNone(safety_reply(message))
+
+    def test_a_panic_attack_gets_the_counseling_lines(self):
+        for message in ("I'm having a panic attack", "i think i'm having an anxiety attack"):
+            with self.subTest(message=message):
+                turn = self.turn(message)
+                self.assertEqual(turn.text, PANIC_REPLY)
+                self.assertEqual(turn.check, "safety")
+                for number in ("212-854-2878", "988", "911"):
+                    self.assertIn(number, turn.text)
+
+    def test_sick_with_a_question_gets_care_then_the_answer(self):
+        message = "I'm sick today, I can't study. What's due soon?"
+        with patch("secretary.agent.secretary_agent.answer_turn", return_value=Turn("Homework 1 is due Tue, Dec 8.")):
+            turn = run_turn(message, self.database)
+        self.assertEqual(turn.text, f"{SICK_CARE} Homework 1 is due Tue, Dec 8.")
+        # A turn that failed (here: no API key) is reported as it is.
+        self.assertFalse(run_turn(message, self.database, model=None).text.startswith(SICK_CARE))
 
     def test_task_titles_are_not_emergencies(self):
         reply = run_turn("Add Stroke rehabilitation lab report for BIOL 2005 due Dec 18", self.database, model=None).text

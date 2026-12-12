@@ -641,7 +641,7 @@ the app run on the same computer.
 | G15 | Plans are drafts; approval compares a snapshot in one transaction; a revision never changes the confirmed plan until approved; a draft that overlaps a confirmed plan names the conflict, and the student chooses to replace the shared days or keep the confirmed plan; cancelling, moving, or retiming confirmed study is read by rules into the same kind of draft | Approval boundary | `resolve_plan`, `save_plan_draft`, `overlaps_in`, `plan_changes.apply_change` |
 | G16 | Gmail: read-only scope, school-mail screen, token in memory, revoked on sign-out | Privacy | `sources/gmail.py`, `processing/email_screen.py` |
 | G17 | Reading email from chat needs a positive action request; negated requests, how-to questions, and ordinary statements are refused even if the model calls the tool | Consent and tool precondition | `email_sync_requested`, `Workflow.list_gmail_messages` |
-| G18 | Emergencies, self-harm, and illness are answered first, by code, with emergency and Columbia help lines; no model call, nothing written | Safety | `safety_reply`, `SICK_REPLY` |
+| G18 | Emergencies, self-harm, panic attacks, and illness are answered first, by code, with emergency and Columbia help lines; no model call, nothing written. A sick student who also asks a question gets one line of care, then the answer | Safety | `safety_reply`, `SICK_REPLY`, `SICK_CARE` |
 
 **Why.** We assume the model can be wrong or manipulated on any turn, so no
 guardrail depends on the model following its instructions. G12 is the only

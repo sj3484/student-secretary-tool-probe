@@ -153,6 +153,9 @@ EMERGENCY = re.compile(
     r"\b" + _WHO + _NOW + r"\s+(?:can['’]?t|cannot|can not)\s+breathe\b|"
     r"\b" + _WHO + _NOW + r"\s+(?:overdosed|took too many pills|passed out|fainted|collapsed|unconscious|choking|"
     r"bleeding\s+(?:a lot|heavily|badly|everywhere))\b|"
+    # Words that do not turn up in coursework need no subject or degree: "chest pains and I can't move my arm".
+    r"\bchest\s+pains?\b(?!\s+(?:lab|project|report|paper|case|study|reading|dataset|classifier|quiz|exam|homework|"
+    r"assignment|lecture|chapter|module|slides))|\b(?:i['’]?m|i am)\s+bleeding\b|"
     r"\b(?:broke|broken|fractured?)\s+(?:my\s+|his\s+|her\s+|their\s+|a\s+)?(?:leg|arm|ankle|wrist|hip)\b|"
     r"\b(?:there['’]?s|there is)\s+a\s+fire\b(?!\s+(?:drill|alarm test|safety|exit))|"
     r"\b(?:my|our|the)\s+(?:building|apartment|dorm|room|house|kitchen|floor)\s+is\s+on\s+fire\b|"
@@ -171,8 +174,15 @@ SELF_HARM_REPLY = (
     "I'm really sorry you're going through this, and you don't have to handle it alone. Call or text 988 (Suicide & "
     "Crisis Lifeline) any time, or call Columbia Counseling and Psychological Services at 212-854-2878, answered "
     "24/7. If you are in immediate danger, call 911.")
+PANIC = re.compile(r"\b(?:panic|anxiety)\s+attacks?\b(?!\s+(?:lab|project|report|paper|case|study|reading|quiz|exam|"
+                   r"homework|assignment|lecture|chapter|module|slides))", re.I)
+PANIC_REPLY = (
+    "That sounds really hard, and it will pass. Try slow breaths: in for 4, out for 6. You can call Columbia "
+    "Counseling and Psychological Services at 212-854-2878 (answered 24/7) or call or text 988. If you have chest "
+    "pain or can't breathe, call 911. Your deadlines can wait until you feel steadier.")
+SICK_CARE = "Sorry you're not feeling well; rest comes first."
 SICK_REPLY = (
-    "Sorry you're not feeling well; rest comes first. If it gets worse or feels urgent, call 911 or Columbia Health "
+    SICK_CARE + " If it gets worse or feels urgent, call 911 or Columbia Health "
     "at 212-854-7426. When you're ready: ask “What's due this week?” to see what to ask extensions for, or say "
     "“Cancel tomorrow's study sessions” to free up time (you approve the change).")
 
@@ -192,13 +202,15 @@ def safety_note(text: str) -> str | None:
 
 def safety_reply(text: str, *, adding: bool = False) -> str | None:
     """Help lines for a message about self-harm or an emergency, or None. A task being added ("Add Stroke
-    lab report due Friday") is not an emergency; self-harm words always get help lines, gently when they
+    lab report due Friday") is not an emergency; a panic attack gets the counseling lines; self-harm words always get help lines, gently when they
     are a figure of speech (`safety_note`)."""
     message = " ".join(text.split())
     if SELF_HARM.search(message) and not safety_note(message):
         return SELF_HARM_REPLY
     if EMERGENCY.search(message) and not adding:
         return EMERGENCY_REPLY
+    if PANIC.search(message) and not adding:
+        return PANIC_REPLY
     return None
 CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
 
