@@ -837,8 +837,12 @@ preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
-    if saved:
-        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {'the sample inbox' if label == 'Sample email' else label}</p>")
+    # Count the tasks waiting under Needs details too, so this agrees with the sync's "N tasks added".
+    waiting = sum(source_label(task) == label for task in uncertain)
+    if saved or waiting:
+        place = "the sample inbox" if label == "Sample email" else label
+        extra = f" · {waiting} waiting under Needs details" if waiting else ""
+        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {place}{extra}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4A6585", "calendar"),

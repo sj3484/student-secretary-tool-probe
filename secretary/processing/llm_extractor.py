@@ -32,7 +32,7 @@ from secretary.config import (
 from secretary.models import configured_model, fallback_errors, sampling_settings  # noqa: F401 (re-exported)
 from secretary.processing.dates import MONTHS, ZONES, infer_year, parse_deadline, short_date
 from secretary.processing.email_parser import (
-    URL, cancel_sentences, gmail_link, is_cancelled, link_problem, unattached_link_problem,
+    URL, cancel_sentences, gmail_link, is_cancelled, link_problem, past_due_note, unattached_link_problem,
 )
 
 
@@ -238,7 +238,8 @@ def verify(
         "excerpt": evidence,
         "category": task.category,
         "link": link,
-        "review": "; ".join(r for r in (review, problem) if r) or None,
+        "review": "; ".join(r for r in (review, problem, past_due_note(due.isoformat() if due else None, body)) if r)
+        or None,
         "change": task.change,
         "extracted_by": "model",
     }, None

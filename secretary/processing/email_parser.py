@@ -8,7 +8,7 @@ date, or a payment link that is missing or looks unsafe.
 import re
 from urllib.parse import parse_qs, urlparse
 
-from secretary.config import TRUSTED_LINK_DOMAINS
+from secretary.config import TRUSTED_LINK_DOMAINS, current_date
 from secretary.processing.dates import DEADLINE, parse_deadline
 from secretary.processing.dedupe import title_key
 
@@ -133,6 +133,20 @@ def unattached_link_problem(links: list[str], category: str) -> str | None:
     return "Payment link not attached to this task: open the email to check it"
 
 
+# "Late submissions are no longer accepted": the deadline has closed for good.
+CLOSED = re.compile(
+    r"\b(?:no longer (?:accept(?:ed|ing)?|being accepted)|late (?:submissions?|work|assignments?) (?:are|is|will) not"
+    r"(?: be)? accepted|no late (?:submissions?|work)|submissions? (?:is|are) (?:now )?closed)\b", re.I)
+
+
+def past_due_note(due: str | None, body: str) -> str | None:
+    """A note for a deadline that had already passed when the email was read. The task is kept, so the
+    student sees what was missed; the note says so instead of leaving a bare overdue task."""
+    if not due or due >= current_date().isoformat():
+        return None
+    return "Already past due when this email was read" + ("; late work is not accepted" if CLOSED.search(body) else "")
+
+
 # A deadline that is cancelled is not a task. Only past-tense or stated cancellations: "cancel your
 # registration by Dec 10" and a "cancellation form" are obligations and stay tasks.
 CANCELLED = re.compile(
@@ -254,7 +268,8 @@ def extract_tasks(source_id: str, subject: str, body: str, *, url: str | None = 
     for record in records:
         problem = (link_problem(record["link"], record["category"]) if record["link"]
                    else unattached_link_problem(message_links, record["category"]))
-        record["review"] = "; ".join(reason for reason in (record["review"], problem) if reason) or None
+        late = past_due_note(record["due"], body)
+        record["review"] = "; ".join(reason for reason in (record["review"], problem, late) if reason) or None
     return records
 
 

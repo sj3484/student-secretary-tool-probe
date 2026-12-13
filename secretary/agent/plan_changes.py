@@ -92,6 +92,10 @@ def scheduled(database) -> dict[str, tuple[int, str]]:
     return days
 
 
+# A clock that names no real time: "25:00", "3:75", "13pm". Read as nothing, it would keep the old start.
+BAD_CLOCK = re.compile(r"\b(?:(?:2[4-9]|[3-9]\d):\d{2}|\d{1,2}:[6-9]\d|(?:1[3-9]|2\d)\s*(?:am|pm))\b", re.I)
+
+
 def change_request(message: str) -> dict | None:
     """Read a change to study days from the student's words, or None.
 
@@ -127,14 +131,17 @@ def change_request(message: str) -> dict | None:
         return None
     if budgets and not clear and not CHANGE.search(text):
         return None  # "Plan Saturday 3 hours" is an ordinary plan request.
+    bad = BAD_CLOCK.search(text)
     return {"clear": clear, "budgets": budgets, "move_to": move_to, "move_time": new_time,
-            "explicit": bool(EXPLICIT_CLEAR.search(text))}
+            "explicit": bool(EXPLICIT_CLEAR.search(text)), "bad_time": bad[0] if bad else None}
 
 
 def apply_change(database, request: dict) -> dict | None:
     """Build the draft for a change request. None when the request does not concern the confirmed plan
     (so the turn continues as before)."""
     sessions = scheduled(database)
+    if request.get("bad_time"):
+        return invalid(f"{request['bad_time']} is not a time of day; give a start like 15:00 or 3pm.")
     clear = [day for day in request["clear"] if day.isoformat() in sessions]
     budgets = dict(request["budgets"])
     if request["move_to"] is not None:

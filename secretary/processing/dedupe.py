@@ -169,12 +169,13 @@ def split_notes(review: str | None) -> list[str]:
         part = " ".join(part.split()).strip()
         if not part:
             continue
-        if part.casefold() in ("check", "confirm the course and task"):
-            if notes and (part.casefold() == "check" or notes[-1].startswith("Possible duplicate")):
-                suffix = "; " + part
-                if not notes[-1].endswith(suffix):
-                    notes[-1] += suffix
-        else:
+        # Every note starts with a capital ("Relative date: …", "Possible duplicate: …"); a part in lower case is
+        # the end of the note before it ("; check it", "; set it yourself"), so clearing that note clears it too.
+        if notes and part[0].islower():
+            suffix = "; " + part
+            if not notes[-1].endswith(suffix):
+                notes[-1] += suffix
+        elif not part[0].islower():
             notes.append(part)
     return list(dict.fromkeys(notes))
 

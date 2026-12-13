@@ -323,6 +323,14 @@ def days_named(text: str) -> str | None:
         found.append((today.isoformat(), "today"))
     if re.search(r"\byesterday\b", text):
         found.append(((today - timedelta(days=1)).isoformat(),) * 2)
+    # "tomorrow and Sunday", "Monday and today": a weekday joined to a named day counts too. A weekday
+    # elsewhere ("Plan tomorrow. My exam is Monday") still does not.
+    joined = r"\b(?:today|tonight|tomorrow|yesterday|\d{4}-\d{2}-\d{2})(?:'s)?\s*(?:,|and|&|or)\s*(?:on\s+)?"
+    for pattern in (joined + QUALIFIED_WEEKDAY + r"\b",
+                    r"\b" + QUALIFIED_WEEKDAY + r"(?:'s)?\s*(?:,|and|&|or)\s*(?=(?:today|tonight|tomorrow|yesterday)\b)"):
+        for match in re.finditer(pattern, text):
+            day = resolve_weekday(today, WEEKDAYS.index(match[2][:3]), match[1] or "")
+            found.append((day.isoformat(),) * 2)
     distinct = sorted({day for day, _ in found})
     if len(distinct) > 1:  # "Plan Dec 25 and Dec 26": both days
         return ",".join(distinct)

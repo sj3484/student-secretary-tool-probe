@@ -260,11 +260,17 @@ and the evidence sentence copied from the email. Code then checks each task:
   HW 4") is rejected, by the prompt, by `verify()`, and by the rule parser; if
   that task is already saved, it is flagged ("The email … says this is
   cancelled; delete it in Tasks if that is right") and kept, never deleted, so
-  the student decides. Only a stated cancellation counts: "is not cancelled"
+  the student decides. A task and its cancellation can arrive in one sync,
+  where every email is read before any task is saved: the task is then
+  flagged when it is saved, if the cancelling email is newer and not from
+  another course. Only a stated cancellation counts: "is not cancelled"
   is not one, "cancelled on Dec 10 and moved to Dec 12" is a move (saved with
   Dec 12), and a sentence is read in parts, so "Quiz 2 is cancelled, but HW 5
   is still due Dec 10" keeps HW 5. "Will not take place" and "you no longer
   need to submit" also count;
+- a deadline already past when the email is read is kept, so the student sees
+  what was missed, and noted "Already past due when this email was read"
+  ("; late work is not accepted" when the email says so);
 - links are taken from the evidence by code (the email's only link goes to a
   task only when it is the email's only task) and checked: missing, http, bare
   IP, shortened, look-alike, or off the trusted list makes a payment
