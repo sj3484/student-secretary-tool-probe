@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (408 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite (414 tests). Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
@@ -48,4 +48,5 @@ python -m unittest discover    # this suite only, from the repository root
 | `test_concise_demo.py` | Focused deadline answers and ambiguity handling, stable review notes, concise plan replies with approval boundaries, and collapsed secondary plan details. |
 | `test_live_questions.py` | The instructors' live questions of 2026-12-09: something came up and a day's study is cancelled, a day moved (with or without a new time) or retimed, a plan overridden, being sick (clear one day, plan another), nothing confirmed to cancel, and the cleared draft on the page; emergencies, self-harm, and illness answered first with help lines, with no model call. |
 | `test_review_followups.py` | Follow-ups from the #36/#37 review: the approve button of a draft that shares days with a confirmed plan names every day it changes ("Clear Sat Dec 5, add Mon Dec 7" for a move), and chat answers list a task without a course number or a due date under Needs details with what it lacks, as the Tasks panel does. |
+| `test_payment_links.py` | Payment links from the live Gmail test of 2026-12-12: a Gmail-wrapped look-alike link given to a lone task and flagged by where it redirects, a task proposed twice still counted as alone, an unattached suspicious link named by host instead of "No payment link" (model and rule paths), a safe unattached link pointed to the email, and "No payment link" kept only when the email has none. |
 | `test_clear_workflow.py` | Short dashed deadlines, task-title cleanup, switching topics during a course follow-up, safe bare course numbers, consistent detail tabs, and current schedules kept visible through draft creation, rejection and replacement. |

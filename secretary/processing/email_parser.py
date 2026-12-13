@@ -114,6 +114,25 @@ def link_problem(url: str | None, category: str) -> str | None:
     return None
 
 
+def unattached_link_problem(links: list[str], category: str) -> str | None:
+    """Review note for a task whose own sentence has no link, given every link in the email.
+
+    A payment notice used to say "No payment link" even when the email carried a look-alike payment page
+    that was not tied to the task (its link was in another sentence of an email with several tasks, or the
+    model proposed the task twice). Say what the email holds instead: a suspicious link is named by host
+    and never attached; a safe one is left for the student to open in the email."""
+    if category != "payment":
+        return None
+    if not links:
+        return link_problem(None, category)
+    for url in links:
+        problem = link_problem(url, category)
+        if problem:
+            host = (urlparse(redirect_target(url) or url).hostname or "").lower()
+            return f"Suspicious link in this email ({host}): {problem}; pay only through the official portal"
+    return "Payment link not attached to this task: open the email to check it"
+
+
 # A deadline that is cancelled is not a task. Only past-tense or stated cancellations: "cancel your
 # registration by Dec 10" and a "cancellation form" are obligations and stay tasks.
 CANCELLED = re.compile(
@@ -233,7 +252,8 @@ def extract_tasks(source_id: str, subject: str, body: str, *, url: str | None = 
     if len(records) == 1 and records[0]["link"] is None and len(message_links) == 1:
         records[0]["link"] = message_links[0]
     for record in records:
-        problem = link_problem(record["link"], record["category"])
+        problem = (link_problem(record["link"], record["category"]) if record["link"]
+                   else unattached_link_problem(message_links, record["category"]))
         record["review"] = "; ".join(reason for reason in (record["review"], problem) if reason) or None
     return records
 
