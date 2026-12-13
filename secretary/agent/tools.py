@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from secretary.agent.guardrails import (
     ISO_DATE,
@@ -189,8 +189,12 @@ class Workflow:
     lock: threading.Lock = field(default_factory=threading.Lock)
     extraction_locks: dict[str, threading.Lock] = field(default_factory=dict)
 
+    on_event: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
+
     def log(self, tool: str, args: str, result: str) -> None:
         self.events.append({"tool": tool, "args": args, "result": result, "by": self.driver})
+        if self.on_event is not None:
+            self.on_event(tool)
 
     # 1 ───────────────────────────────────────────────────────────────────────────
     def list_gmail_messages(self, query: str = "", limit: int = 10) -> dict:
