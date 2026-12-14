@@ -130,6 +130,11 @@ deleted task stays deleted.
   Activity records this as "Output check replaced".
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
+- **Deleting.** "Delete COMS 4995 HW3", "Delete all tasks in Needs details", "Delete plan #3",
+  or "Delete tomorrow's study session at 2pm". Review the selected items, then click **Confirm deletion**
+  or reply "confirm"; "cancel" keeps everything. Same-name tasks require a choice first. Deleting a
+  calendar study block keeps its task; deleting a task removes its deadline and linked study blocks.
+  Gmail emails are never deleted.
 - **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
   or "plan my week, 2 hours a day". Planning needs an explicit request; a time
   statement or a sync alone does not create a draft. Without a time budget the

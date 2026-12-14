@@ -153,14 +153,14 @@ class LookupAndRefusalTest(unittest.TestCase):
 
     def test_more_changes_chat_cannot_make(self):
         for message, says in (("I finished HW 3", "mark tasks done"), ("HW 3 is done", "mark tasks done"),
-                              ("cancel HW 3", "delete tasks"), ("drop HW 3", "delete tasks"),
                               ("set HW 3 due Dec 12", "change due dates"), ("Reschedule HW 3 to Friday", "change due dates"),
-                              ("clear my tasks", "delete tasks"), ("I don't need to do HW 3 anymore", "delete tasks"),
-                              ("cancel my plan", "Which days should change?"), ("Delete my study plan", "Which days should change?")):
+                              ("I don't need to do HW 3 anymore", "confirmation"),
+                              ("cancel my plan", "Which days should change?")):
             with self.subTest(message=message):
                 self.assertIn(says, unsupported_change(message) or "")
         for message in ("cancel that", "what is done?", "Is HW 3 done?", "Show completed tasks",
-                        "Reschedule my study block to Friday", "I have done nothing today", "Plan tomorrow 2 hours"):
+                        "Reschedule my study block to Friday", "I have done nothing today", "Plan tomorrow 2 hours",
+                        "cancel HW 3", "drop HW 3", "clear my tasks", "Delete my study plan"):
             with self.subTest(message=message):
                 self.assertIsNone(unsupported_change(message))
 

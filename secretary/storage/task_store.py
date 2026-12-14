@@ -268,6 +268,83 @@ def delete_task(path: Path, source_id: str) -> bool:
         return result.rowcount == 1
 
 
+def deletion_plans(path: Path) -> list[dict]:
+    """Active plans available for explicit deletion, including drafts and old confirmed sessions."""
+    with closing(open_tasks(path)) as connection:
+        return [{**json.loads(row["proposal"]), "id": row["id"], "status": row["status"]}
+                for row in connection.execute("SELECT id, status, proposal FROM plans "
+                                              "WHERE status IN ('confirmed', 'draft', 'stale') ORDER BY id")]
+
+
+def delete_selection(path: Path, items: list[dict]) -> dict:
+    """Apply exactly the previewed objects in one transaction, or do nothing if any changed.
+
+    Tasks use the existing deleted marker; plans use canceled. Removing a single calendar study block
+    keeps the other blocks and their tasks. The caller supplies snapshots from the confirmation preview.
+    """
+    if not items:
+        return {"status": "stale"}
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for item in items:
+            before = item["snapshot"]
+            if item["kind"] == "task":
+                row = connection.execute("SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (item["id"],)).fetchone()
+                if row is None or any(row[key] != value for key, value in before.items()):
+                    return {"status": "stale"}
+            else:
+                row = connection.execute("SELECT id, status, proposal FROM plans WHERE id = ?", (item["id"],)).fetchone()
+                now = {**json.loads(row["proposal"]), "id": row["id"], "status": row["status"]} if row else None
+                if now != before or row["status"] not in ("confirmed", "draft", "stale"):
+                    return {"status": "stale"}
+                if item["kind"] == "session" and (row["status"] != "confirmed" or not
+                        0 <= item["index"] < len(now.get("blocks", []))):
+                    return {"status": "stale"}
+        task_ids = {i["id"] for i in items if i["kind"] == "task"}
+        plan_ids = {i["id"] for i in items if i["kind"] == "plan"}
+        # Old blocks predate task_id. Match them only if title + deadline identifies exactly one task.
+        tasks = [dict(row) for row in connection.execute("SELECT source_id, title, due FROM tasks WHERE deleted = 0")]
+        for row in connection.execute("SELECT id, status, proposal FROM plans WHERE status IN ('confirmed', 'draft', 'stale')").fetchall():
+            if row["id"] in plan_ids:
+                connection.execute("UPDATE plans SET status = 'canceled' WHERE id = ?", (row["id"],))
+                continue
+            if row["status"] != "confirmed":
+                continue
+            proposal = json.loads(row["proposal"])
+            indexes = {i["index"] for i in items if i["kind"] == "session" and i["id"] == row["id"]}
+            kept = []
+            for index, block in enumerate(proposal.get("blocks", [])):
+                linked = block.get("task_id")
+                all_legacy_matches_deleted = False
+                if not linked:
+                    matches = [t for t in tasks if t["title"] == block["title"] and t["due"] == block["due"]]
+                    linked = matches[0]["source_id"] if len(matches) == 1 else None
+                    all_legacy_matches_deleted = bool(matches) and {t["source_id"] for t in matches} <= task_ids
+                if index not in indexes and linked not in task_ids and not all_legacy_matches_deleted:
+                    kept.append(block)
+            if len(kept) == len(proposal.get("blocks", [])):
+                continue
+            proposal["blocks"] = kept
+            if not kept:
+                connection.execute("UPDATE plans SET status = 'canceled', proposal = ? WHERE id = ?",
+                                   (json.dumps(proposal), row["id"]))
+                continue
+            days = sorted({b.get("day", proposal["day"]) for b in kept})
+            proposal["days"], proposal["day"] = days, days[0]
+            proposal["budgets"] = {}
+            for day in days:
+                blocks = [b for b in kept if b.get("day", proposal["day"]) == day]
+                def minutes(clock):
+                    hour, minute = map(int, clock.split(":"))
+                    return hour * 60 + minute
+                proposal["budgets"][day] = {"start": min(b["start"] for b in blocks),
+                                           "minutes": sum(minutes(b["end"]) - minutes(b["start"]) for b in blocks)}
+            connection.execute("UPDATE plans SET proposal = ? WHERE id = ?", (json.dumps(proposal), row["id"]))
+        for source_id in task_ids:
+            connection.execute("UPDATE tasks SET deleted = 1 WHERE source_id = ?", (source_id,))
+    return {"status": "deleted"}
+
+
 def confirmed_plans(path: Path) -> list[dict]:
     with closing(open_tasks(path)) as connection:
         rows = connection.execute(

@@ -322,7 +322,7 @@ PLAN_STATUS = {
 }
 
 
-TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
+TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan", "delete_records"}
 
 
 def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> None:
@@ -675,6 +675,7 @@ def run_chat(question: str) -> tuple[str, str]:
             pending_plan=st.session_state.get("pending_plan", False),
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
+            pending_deletion=st.session_state.get("pending_deletion"),
         )
     finally:
         if session is not None:
@@ -689,6 +690,8 @@ def run_chat(question: str) -> tuple[str, str]:
             st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
         st.session_state["gmail_report"] = turn.report
     record(database, turn, f"Chat · {question[:80]}")
+    st.session_state["pending_deletion"] = (turn.deletion if turn.deletion and
+                                           turn.deletion["status"] in ("choose", "confirm") else None)
     # The turn ends with a question (keep it pending) or a draft (show it), or neither.
     clarify = turn.clarify or {}
     if clarify.get("kind") == "due_date":
@@ -716,7 +719,14 @@ def run_chat(question: str) -> tuple[str, str]:
         meta += f" · {turn.model}"
     if turn.error:
         meta += f" · model {turn.error.replace('_', ' ')}"
+    if turn.deletion and turn.deletion["status"] == "deleted":
+        meta = "Deletion applied"
     return turn.text, meta
+
+
+def decide_deletion(confirm: bool) -> None:
+    text, meta = run_chat("confirm" if confirm else "cancel")
+    messages.append(("assistant", text, meta))
 
 
 def decide_plan(plan_id: int, approve: bool) -> None:
@@ -924,6 +934,22 @@ with chat_col, st.container(key="card-chat"):
                     text, meta = run_chat(question)
                 chat_reply(text)
             messages.append(("assistant", text, meta))
+            if meta == "Deletion applied":
+                st.rerun()
+
+    deletion = st.session_state.get("pending_deletion")
+    if deletion:
+        with st.container(border=True, key="chat-delete-confirmation"):
+            st.markdown(f"**Delete {len(deletion['items'])} selected item(s)?**" if deletion["status"] == "confirm"
+                        else "**Choose an item to delete in chat**")
+            with st.expander("Selected items", expanded=len(deletion["items"]) <= 3):
+                with st.container(height=220 if len(deletion["items"]) > 5 else "content"):
+                    for number, item in enumerate(deletion["items"], 1):
+                        st.caption(f"{number}. {item['label']}")
+            delete, keep = st.columns(2)
+            delete.button("Confirm deletion", key="chat-delete-yes", on_click=decide_deletion, args=(True,),
+                          disabled=deletion["status"] != "confirm", width="stretch")
+            keep.button("Keep items", key="chat-delete-no", on_click=decide_deletion, args=(False,), width="stretch")
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":

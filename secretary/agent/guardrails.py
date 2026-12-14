@@ -212,7 +212,8 @@ def safety_reply(text: str, *, adding: bool = False) -> str | None:
     if PANIC.search(message) and not adding:
         return PANIC_REPLY
     return None
-CAPABILITIES = "In chat I can add a task, answer questions about your tasks, check your email, and draft a study plan."
+CAPABILITIES = ("In chat I can add a task, answer questions about your tasks, check your email, draft a study plan, "
+                "and delete saved tasks or study schedules after confirmation.")
 
 
 def unsupported_change(text: str) -> str | None:
@@ -220,6 +221,10 @@ def unsupported_change(text: str) -> str | None:
 
     Plan changes ("move my study block") and email requests go to the agent as before."""
     message = " ".join(text.split())
+    # Explicit deletions use a selection/confirmation workflow before the model runs.
+    from secretary.agent.deletions import deletion_request
+    if deletion_request(message):
+        return None
     if PLAN_REMOVAL.match(message):
         return ("Which days should change? For example “Cancel tomorrow's study sessions”, “Move Saturday's study "
                 "to Sunday”, or “Plan tomorrow 2 hours” to replace that day; you approve each change. A draft waiting "
@@ -228,7 +233,7 @@ def unsupported_change(text: str) -> str | None:
     if not question and DONE_STATEMENT.match(message):
         return f"Chat can't mark tasks done yet. To do it yourself, {CHANGE_VERBS['mark']}. {CAPABILITIES}"
     if not question and NOT_NEEDED_STATEMENT.match(message) and not task_creation_requested(message):
-        return f"Chat can't delete tasks yet. To do it yourself, {CHANGE_VERBS['delete']}. {CAPABILITIES}"
+        return "To delete that task, ask “Delete” followed by its name; I will show the item for confirmation."
     match = CHANGE_REQUEST.match(message)
     if not match or re.search(r"\b(?:plans?|study|sessions?|blocks?|e-?mails?|inbox|gmail)\b", message, re.I):
         return None
