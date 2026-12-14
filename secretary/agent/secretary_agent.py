@@ -56,6 +56,7 @@ from secretary.agent.guardrails import (
     unsupported_change,
 )
 from secretary.agent.plan_changes import change_request
+from secretary.agent.deletions import handle_deletion
 from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
@@ -82,6 +83,7 @@ class Turn:
     model_requests: int = 0
     model: str | None = None  # the model that answered (or was asked, if it failed); None if no model ran
     report: dict | None = None  # sync: one line per message read
+    deletion: dict | None = None  # exact saved items waiting for selection/confirmation, or the result
 
     @property
     def events(self) -> list[dict]:
@@ -253,6 +255,7 @@ def answer_turn(
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
+    pending_deletion: dict | None = None,
     on_event: Callable[[str], None] | None = None,
     model="auto",
     extract_model="auto",
@@ -268,6 +271,8 @@ def answer_turn(
     # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
     # "..., never mind, add Quiz due Dec 10" adds only Quiz.
     message = final_request(message)
+    if deletion := handle_deletion(message, database, pending_deletion):
+        return Turn(deletion["text"], deletion=deletion)
     # Rule: a change to the confirmed plan ("something came up tomorrow, cancel my study", "move it to
     # Saturday", "I only have 1 hour tomorrow now") becomes a draft; only the Approve button applies it.
     if not pending_plan and not retracted(message) and (change := change_request(message)) is not None:
@@ -685,6 +690,9 @@ def sync_gmail_session(session, database: Path, account: str, *, after: int, now
 def record(database: Path, turn: Turn, heading: str) -> None:
     """Write the turn's tool calls, and any draft waiting for approval, to the activity panel."""
     entries = [("turn", heading)]
+    if turn.deletion:
+        entries.append(("delete_records" if turn.deletion["status"] == "deleted" else "question",
+                        turn.deletion["text"]))
     entries += [(e["tool"], f"{e['tool']}({e['args']}) → {e['result']}" + (" · by app" if e["by"] == "app" else ""))
                 for e in turn.events]
     if turn.check:

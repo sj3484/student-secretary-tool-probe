@@ -87,8 +87,6 @@ class UndatedTaskTest(unittest.TestCase):
 class UnsupportedChangeTest(unittest.TestCase):
     def test_changes_chat_cannot_make(self):
         for message, hint in (
-            ("delete hw3", "Delete task"),
-            ("Can you remove the chemistry quiz?", "Delete task"),
             ("switch hw3 to Friday", "new due date"),
             ("change hw3's due date to Dec 12", "Details sets the due date"),
             ("rename hw3 to Homework 3", "Correct"),
@@ -102,7 +100,8 @@ class UnsupportedChangeTest(unittest.TestCase):
 
     def test_other_requests_go_to_the_agent(self):
         for message in ("What is due this week?", "Add hw3 due tomorrow", "move my study block to 3pm",
-                        "update my plan", "Check my email", "Delete all emails"):
+                        "update my plan", "Check my email", "Delete all emails", "delete hw3",
+                        "Can you remove the chemistry quiz?"):
             with self.subTest(message=message):
                 self.assertIsNone(unsupported_change(message))
 
@@ -112,7 +111,8 @@ class UnsupportedChangeTest(unittest.TestCase):
         before = list_tasks(database)
         # A model that would list the tasks is never called.
         turn = run_turn("delete homework 3", database, model=scripted([("retrieve_context", {})], text="Here are your tasks."))
-        self.assertIn("Chat can't delete tasks", turn.text)
+        self.assertEqual(turn.deletion["status"], "confirm")
+        self.assertIn("Reply “confirm”", turn.text)
         self.assertEqual(turn.model_requests, 0)
         self.assertEqual(list_tasks(database), before)
 
