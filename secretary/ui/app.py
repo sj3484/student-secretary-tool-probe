@@ -94,7 +94,7 @@ st.html(
         --ss-hl: inset 0 1px 0 rgb(255 255 255 / 0.62);
         --ss-round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
         --ss-ease: cubic-bezier(0.2, 0.7, 0.2, 1); --ss-spring: cubic-bezier(0.32, 0.72, 0, 1); }
-      .block-container { max-width: 1360px; padding-top: 1.3rem; padding-bottom: 2.5rem; }
+      .block-container { max-width: 1360px; padding-top: 1.3rem; padding-bottom: 1rem; }
       [data-testid="stCaptionContainer"] { color: var(--ss-muted); }
 
       [data-testid="stAppViewContainer"] {
@@ -233,6 +233,9 @@ st.html(
       .ss-step b { color: var(--ss-ink); font-weight: 600; }
       .ss-note { margin-top: 1rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--ss-fill);
         border: 0; font-size: 0.84rem; color: var(--ss-muted); }
+
+      /* Keep offscreen task rows inside their scrolling viewport. */
+      .st-key-task-list { contain: paint; }
 
       /* Task rows: a grouped list with hairlines between rows. */
       .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.6rem 0.3rem; border-bottom: 1px solid var(--ss-line-2);
