@@ -1,16 +1,16 @@
 [client]
 toolbarMode = "minimal"
 
-# Warm paper and ink with system (San Francisco) type. Jade, slate, brass, clay, and plum are the only
+# Light neutral surfaces with system (San Francisco) type. Jade, slate, brass, clay, and plum are the only
 # accent colours; badges and coloured text pick them up from here.
 [theme]
 base = "light"
-primaryColor = "#2F2A24"
-backgroundColor = "#F6F3EC"
-secondaryBackgroundColor = "#EEE9DF"
-textColor = "#2F2A24"
+primaryColor = "#0066CC"
+backgroundColor = "#F5F6F8"
+secondaryBackgroundColor = "#EBEEF3"
+textColor = "#1D1D1F"
 linkColor = "#4A6585"
-borderColor = "#D8D0C2"
+borderColor = "#D6DBE3"
 baseRadius = "12px"
 baseFontSize = 15
 font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif"
@@ -22,4 +22,4 @@ yellowColor = "#B0863F"
 blueColor = "#4A6585"
 greenColor = "#2E6A53"
 violetColor = "#7B5A80"
-grayColor = "#6D665D"
+grayColor = "#606673"

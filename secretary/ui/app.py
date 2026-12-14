@@ -11,13 +11,16 @@ import html
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from email.utils import parseaddr
 from pathlib import Path
+from queue import SimpleQueue
 
 import pandas as pd
 import streamlit as st
+from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
 from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
@@ -76,23 +79,37 @@ st.html("<style>:root {" + " ".join(f"--ic-{name}: url('{asset_uri(file)}');" fo
 st.html(
     """
     <style>
-      /* Warm paper, ink, and five quiet accents; system type; soft cards. */
-      :root { --ss-page: #F6F3EC; --ss-card: #FBFAF7; --ss-raised: #FFFDF9; --ss-fill: #EEE9DF;
-        --ss-ink: #2F2A24; --ss-soft: #4F483F; --ss-muted: #6D665D; --ss-faint: #948B7E;
-        --ss-line: rgb(47 42 36 / 0.12); --ss-line-2: rgb(47 42 36 / 0.07);
+      /* Cool whites over a diffuse blue-grey background. */
+      :root { --ss-page: #F5F6F8; --ss-card: rgb(255 255 255 / 0.89); --ss-raised: #FFFFFF; --ss-fill: #EBEEF3;
+        --ss-ink: #1D1D1F; --ss-soft: #414650; --ss-muted: #606673; --ss-faint: #6B7180;
+        --ss-line: rgb(28 39 62 / 0.12); --ss-line-2: rgb(28 39 62 / 0.07);
         --ss-jade: #2E6A53; --ss-slate: #4A6585; --ss-plum: #7B5A80; --ss-brass: #B0863F; --ss-clay: #A54E3B;
-        --ss-brand: var(--ss-slate); --ss-brand-soft: #E9EEF4; --ss-brand-ink: #37506E;
+        --ss-night: #222441; --ss-sunset: linear-gradient(105deg, #FFAB58, #FF647F 48%, #AE78F9);
+        --ss-brand: #0066CC; --ss-brand-soft: #E9EEF4; --ss-brand-ink: #37506E;
         --ss-pos-bg: #EEF8F0; --ss-pos-ink: #235747; --ss-pos-line: #B7DFC0;
         --ss-warn-bg: #FFF8E4; --ss-warn-ink: #6C5014; --ss-warn-line: #E4D3A0;
         --ss-neg-bg: #FBEEEA; --ss-neg-ink: #8F3F2F; --ss-neg-line: #EBC9C0;
-        --ss-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.06), 0 1px 2px rgb(47 42 36 / 0.05), 0 8px 24px rgb(47 42 36 / 0.04);
+        --ss-shadow: 0 0 0 0.5px rgb(28 39 62 / 0.06), 0 1px 2px rgb(28 39 62 / 0.05), 0 10px 32px rgb(28 39 62 / 0.055);
         --ss-hl: inset 0 1px 0 rgb(255 255 255 / 0.62);
         --ss-round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
         --ss-ease: cubic-bezier(0.2, 0.7, 0.2, 1); --ss-spring: cubic-bezier(0.32, 0.72, 0, 1); }
-      .block-container { max-width: 1240px; padding-top: 1.8rem; padding-bottom: 2.5rem; }
+      .block-container { max-width: 1360px; padding-top: 1.3rem; padding-bottom: 2.5rem; }
       [data-testid="stCaptionContainer"] { color: var(--ss-muted); }
 
-      /* Cards: raised paper, a hairline, and a soft shadow. */
+      [data-testid="stAppViewContainer"] {
+        background:
+          radial-gradient(ellipse at 0% 12%, #DFEBFA, transparent 53%),
+          radial-gradient(ellipse at 100% 55%, #E8E7F7, transparent 54%),
+          linear-gradient(160deg, #FAFBFD, var(--ss-page) 70%); }
+      [data-testid="stHeader"] { background: transparent; }
+      [class*="st-key-card-"], .ss-today, .ss-remind, .ss-remind-urgent {
+        -webkit-backdrop-filter: saturate(115%) blur(18px);
+        backdrop-filter: saturate(115%) blur(18px); }
+      @media (prefers-reduced-transparency: reduce) {
+        :root { --ss-card: #fff; }
+        [class*="st-key-card-"], .ss-today, .ss-remind, .ss-remind-urgent {
+          -webkit-backdrop-filter: none; backdrop-filter: none; }
+      }
       [class*="st-key-card-"] {
         background: var(--ss-card); border: 0; border-radius: 20px;
         padding: 1.2rem 1.35rem; box-shadow: var(--ss-hl), var(--ss-shadow);
@@ -102,7 +119,7 @@ st.html(
       /* Header: a large title, as on a system app's first screen. */
       .ss-hero { display: flex; align-items: center; gap: 0.95rem; }
       .ss-logo { width: 50px; height: 50px; background: var(--ic-app) center / contain no-repeat;
-        filter: drop-shadow(0 1px 1px rgb(47 42 36 / 0.10)) drop-shadow(0 6px 12px rgb(47 42 36 / 0.12)); }
+        filter: drop-shadow(0 1px 1px rgb(28 39 62 / 0.10)) drop-shadow(0 6px 12px rgb(28 39 62 / 0.12)); }
       .ss-title { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.035em; margin: 0; line-height: 1.1; color: var(--ss-ink); }
       .ss-sub { color: var(--ss-muted); font-size: 0.92rem; margin: 0.25rem 0 0; }
       .ss-today { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.9rem;
@@ -111,31 +128,47 @@ st.html(
       .ss-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ss-jade); display: inline-block;
         box-shadow: 0 0 0 3px rgb(46 106 83 / 0.16); }
 
-      /* Stats: a round coloured icon, the count beside it, and a plain label underneath. */
-      .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; }
-      .ss-stat { background: var(--ss-card); border-radius: 18px; padding: 0.8rem 0.95rem 0.75rem;
-        box-shadow: var(--ss-hl), var(--ss-shadow); transition: transform 320ms var(--ss-spring), box-shadow 320ms ease; }
-      .ss-stat:hover { transform: translateY(-2px);
-        box-shadow: var(--ss-hl), 0 0 0 0.5px rgb(47 42 36 / 0.06), 0 2px 4px rgb(47 42 36 / 0.05), 0 14px 30px rgb(47 42 36 / 0.08); }
-      .ss-stat-top { display: flex; align-items: center; justify-content: space-between; }
-      .ss-stat-icon { position: relative; width: 32px; height: 32px; border-radius: 50%; background: var(--accent);
-        box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px color-mix(in oklab, var(--accent) 45%, transparent); }
+      /* A single read-only summary strip. */
+      .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.7rem 0; }
+      .ss-stat, .ss-stat-top { display: flex; align-items: center; gap: 0.7rem; }
+      .ss-stat { padding: 0.25rem 1rem; }
+      .ss-stat + .ss-stat { border-left: 1px solid var(--ss-line); }
+      @media (max-width: 950px) {
+        .ss-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .ss-stat { padding-inline: 0.3rem; gap: 0.4rem; }
+        .ss-stat:nth-child(3) { border: none; }
+      }
+      .ss-stat-icon { position: relative; width: 28px; height: 28px; border-radius: 50%; background: var(--accent);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent),
+          inset 0 1px 0 rgb(255 255 255 / 0.22); }
       .ss-stat-icon::after { content: ""; position: absolute; inset: 0; background: #fff;
-        -webkit-mask: var(--ic) center / 56% no-repeat; mask: var(--ic) center / 56% no-repeat; }
+        -webkit-mask: var(--ic) center / 61% no-repeat; mask: var(--ic) center / 61% no-repeat; }
       .ss-stat-value { font-family: var(--ss-round); font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em;
         line-height: 1; font-variant-numeric: tabular-nums; color: var(--ss-ink); }
-      .ss-stat-label { margin-top: 0.55rem; font-weight: 600; font-size: 0.92rem; color: var(--ss-muted); }
+      .ss-stat-label { font-weight: 550; font-size: 1rem; color: var(--ss-soft); }
 
       /* Reminders */
-      .ss-remind, .ss-remind-urgent { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.75rem 1.05rem;
-        border-radius: 16px; font-size: 0.88rem; line-height: 1.6; }
-      .ss-remind { background: var(--ss-neg-bg); box-shadow: inset 0 0 0 1px var(--ss-neg-line); color: var(--ss-neg-ink); }
-      .ss-remind-urgent { background: var(--ss-warn-bg); box-shadow: inset 0 0 0 1px var(--ss-warn-line); color: var(--ss-warn-ink); }
-      .ss-remind b, .ss-remind-urgent b { font-weight: 650; }
-      .ss-bell { flex: none; width: 20px; height: 20px; margin-top: 0.12rem; font-size: 0; background: currentColor; opacity: 0.85;
+      .ss-remind, .ss-remind-urgent { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.7rem 1rem;
+        border-left: 4px solid var(--ss-clay); background: var(--ss-raised); border-radius: 4px 14px 14px 4px;
+        font-size: 1rem; line-height: 1.6; color: var(--ss-soft); overflow-wrap: anywhere; }
+      .ss-remind-urgent { border-color: var(--ss-slate); }
+      .ss-remind b, .ss-remind-urgent b { color: var(--ss-clay); }
+      .ss-remind-urgent b:first-child { color: var(--ss-brand-ink); }
+      .ss-remind-urgent strong { font-size: 1.1rem; color: var(--ss-ink); }
+      .ss-bell { flex: none; width: 30px; height: 30px; display: grid; place-items: center;
+        border-radius: 50%; background: rgb(52 84 126 / 0.15); color: #29486E; }
+      .ss-remind .ss-bell { background: rgb(164 59 56 / 0.15); color: #92312D; }
+      .ss-bell::before { content: ""; width: 20px; height: 20px; background: currentColor;
         -webkit-mask: var(--ic-alarm) center / contain no-repeat; mask: var(--ic-alarm) center / contain no-repeat; }
 
       /* Source tiles: part of the card, not a second card inside it. */
+      .st-key-card-sources { padding: 0.85rem 1.3rem; gap: 0.3rem; }
+      .st-key-card-sources .ss-card-title { margin: 0; color: var(--ss-muted); font-size: 0.9rem; }
+      .st-key-tile-gmail { gap: 0.55rem; }
+      @media (min-width: 1100px) {
+        .st-key-tile-gmail:has(.ss-mail) { display: grid; grid-template-columns: 1fr 375px; align-items: center; }
+        .st-key-tile-gmail:has(.ss-mail) > :nth-child(n+3) { grid-column: 1 / -1; }
+      }
       [class*="st-key-tile-"] { background: transparent; border: 0; padding: 0.15rem 0 0; }
       .ss-tile-head { display: flex; align-items: center; gap: 0.65rem; font-weight: 650; color: var(--ss-ink); font-size: 1rem; }
       .ss-tile-icon { width: 26px; height: 26px; display: inline-block; }
@@ -143,21 +176,20 @@ st.html(
       .ss-mail { background: var(--ic-gmail) center / contain no-repeat; }
       .ss-avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff;
         font-family: var(--ss-round); font-weight: 700; font-size: 0.85rem; background: var(--ss-jade); }
-      .ss-saved { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0.4rem 0 0; padding: 0.16rem 0.65rem;
+      .ss-saved { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; padding: 0.16rem 0.65rem;
         border-radius: 999px; background: var(--ss-pos-bg); box-shadow: inset 0 0 0 1px var(--ss-pos-line);
         color: var(--ss-pos-ink); font-family: var(--ss-round); font-size: 0.78rem; font-weight: 600; }
 
-      /* Buttons: pills. The main action is ink; the others are paper with a hairline. */
+      /* Controls */
       [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-secondary"] {
-        border-radius: 999px; font-weight: 550; padding-inline: 1.05rem;
-        transition: transform 120ms var(--ss-ease), box-shadow 160ms ease, background 160ms ease; }
-      [data-testid="stBaseButton-primary"] { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(47 42 36 / 0.22); }
+        border-radius: 999px; font-weight: 550; padding-inline: 1.05rem; }
+      [data-testid="stBaseButton-primary"] { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(28 39 62 / 0.22); }
       [data-testid="stBaseButton-secondary"] { background: var(--ss-raised); border-color: var(--ss-line);
-        box-shadow: 0 1px 1px rgb(47 42 36 / 0.04); }
-      [data-testid="stBaseButton-secondary"]:hover { background: #fff; border-color: rgb(47 42 36 / 0.22); color: var(--ss-ink); }
-      [data-testid="stBaseButton-primary"]:active, [data-testid="stBaseButton-secondary"]:active { transform: scale(0.98); }
+        box-shadow: 0 1px 1px rgb(28 39 62 / 0.04); }
+      [data-testid="stBaseButton-secondary"]:hover { background: #fff; border-color: rgb(28 39 62 / 0.22); color: var(--ss-ink); }
 
-      .st-key-google-signin button { background: #fff; border-color: rgb(47 42 36 / 0.16); gap: 0.55rem; }
+
+      .st-key-google-signin button { background: #fff; border-color: rgb(28 39 62 / 0.16); gap: 0.55rem; }
       .st-key-google-signin button::before { content: ""; flex: none; width: 17px; height: 17px;
         background: var(--ic-google) center / contain no-repeat; }
 
@@ -168,19 +200,34 @@ st.html(
         background: transparent; padding: 0.25rem 0.2rem; margin: 0.35rem 0; }
       [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) > :first-child { display: none; }
       [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stChatMessageContent"] {
-        flex: 0 1 auto; width: fit-content; max-width: 86%; margin-left: auto; background: var(--ss-ink);
+        flex: 0 1 auto; width: fit-content; max-width: 86%; margin-left: auto; margin-right: 0; background: var(--ss-ink);
         border-radius: 18px 18px 6px 18px; padding: 0.5rem 0.9rem; }
       [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stMarkdownContainer"],
       [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stMarkdownContainer"] p {
-        color: #FBFAF7; }
+        color: #FFFFFF; }
       [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li { margin-bottom: 0.1rem; }
       [data-testid="stChatMessage"] img { border-radius: 0; background: transparent; }
       [data-testid="stChatInput"] { border-radius: 999px; }
       [data-testid="stChatInput"] > div { border-radius: 999px; background: var(--ss-raised); }
+      /* Only long conversations need a scroll viewport. */
+      .st-key-card-chat > div:has(.st-key-chat-history), .st-key-chat-history {
+        height: auto; min-height: 0; max-height: 520px; flex: none; }
+      [data-testid="stHorizontalBlock"]:has(.st-key-card-chat) { align-items: flex-start; }
+      .st-key-card-chat > div:has(.ss-empty),
+      .st-key-card-chat [data-testid="stVerticalBlock"]:has(.ss-empty) { height: auto; min-height: 0; max-height: none; flex: none; }
+      .st-key-card-side [data-testid="stTextInputRootElement"] { background: var(--ss-raised); border-color: #BBC3CF; }
+      .st-key-card-side [data-testid="stTextInputRootElement"]:focus-within { border-color: var(--ss-slate); }
+      [class*="st-key-needs-save-"] button:disabled {
+        background: var(--ss-fill); color: var(--ss-muted); box-shadow: none; }
+      [class*="st-key-needs-delete-"] button:not(:hover) { color: var(--ss-neg-ink); border-color: var(--ss-neg-line); }
+      [class*="st-key-approve-"] button, [class*="st-key-chat-approve-"] button {
+        height: auto; padding: 0.45rem 0.6rem; border-radius: 18px; }
+      [class*="st-key-approve-"] button .stMarkdownEllipsis,
+      [class*="st-key-chat-approve-"] button .stMarkdownEllipsis { white-space: normal; text-wrap: balance; }
       .ss-empty { color: var(--ss-soft); font-size: 0.92rem; line-height: 1.6; padding: 0.3rem 0.1rem; }
       .ss-empty h4 { color: var(--ss-ink); font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 0.8rem; padding: 0; }
       .ss-step { display: flex; gap: 0.8rem; align-items: flex-start; margin: 0.65rem 0; }
-      .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--ss-ink); color: var(--ss-page);
+      .ss-step-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--ss-brand-soft); color: var(--ss-brand-ink);
         display: grid; place-items: center; font-family: var(--ss-round); font-size: 0.78rem; font-weight: 700; margin-top: 0.05rem; }
       .ss-step b { color: var(--ss-ink); font-weight: 600; }
       .ss-note { margin-top: 1rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--ss-fill);
@@ -188,12 +235,17 @@ st.html(
 
       /* Task rows: a grouped list with hairlines between rows. */
       .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.6rem 0.3rem; border-bottom: 1px solid var(--ss-line-2);
-        border-radius: 10px; transition: background 0.16s ease; }
-      .st-key-task-list [data-testid="stHorizontalBlock"]:hover { background: rgb(47 42 36 / 0.03); }
+        border-radius: 10px; position: relative; transition: background-color 150ms ease; }
+      .st-key-task-list [data-testid="stHorizontalBlock"]::before {
+        content: ""; position: absolute; pointer-events: none; left: 0; top: 18%; bottom: 18%; width: 3px;
+        border-radius: 3px; background: linear-gradient(#F99844, #EE557A, #8860DF);
+        transform: scaleY(0); transition: transform 170ms var(--ss-ease); }
+      .st-key-task-list [data-testid="stHorizontalBlock"]:is(:hover, :focus-within) { background-color: #F1F2FA; }
+      .st-key-task-list [data-testid="stHorizontalBlock"]:is(:hover, :focus-within)::before { transform: scaleY(1); }
       .st-key-task-list [data-testid="stMarkdownContainer"] p { margin-bottom: 0; line-height: 1.45; }
       /* The checkbox is a circle; done is jade. */
       .st-key-task-list [data-testid="stCheckbox"] label > span + div { width: 21px; height: 21px; border-radius: 50%;
-        border-width: 1.5px; border-color: rgb(47 42 36 / 0.28);
+        border-width: 1.5px; border-color: rgb(28 39 62 / 0.28);
         transition: background 200ms ease, border-color 200ms ease, transform 260ms var(--ss-spring); }
       .st-key-task-list [data-testid="stCheckbox"] label:hover > span + div { border-color: var(--ss-jade); }
       .st-key-task-list [data-testid="stCheckbox"] label:active > span + div { transform: scale(0.88); }
@@ -201,7 +253,7 @@ st.html(
         border-color: var(--ss-jade); }
       /* Date tile: a small calendar page, the month on a coloured band. */
       .ss-chip { width: 46px; border-radius: 11px; overflow: hidden; text-align: center; background: var(--ss-raised);
-        box-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.16), 0 1px 2px rgb(47 42 36 / 0.08); line-height: 1; }
+        box-shadow: 0 0 0 0.5px rgb(28 39 62 / 0.16), 0 1px 2px rgb(28 39 62 / 0.08); line-height: 1; }
       .ss-chip-m { font-size: 0.56rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
         color: #fff; background: var(--fg); padding: 0.22rem 0 0.18rem; }
       .ss-chip-d { font-family: var(--ss-round); font-size: 1.12rem; font-weight: 650; font-variant-numeric: tabular-nums;
@@ -215,20 +267,24 @@ st.html(
         gap: 2px; width: fit-content; max-width: 100%; height: auto; margin-bottom: 0.6rem; }
       [data-testid="stTabs"] [role="tablist"]::after, [data-testid="stTabs"] .react-aria-SelectionIndicator,
       [data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"] { display: none; }
-      [data-testid="stTabs"] [role="tab"] { height: auto; padding: 0.3rem 0.9rem; border-radius: 8.5px; cursor: pointer;
-        color: var(--ss-soft); transition: background 180ms ease, box-shadow 180ms ease, color 180ms ease; }
+      [data-testid="stTabs"] [role="tab"] { height: auto; position: relative; padding: 0.38rem 0.9rem; border-radius: 8.5px; cursor: pointer;
+        color: var(--ss-soft); }
       [data-testid="stTabs"] [role="tab"] p { font-weight: 550; font-size: 0.86rem; color: inherit; }
       [data-testid="stTabs"] [role="tab"]:hover { color: var(--ss-ink); }
-      [data-testid="stTabs"] [role="tab"][aria-selected="true"] { background: var(--ss-raised); color: var(--ss-ink);
-        box-shadow: 0 0 0 0.5px rgb(47 42 36 / 0.08), 0 1px 3px rgb(47 42 36 / 0.14); }
+      [data-testid="stTabs"] [role="tab"]::after {
+        content: ""; position: absolute; bottom: 2px; left: 19%; right: 19%; height: 3px; border-radius: 4px;
+        background: var(--ss-sunset); transform: scaleX(0); transition: transform 180ms var(--ss-ease); }
+      [data-testid="stTabs"] [role="tab"][aria-selected="true"]::after { transform: scaleX(1); }
+      [data-testid="stTabs"] [role="tab"][aria-selected="true"] { background: var(--ss-night); color: #fff;
+        box-shadow: 0 0 0 0.5px rgb(28 39 62 / 0.08), 0 1px 3px rgb(28 39 62 / 0.14); }
 
       /* Filters (All / Today / ..., Day / Week / Month): capsules; the chosen one is ink. */
       [data-testid="stButtonGroup"] [role="radiogroup"]:has(button[data-variant="segmented_control"]) { gap: 0.35rem; }
       [data-testid="stButtonGroup"] button[data-variant="segmented_control"] { border-radius: 999px !important;
         border: 1px solid var(--ss-line) !important; background: var(--ss-raised); color: var(--ss-soft);
-        padding-inline: 0.85rem; transition: background 160ms ease, color 160ms ease, border-color 160ms ease; }
+        padding-inline: 0.85rem; }
       [data-testid="stButtonGroup"] button[data-variant="segmented_control"] p { font-size: 0.82rem; font-weight: 550; color: inherit; }
-      [data-testid="stButtonGroup"] button[data-variant="segmented_control"]:hover { color: var(--ss-ink); border-color: rgb(47 42 36 / 0.24) !important; }
+      [data-testid="stButtonGroup"] button[data-variant="segmented_control"]:hover { color: var(--ss-ink); border-color: rgb(28 39 62 / 0.24) !important; }
       [data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] { background: var(--ss-ink) !important;
         border-color: var(--ss-ink) !important; color: var(--ss-page) !important; }
 
@@ -238,13 +294,61 @@ st.html(
       .ss-day-head { font-size: 0.7rem; font-weight: 700; color: var(--ss-faint); margin: 0.8rem 0 0.15rem;
         text-transform: uppercase; letter-spacing: 0.06em; }
 
-      /* Approval under the chat: a raised sheet with a faint slate wash. */
-      .st-key-approval { background: linear-gradient(180deg, color-mix(in oklab, var(--ss-slate) 7%, var(--ss-raised)), var(--ss-raised) 70%);
-        border: 0; border-radius: 18px; padding: 0.9rem 1rem;
-        box-shadow: var(--ss-hl), 0 0 0 0.5px color-mix(in oklab, var(--ss-slate) 34%, transparent), 0 10px 28px rgb(47 42 36 / 0.10); }
+      /* A pending decision gets a single, high-contrast surface. */
+      .st-key-approval { background: var(--ss-sunset) top / 100% 3px no-repeat, #20243F;
+        border-radius: 18px; padding: 1.1rem 1rem 1rem; gap: 0.75rem;
+        box-shadow: 0 6px 18px rgb(26 30 55 / 0.14); }
+      .st-key-approval .stMarkdown p { color: #F7F8FF; }
+      .st-key-approval [data-testid="stCaptionContainer"] p { color: #DBE1F5; opacity: 1; }
+      .st-key-approval [kind="primary"] { background: #fff; border-color: #fff; color: #20243F; }
+      .st-key-approval [kind="secondary"] { background: #303651; border-color: #777F9C; color: white; }
+      .st-key-approval button p { color: inherit; }
+      .st-key-approval [kind="primary"]:hover { background: #ECEEFF; }
+      .st-key-approval [kind="secondary"]:hover { background: #454D70; color: white; }
+
+      /* Contextual cues stay beside the actual controls. */
+      .st-key-task-list [data-testid="stHorizontalBlock"]:has([data-testid="stPopoverButton"]:is(:hover,:focus-visible)[aria-expanded="false"])::after {
+        content: "Options"; position: absolute; top: 0; right: 4px; z-index: 1; pointer-events: none;
+        font-size: 0.78rem; font-weight: 600; color: white; background: var(--ss-night);
+        padding: 3px 9px; border-radius: 7px; animation: ss-rise 120ms ease-out both; }
+      .st-key-card-chat [data-testid="stChatInput"]:focus-within:has(textarea:not(:placeholder-shown))::before {
+        content: "Enter to send"; position: absolute; bottom: calc(100% + 4px); right: 10px;
+        background: var(--ss-night); color: white; font-size: 0.78rem; padding: 3px 9px;
+        border-radius: 7px; pointer-events: none; }
+
+      .ss-working, .ss-trace { font-size: 0.9rem; color: var(--ss-brand-ink); overflow-wrap: anywhere; }
+      .ss-working { display: flex; align-items: center; gap: 9px; }
+      .ss-working::before { content: ""; width: 10px; height: 10px; border-radius: 50%;
+        background: var(--ss-sunset); animation: ss-pulse 900ms ease-in-out infinite alternate; }
+      .ss-trace summary { cursor: pointer; font-weight: 550; }
+      .ss-trace ol { padding-inline-start: 1.4rem; margin: 0.5rem 0; }
+      .ss-trace li { font-size: inherit; margin-bottom: 0.45rem; }
+      .ss-trace small { color: var(--ss-muted); }
+      @keyframes ss-pulse { to { opacity: 0.5; transform: scale(0.8); } }
+      .st-key-new-turn [data-testid="stChatMessageContent"] [data-testid="stMarkdownContainer"] {
+        animation: ss-rise 180ms var(--ss-ease) both; }
+      .ss-roll { display: inline-grid; overflow: hidden; --travel: 105%; }
+      .ss-roll.down { --travel: -105%; }
+      .ss-roll > span { grid-area: 1 / 1; text-align: center; }
+      .ss-roll > span:first-child { visibility: hidden; animation: ss-old 260ms var(--ss-ease); }
+      .ss-roll > span:last-child { animation: ss-new 260ms var(--ss-ease); }
+      @keyframes ss-old { from { visibility: visible; } to { visibility: visible; transform: translateY(calc(-1 * var(--travel))); } }
+      @keyframes ss-new { from { transform: translateY(var(--travel)); } }
+      .st-key-card-side [data-testid="stProgressBarTrack"] { height: 8px; border-radius: 8px; overflow: hidden; }
+      .st-key-card-side [data-testid="stProgressBarTrack"] > div {
+        background: linear-gradient(95deg, #3762A8, #268C81, #197456); border-radius: inherit;
+        transition: transform 360ms var(--ss-ease); }
 
       /* Calendar views */
-      .ss-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.35rem; }
+      .ss-week { display: grid; grid-template-rows: repeat(7, auto); grid-auto-flow: column;
+        grid-template-columns: 3rem minmax(0, 1fr); align-items: center; row-gap: 0.3rem; }
+      .ss-week .ss-cal-dow { color: var(--ss-muted); font-size: 0.8rem; }
+      .ss-week .ss-cal-day { display: grid; grid-template-columns: 2rem minmax(0, 1fr); align-items: center;
+        min-height: 2.3rem; gap: 0.22rem; font-size: 0.94rem; }
+      .ss-week .ss-cal-n { text-align: center; font-size: 0.94rem; }
+      .ss-week .ss-cal-day > span:not(.ss-cal-n) { grid-column: 2; margin: 0; padding: 0.22rem 0.5rem;
+        white-space: normal; overflow-wrap: anywhere; }
+      .ss-week .ss-cal-block time { font-variant-numeric: tabular-nums; font-weight: 650; margin-right: 0.4rem; }
       .ss-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.25rem; }
       .ss-cal-dow { font-size: 0.66rem; font-weight: 700; color: var(--ss-faint); text-transform: uppercase;
         letter-spacing: 0.06em; text-align: center; }
@@ -263,32 +367,62 @@ st.html(
         background: var(--ss-brand-soft); color: var(--ss-brand-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       /* Activity */
-      .ss-act { font-size: 0.83rem; line-height: 1.5; padding: 0.38rem 0; border-bottom: 1px solid var(--ss-line-2); color: var(--ss-soft); }
+      .ss-act { display: grid; grid-template-columns: 4.6rem minmax(0, 1fr); font-size: 0.94rem; overflow-wrap: anywhere;
+        line-height: 1.5; padding: 0.38rem 0; border-bottom: 1px solid var(--ss-line-2); color: var(--ss-soft); }
       .ss-act code { background: var(--ss-fill); color: var(--ss-ink); padding: 0 0.34rem; border-radius: 6px; font-size: 0.78rem; }
       .ss-act-turn { font-weight: 650; color: var(--ss-ink); padding-top: 0.7rem; }
       .ss-act-wait { color: #8F6A22; font-weight: 600; }
 
-      /* Motion: things arrive from just below and settle, in order; nothing bounces or spins. */
-      @keyframes ss-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
-      @keyframes ss-pop { from { opacity: 0; transform: translateY(10px) scale(0.92); } to { opacity: 1; transform: none; } }
-      @keyframes ss-fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-      .ss-hero, .ss-today { animation: ss-rise 600ms var(--ss-spring) both; }
-      .st-key-card-sources { animation: ss-rise 640ms var(--ss-spring) 60ms both; }
-      .ss-stat { animation: ss-rise 640ms var(--ss-spring) both; }
-      .ss-stat:nth-child(1) { animation-delay: 120ms; } .ss-stat:nth-child(2) { animation-delay: 170ms; }
-      .ss-stat:nth-child(3) { animation-delay: 220ms; } .ss-stat:nth-child(4) { animation-delay: 270ms; }
-      .ss-remind, .ss-remind-urgent { animation: ss-rise 640ms var(--ss-spring) 300ms both; }
-      .st-key-card-chat { animation: ss-rise 680ms var(--ss-spring) 340ms both; }
-      .st-key-card-side { animation: ss-rise 680ms var(--ss-spring) 400ms both; }
-      [data-testid="stChatMessage"] { animation: ss-pop 420ms var(--ss-spring) both; transform-origin: 0 100%; }
-      [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { transform-origin: 100% 100%; }
-      .st-key-approval { animation: ss-rise 520ms var(--ss-spring) both; }
-      [data-testid="stTabPanel"] { animation: ss-fade 280ms ease both; }
+      .ss-act time { color: var(--ss-muted); font-size: 0.84rem; font-weight: 450; font-variant-numeric: tabular-nums; }
+      .ss-act summary { cursor: pointer; color: var(--ss-brand-ink); }
+      .ss-act details[open] summary { margin-bottom: 0.3rem; }
+
+      /* Press quickly, release gently. Only the control being used moves. */
+      .block-container :is(.stButton button, [data-testid="stButtonGroup"] button,
+          [role="tab"], [data-testid="stChatInput"] button, [data-testid="stPopover"] button) {
+        transition: scale 210ms cubic-bezier(.2,.86,.3,1.2), filter 150ms ease,
+          background-color 150ms ease, border-color 150ms ease, box-shadow 170ms ease, color 150ms ease; }
+      @media (hover: hover) {
+        .block-container .stButton button:is([kind="primary"], [kind="secondary"]):enabled:hover {
+          box-shadow: 0 2px 6px rgb(28 39 62 / 0.12), 0 0 0 1px rgb(28 39 62 / 0.04); }
+        .block-container [data-testid="stButtonGroup"] button:enabled:hover,
+        .block-container [role="tab"]:not([aria-selected="true"]):hover { background-color: #F5F8FD; }
+      }
+      .block-container :is(.stButton button, [data-testid="stButtonGroup"] button,
+          [role="tab"], [data-testid="stChatInput"] button, [data-testid="stPopover"] button):not(:disabled):not([aria-disabled="true"]):is(:active, [data-pressed="true"]) {
+        scale: 0.965; filter: brightness(0.93); transition-duration: 65ms; transition-timing-function: ease-out; }
+      .block-container :is(button, [role="tab"], summary):focus-visible {
+        outline: 3px solid rgb(0 102 204 / 0.52); outline-offset: 2px; }
+      .block-container [data-testid="stChatInput"]:focus-within {
+        box-shadow: 0 0 0 3px rgb(0 102 204 / 0.12); }
+      .st-key-task-list [data-testid="stCheckbox"] label:active > span + div { transition-duration: 65ms; }
+      @media (prefers-reduced-motion: reduce) {
+        .block-container :is(button, [role="tab"]) { scale: none !important; }
+        .st-key-task-list [data-testid="stCheckbox"] label:active > span + div { transform: none; }
+      }
+
+      /* Only the completion and approval toasts start with a bold heading. */
+      @keyframes ss-check-in {
+        from { transform: scale(0.55) rotate(-15deg); }
+        64% { transform: scale(1.12); }
+        to { transform: scale(1); }
+      }
+      [data-testid="stToast"]:has([data-testid="stToastText"] p > strong:first-child) {
+        border-radius: 16px; background: white; box-shadow: 0 4px 24px rgb(24 42 64 / 0.14);
+        border: 1px solid #CDE4DB; }
+      [data-testid="stToast"]:has([data-testid="stToastText"] p > strong:first-child) [data-testid="stToastDynamicIcon"] {
+        display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+        color: #11664C; background: #E0F5EA; font-size: 21px; box-shadow: 0 0 0 3px #E0F5EA;
+        animation: ss-check-in 340ms var(--ss-ease) both; }
+
+      /* Keep the dashboard still across Streamlit reruns. */
+      @keyframes ss-rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+      .st-key-approval { animation: ss-rise 200ms var(--ss-ease) both; }
 
       /* Continuous ("squircle") corners where the browser has them. */
       @supports (corner-shape: squircle) {
-        [class*="st-key-card-"], .ss-stat, .st-key-approval { corner-shape: squircle; border-radius: 30px; }
-        .ss-chip, .ss-cal-day, .ss-remind, .ss-remind-urgent, .ss-note { corner-shape: squircle; border-radius: 16px; }
+        [class*="st-key-card-"], .st-key-approval { corner-shape: squircle; border-radius: 30px; }
+        .ss-chip, .ss-cal-day, .ss-note { corner-shape: squircle; border-radius: 16px; }
       }
 
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -303,7 +437,7 @@ SUGGESTIONS = [
     "List my assignments and due dates",
     "What is due this week?",
     "Plan 2 hours a day this week",
-    "Add COMS 4995 quiz due 2026-12-11",
+    f"Add COMS 4995 quiz due {current_date() + timedelta(days=3)}",
     "Check my email for new deadlines",
 ]
 CATEGORY_BADGES = {
@@ -322,7 +456,11 @@ PLAN_STATUS = {
 }
 
 
-TOOL_NAMES = {"list_gmail_messages", "extract_action_items", "upsert_task", "retrieve_context", "build_plan"}
+TOOL_LABELS = {
+    "list_gmail_messages": "Check inbox", "extract_action_items": "Find assignments",
+    "upsert_task": "Save task", "retrieve_context": "Review tasks and preferences", "build_plan": "Draft study plan",
+    "screen": "Screen new emails",
+}
 
 
 def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> None:
@@ -643,8 +781,11 @@ def toggle_task(task: dict) -> None:
     done = st.session_state[f"done-{task['source_id']}"]
     set_task_completion(database, task["source_id"], done)
     log(f"{'Marked complete' if done else 'Reopened'} · {task['title']}")
-    if done and task["actual_minutes"] is None and task["category"] == "assignment":
-        st.toast("Add how long it took in the task's menu, so future estimates learn from it.", icon=":material/timer:")
+    if done:
+        notice = "**Task completed**"
+        if task["actual_minutes"] is None and task["category"] == "assignment":
+            notice += "  \nLog time in the task menu for better estimates."
+        st.toast(notice, icon=":material/check_circle:", duration=4)
 
 
 def chat_mailbox(session) -> Mailbox | None:
@@ -656,7 +797,24 @@ def chat_mailbox(session) -> Mailbox | None:
     return Mailbox("gmail", session, account, after)
 
 
-def run_chat(question: str) -> tuple[str, str]:
+def show_trace(info) -> None:
+    """Keep each reply's real tool results available across reruns."""
+    if not isinstance(info, dict) or not info["events"]:
+        return
+    events = info["events"]
+    rows = "".join(
+        f"<li><b>{html.escape(TOOL_LABELS.get(event['tool'], event['tool']))}</b>"
+        f" · {html.escape(event['by'])}<br>{html.escape(str(event['result']))}</li>"
+        for event in events
+    )
+    st.html(
+        f"<details class='ss-trace'><summary>{info['heading']} · {len(events)} "
+        f"{'step' if len(events) == 1 else 'steps'}</summary><ol>{rows}</ol>"
+        f"<small>{html.escape(info['meta'])}</small></details>"
+    )
+
+
+def run_chat(question: str) -> tuple[str, dict]:
     """Send one message through the agent workflow and return the reply and the tools it used."""
     credentials = st.session_state.get("gmail_credentials")
     session = None
@@ -664,10 +822,26 @@ def run_chat(question: str) -> tuple[str, str]:
         from google.auth.transport.requests import AuthorizedSession
 
         session = AuthorizedSession(credentials)
+    # Tools can run concurrently. Only the Streamlit script thread writes to the page.
+    updates: SimpleQueue[str | None] = SimpleQueue()
+    status = st.empty()
+    # A click elsewhere while the turn runs makes Streamlit stop this script at its next page write.
+    # The tools still finish, so the signal is held until the reply and its activity are saved.
+    interrupted: list[BaseException] = []
+
+    def show(body: str | None) -> None:
+        if interrupted:
+            return
+        try:
+            if body is None:
+                status.empty()
+            else:
+                status.html(body)
+        except ScriptControlException as signal:
+            interrupted.append(signal)
+
     try:
-        turn = run_turn(
-            question,
-            database,
+        options = dict(
             mailbox=chat_mailbox(session),
             pending_title=st.session_state.get("pending_title"),
             pending_queue=st.session_state.get("pending_queue"),
@@ -676,7 +850,18 @@ def run_chat(question: str) -> tuple[str, str]:
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
         )
+        show("<div class='ss-working' role='status'>Working…</div>")
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            job = worker.submit(run_turn, question, database, on_event=updates.put, **options)
+            job.add_done_callback(lambda _: updates.put(None))
+            count = 0
+            while (tool := updates.get()) is not None:
+                count += 1
+                label = html.escape(TOOL_LABELS.get(tool, tool))
+                show(f"<div class='ss-working' role='status'>Step {count} · {label}</div>")
+            turn = job.result()
     finally:
+        show(None)
         if session is not None:
             session.close()
     if turn.report is not None and turn.workflow.mailbox is not None:
@@ -716,7 +901,12 @@ def run_chat(question: str) -> tuple[str, str]:
         meta += f" · {turn.model}"
     if turn.error:
         meta += f" · model {turn.error.replace('_', ' ')}"
-    return turn.text, meta
+    draft = turn.plan and turn.plan.get("status") == "draft"
+    reply = turn.text, {"events": turn.events, "meta": meta, "heading": "Draft ready" if draft else "Activity"}
+    if interrupted:
+        messages.append(("assistant", *reply))
+        raise interrupted[0]
+    return reply
 
 
 def decide_plan(plan_id: int, approve: bool) -> None:
@@ -724,6 +914,8 @@ def decide_plan(plan_id: int, approve: bool) -> None:
     status = resolve_plan(database, plan_id, approve=approve)
     log(f"Plan #{plan_id} {'approved' if approve else 'rejected'} by you · now {status}", "approval")
     if status == "confirmed":
+        if approve:
+            st.toast(f"**Plan #{plan_id} approved**  \nView your schedule in Calendar.", icon=":material/check_circle:", duration=3)
         text = f"Plan #{plan_id} is confirmed. It is in the Calendar tab."
         for change in (get_plan(database, plan_id) or {}).get("replaced_days", []):
             if change["kept"]:
@@ -767,8 +959,7 @@ with st.container(key="card-sources"):
         if account is None:
             st.html(
                 "<div class='ss-tile-head'><span class='ss-tile-icon ss-mail'></span>Gmail</div>"
-                "<p class='ss-tile-text'>Not signed in. Sign in with your Google account to import deadlines "
-                "from course emails, or sync the sample inbox to try it without signing in. "
+                "<p class='ss-tile-text'>Not signed in. Import deadlines or try the sample inbox. "
                 "Read-only: the app can never send or delete mail.</p>"
             )
             with st.container(horizontal=True):
@@ -845,16 +1036,30 @@ for label, slot in saved_slots.items():
         slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {place}{extra}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
-    ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4A6585", "calendar"),
-    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#A54E3B", "alert"),
-    ("Needs details", len(uncertain), "#B0863F", "help"),
-    ("Completed", len(all_tasks) - len(open_tasks), "#2E6A53", "check"),
+    ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#34547E", "calendar"),
+    ("Overdue", sum(bool(task["due"]) and task["due"] < current_date().isoformat() for task in open_tasks), "#A43B38", "alert"),
+    ("Needs details", len(uncertain), "#94600E", "help"),
+    ("Completed", len(all_tasks) - len(open_tasks), "#16634D", "check"),
 ]
+# Only animate changed values, never a page load or a tab switch.
+previous_counts = st.session_state.get("summary_counts", {})
+st.session_state.summary_counts = {label: value for label, value, *_ in stats}
+
+
+def counter(label: str, value: int) -> str:
+    old = previous_counts.get(label, value)
+    if old == value:
+        return f"<span class='ss-stat-value'>{value}</span>"
+    direction = "up" if value > old else "down"
+    return (f"<span class='ss-stat-value ss-roll {direction}'>"
+            f"<span aria-hidden='true'>{old}</span><span>{value}</span></span>")
+
+
 st.html(
     "<div class='ss-stats'>"
     + "".join(
         f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
-        f"<div class='ss-stat-top'><span class='ss-stat-icon'></span><span class='ss-stat-value'>{value}</span></div>"
+        f"<div class='ss-stat-top'><span class='ss-stat-icon'></span>{counter(label, value)}</div>"
         f"<div class='ss-stat-label'>{label}</div></div>"
         for label, value, color, icon in stats
     )
@@ -870,7 +1075,8 @@ if overdue or due_soon:
     lines = []
     if due_soon:
         soon = [
-            f"{html.escape(row['title'])} ({'today' if row['due'] == current_date().isoformat() else 'tomorrow'})"
+            f"<strong>{html.escape(row['title'])} (today)</strong>"
+            if row["due"] == current_date().isoformat() else f"{html.escape(row['title'])} (tomorrow)"
             for row in due_soon
         ]
         lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
@@ -879,14 +1085,14 @@ if overdue or due_soon:
         more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
         lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
     tone = "ss-remind-urgent" if due_soon else "ss-remind"
-    st.html(f"<div class='{tone}'><span class='ss-bell'>⏰</span><div>{'<br>'.join(lines)}</div></div>")
+    st.html(f"<div class='{tone}'><span class='ss-bell' aria-hidden='true'></span><div>{'<br>'.join(lines)}</div></div>")
 
 chat_col, side_col = st.columns([1, 1.15], gap="medium")
 
 # Chat
 with chat_col, st.container(key="card-chat"):
     st.html("<p class='ss-card-title'>Assistant</p>")
-    history = st.container(height=520, border=False)
+    history = st.container(height=520, border=False, key="chat-history")
     suggestions = st.empty()
     placeholder = "Ask about deadlines, add a task, or plan study time"
     # The hint changes after a due-date question. Keep the widget identity stable
@@ -902,32 +1108,31 @@ with chat_col, st.container(key="card-chat"):
     with history:
         if not messages and not question:
             st.html(
-                "<div class='ss-empty'><h4>Hi! I keep track of your course deadlines.</h4>"
-                "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Bring in your deadlines</b> · "
-                "sync Gmail or the sample inbox. The agent lists the emails, "
-                "extracts each task with its source sentence, and saves it without duplicates.</span></div>"
-                "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask me</b> what is due, "
-                "or add a task with its due date.</span></div>"
-                "<div class='ss-step'><span class='ss-step-n'>3</span><span><b>Plan study time</b> · "
-                "say how much time you have; I read your tasks and preferences first, then draft blocks.</span></div>"
-                "<div class='ss-note'>Every answer comes from your saved tasks. "
-                "A plan, or a change to one, takes effect only after you approve it.</div></div>"
+                "<div class='ss-empty'><h4>What’s due next?</h4>"
+                "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Import deadlines</b> from Gmail "
+                "or the sample inbox. Each task keeps its source sentence.</span></div>"
+                "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask what’s due</b> or add a task with a date.</span></div>"
+                "<div class='ss-step'><span class='ss-step-n'>3</span><span><b>Plan study time.</b> Tell me how much time "
+                "you have and I’ll draft a schedule around your tasks.</span></div>"
+                "<div class='ss-note'>I use your saved tasks. Plans only change with your approval.</div></div>"
             )
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
                 if role == "assistant":
                     chat_reply(text)
+                    show_trace(meta)
                 else:
                     st.markdown(text)
         if question:
             messages.append(("user", question, None))
-            with st.chat_message("user", avatar=AVATARS["user"]):
-                st.markdown(question)
-            with st.chat_message("assistant", avatar=AVATARS["assistant"]):
-                with st.spinner("Working…"):
+            with st.container(key="new-turn"):
+                with st.chat_message("user", avatar=AVATARS["user"]):
+                    st.markdown(question)
+                with st.chat_message("assistant", avatar=AVATARS["assistant"]):
                     text, meta = run_chat(question)
-                chat_reply(text)
-            messages.append(("assistant", text, meta))
+                    messages.append(("assistant", text, meta))
+                    chat_reply(text)
+                    show_trace(meta)
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":
@@ -961,6 +1166,9 @@ with tasks_tab:
         st.caption("No tasks yet. Sync Gmail or the sample inbox, or add one in chat.")
     else:
         done = sum(task["completed"] for task in tasks)
+        percent = round(100 * done / len(tasks))
+        st.html(f"<style>.st-key-card-side [data-testid='stProgressBarTrack'] > div "
+                f"{{ background-size: {max(1, percent)}% 100%; background-position: right; }}</style>")
         st.progress(done / len(tasks), text=f"{done} of {len(tasks)} complete")
     groups = {name: [task for task in tasks if task_section(task) == name] for name in SECTIONS}
     with st.container(height=540, border=False, key="task-list"):
@@ -1234,10 +1442,10 @@ with calendar_tab:
             f"<span class='ss-cal-due{' done' if t['completed'] else ''}' title='{html.escape(t['title'])}'>"
             f"⚑ {html.escape(t['title'])}</span>" for t in due_on.get(key, [])
         ] + [
-            f"<span class='ss-cal-block' title='{html.escape(b['title'])}'>{b['start']} {html.escape(b['title'])}</span>"
+            f"<span class='ss-cal-block' title='{html.escape(b['title'])}'><time>{b['start']}</time> {html.escape(b['title'])}</span>"
             for b in sorted(blocks_on.get(key, []), key=lambda b: b["start"])
         ]
-        more = f"<span style='color:#6D665D'>+{len(items) - limit} more</span>" if len(items) > limit else ""
+        more = f"<span style='color:#606673'>+{len(items) - limit} more</span>" if len(items) > limit else ""
         classes = "ss-cal-day" + (" today" if day == current_date() else "") + (" out" if out else "")
         return f"<div class='{classes}'><span class='ss-cal-n'>{day.day}</span>{''.join(items[:limit])}{more}</div>"
 
@@ -1437,7 +1645,8 @@ with activity_tab:
     with st.container(height=460 if len(entries) > 12 else "content", border=False):
         for entry in entries:
             text = html.escape(entry["text"])
-            if entry["kind"] in TOOL_NAMES:
+            if entry["kind"] in TOOL_LABELS:
                 text = re.sub(r"^(\w+)\(", r"<code>\1</code>(", text)
+                text = f"<details><summary>{TOOL_LABELS[entry['kind']]}</summary>{text}</details>"
             css = {"turn": "ss-act ss-act-turn", "approval": "ss-act ss-act-wait", "question": "ss-act ss-act-wait"}
-            st.html(f"<div class='{css.get(entry['kind'], 'ss-act')}'><span style='color:#948B7E'>{entry['at']}</span> · {text}</div>")
+            st.html(f"<div class='{css.get(entry['kind'], 'ss-act')}'><time>{entry['at']}</time><div>{text}</div></div>")

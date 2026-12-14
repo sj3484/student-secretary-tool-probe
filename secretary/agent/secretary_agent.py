@@ -20,6 +20,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import AgentRunError, FallbackExceptionGroup, ModelHTTPError, UsageLimitExceeded
@@ -252,6 +253,7 @@ def answer_turn(
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
+    on_event: Callable[[str], None] | None = None,
     model="auto",
     extract_model="auto",
     screen_model="auto",
@@ -269,7 +271,7 @@ def answer_turn(
     # Rule: a change to the confirmed plan ("something came up tomorrow, cancel my study", "move it to
     # Saturday", "I only have 1 hour tomorrow now") becomes a draft; only the Approve button applies it.
     if not pending_plan and not retracted(message) and (change := change_request(message)) is not None:
-        workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
+        workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model), on_event=on_event)
         workflow.driver = "app"
         workflow.planning_authorized = True
         workflow.retrieve_context()
@@ -306,7 +308,7 @@ def answer_turn(
             return Turn("OK, no plan was made.")
         return Turn(f"OK. {pending_title} stays under Needs details; set its date there when you know it.")
 
-    workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model))
+    workflow = Workflow(database, message, mailbox, extractor(extract_model), screener(screen_model, extract_model), on_event=on_event)
     workflow.planning_authorized = planning_requested(message)
     # A new question or action leaves the unfinished task in Needs details; it is not a course reply.
     new_topic = (task_lookup_requested(message) or email_sync_requested(message)
