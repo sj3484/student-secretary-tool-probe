@@ -575,7 +575,8 @@ class Workflow:
         for notice in self.cancel_notices:
             if notice["source"] == record["source_id"].split(":r")[0] or received is None:
                 continue
-            if (notice["received"] or 0) <= received:
+            cancelled_at = notice["received"] or 0
+            if cancelled_at <= received:
                 continue  # Only a later notice cancels; "HW 6 cancelled" then "HW 6 is back" keeps HW 6.
             if course and notice["course"] and notice["course"] != course:
                 continue  # COMS 4701 cancelling its HW 6 says nothing about COMS 4995's HW 6.
@@ -583,11 +584,19 @@ class Workflow:
                 continue
             note = f"The email “{notice['subject']}” says this is cancelled; delete it in Tasks if that is right"
             key = title_key(record["title"])
+            matched = False
             for task in list_tasks(self.database, include_completed=False):
                 same_course = not course or task_course(task) in (None, course)
-                if title_key(task["title"]) == key and same_course and note not in (task["review"] or ""):
+                if not same_course or title_key(task["title"]) != key:
+                    continue
+                saved_at = task.get("source_received")
+                if saved_at is not None and saved_at >= cancelled_at:
+                    continue  # An older release may have merged into a newer notice that reopened the task.
+                if note not in (task["review"] or ""):
                     add_task_note(self.database, task["source_id"], note)
-            return note
+                matched = True
+            if matched:
+                return note
         return None
 
     # 4 ───────────────────────────────────────────────────────────────────────────

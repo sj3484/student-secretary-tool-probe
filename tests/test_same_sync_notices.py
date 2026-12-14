@@ -60,6 +60,15 @@ class SameSyncCancellationTest(unittest.TestCase):
              {"cancel": NOW - 600, "again": NOW - 300}, self.database)
         self.assertNotIn("cancelled", self.tasks()[("HW 6", "COMS 4701")]["review"] or "")
 
+    def test_a_release_after_cancellation_keeps_the_current_task_open(self):
+        sync({"again": ("COMS 4701 HW 6 is back", "HW 6 is due December 20 at 11:59 PM ET.", STAFF),
+              "cancel": ("COMS 4701 HW 6 cancelled", "HW 6 is cancelled.", STAFF),
+              "old": ("COMS 4701 HW 6 released", "HW 6 is due December 19 at 11:59 PM ET.", STAFF)},
+             {"again": NOW - 100, "cancel": NOW - 300, "old": NOW - 600}, self.database)
+        current = self.tasks()[("HW 6", "COMS 4701")]
+        self.assertEqual(current["due"], "2026-12-20")
+        self.assertNotIn("cancelled", current["review"] or "")
+
     def test_another_courses_cancellation_does_not_flag_it(self):
         sync({"cancel": ("COMS 4995 HW 6 cancelled", "HW 6 is cancelled.", STAFF),
               "release": ("COMS 4701 HW 6 released", "HW 6 is due December 19 at 11:59 PM ET.", STAFF)},
