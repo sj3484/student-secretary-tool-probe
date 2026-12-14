@@ -468,13 +468,26 @@ earlier steps of the same turn:
 
 **Rules before the model.** `run_turn` answers some messages in code, with no
 model call: approving or rejecting a plan in chat (G7), a change the five tools
-cannot make ("delete", "cancel", "rename", "move", "reschedule", "set … due",
+cannot make ("rename", "move", "reschedule", "set … due",
 "mark done", and statements such as "I finished HW 3" or "HW 3 got
 cancelled": the reply says where in the dashboard to do it), deleting a
 confirmed plan without naming days (the reply asks which days), and a
 request the student takes back in the same message ("Add HW due Dec 9,
 actually forget it", "… Wait, no.", "plan tomorrow, actually I'm not free"),
 which writes nothing.
+
+**Deleting saved items in chat** (`deletions.py`). Explicit requests such as "Delete COMS 4995 HW3",
+"Delete all tasks in Needs details", "Delete plan #3", or "Delete tomorrow's study session at 2pm"
+select existing objects and show a preview. Ambiguous names require choosing a numbered item; a
+separate confirmation button or "confirm" applies the selection. "Cancel" writes nothing, and a new
+question abandons the pending selection. Confirmation compares the displayed records in one SQLite
+transaction; if any selected record changed, nothing is deleted. Tasks use the existing soft-delete
+marker and plans use their existing canceled status: there is no schema change or Gmail delete scope.
+Removing a task also removes unambiguously linked confirmed study blocks. New blocks carry task_id;
+legacy blocks use title + deadline only when that identifies one task. Deleting just a study block
+keeps its task and the plan's other blocks. Calendar deadline entries refer to the underlying task;
+calendar study entries refer to confirmed blocks, so the preview distinguishes these two choices.
+Bulk previews list the exact scope; tasks added afterward are never included in the confirmation.
 
 **Changing confirmed study** (`plan_changes.py`). "Something came up tomorrow,
 cancel my study sessions", "Move Saturday's study to Monday", "Start

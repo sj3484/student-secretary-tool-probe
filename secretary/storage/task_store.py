@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -268,6 +269,142 @@ def delete_task(path: Path, source_id: str) -> bool:
         return result.rowcount == 1
 
 
+def deletion_plans(path: Path) -> list[dict]:
+    """Active plans available for explicit deletion, including drafts and old confirmed sessions."""
+    with closing(open_tasks(path)) as connection:
+        return [{**json.loads(row["proposal"]), "id": row["id"], "status": row["status"]}
+                for row in connection.execute("SELECT id, status, proposal FROM plans "
+                                              "WHERE status IN ('confirmed', 'draft', 'stale') ORDER BY id")]
+
+
+def _task_deletion_effects(connection: sqlite3.Connection, task_ids: set[str]) -> dict:
+    sessions = []
+    legacy_warning = False
+    for row in connection.execute(
+        "SELECT id, task_snapshot, proposal FROM plans WHERE status = 'confirmed' ORDER BY id"
+    ):
+        proposal = json.loads(row["proposal"])
+        historical_tasks = {}
+        for source_id, title, due, *_ in json.loads(row["task_snapshot"]):
+            if source_id != "~preferences":
+                historical_tasks.setdefault((title, due), set()).add(source_id)
+
+        for index, block in enumerate(proposal.get("blocks", [])):
+            linked = block.get("task_id")
+            if linked:
+                if linked not in task_ids:
+                    continue
+            else:
+                matches = historical_tasks.get((block["title"], block.get("due")), set())
+                if not matches & task_ids:
+                    continue
+                if not matches <= task_ids:
+                    legacy_warning = True
+                    continue
+            # Preview a single line of display text without interpreting the title as Markdown.
+            title = re.sub(r"([\\`*_\[\]~<>!&:$])", r"\\\1", " ".join(block["title"].split()))
+            day = block.get("day", proposal["day"])
+            sessions.append({
+                "plan_id": row["id"], "index": index, "block": block,
+                "label": f"Study: {day} {block['start']}–{block['end']} · {title} · Plan #{row['id']}",
+            })
+    return {"sessions": sessions, "legacy_warning": legacy_warning}
+
+
+def task_deletion_effects(path: Path, task_ids: Iterable[str]) -> dict:
+    """Preview confirmed sessions removed by these task IDs, in plan ID and block index order."""
+    ids = set(task_ids)
+    if not ids:
+        return {"sessions": [], "legacy_warning": False}
+    with closing(open_tasks(path)) as connection:
+        return _task_deletion_effects(connection, ids)
+
+
+def _remove_plan_blocks(proposal: dict, indexes: set[int]) -> str:
+    original_day = proposal["day"]
+    affected_days = set()
+    kept = []
+    for index, block in enumerate(proposal["blocks"]):
+        if index in indexes:
+            affected_days.add(block.get("day", original_day))
+        else:
+            kept.append(block)
+    proposal["blocks"] = kept
+    if not kept:
+        return "canceled"
+
+    kept_by_day = {}
+    for block in kept:
+        kept_by_day.setdefault(block.get("day", original_day), []).append(block)
+    days = sorted((plan_days(proposal) - affected_days) | kept_by_day.keys())
+    proposal["days"], proposal["day"] = days, days[0]
+    budgets = proposal["budgets"] = proposal.get("budgets") or {}
+
+    def minutes(clock):
+        hour, minute = map(int, clock.split(":"))
+        return hour * 60 + minute
+
+    for day in sorted(affected_days):
+        blocks = kept_by_day.get(day)
+        if blocks:
+            budgets[day] = {"start": min(b["start"] for b in blocks),
+                            "minutes": sum(minutes(b["end"]) - minutes(b["start"]) for b in blocks)}
+        else:
+            budgets.pop(day, None)
+    return "confirmed"
+
+
+def delete_selection(path: Path, items: list[dict], *, task_effects: dict | None = None) -> dict:
+    """Apply exactly the previewed objects in one transaction, or do nothing if any changed.
+
+    Tasks use the existing deleted marker; plans use canceled. Removing a single calendar study block
+    keeps the other blocks and their tasks. Task deletions also require the effects from the preview.
+    """
+    if not items:
+        return {"status": "stale"}
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        blocks_to_remove = {}
+        for item in items:
+            before = item["snapshot"]
+            if item["kind"] == "task":
+                row = connection.execute("SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (item["id"],)).fetchone()
+                if row is None or any(row[key] != value for key, value in before.items()):
+                    return {"status": "stale"}
+            else:
+                row = connection.execute("SELECT id, status, proposal FROM plans WHERE id = ?", (item["id"],)).fetchone()
+                if row is None or row["status"] not in ("confirmed", "draft", "stale"):
+                    return {"status": "stale"}
+                now = {**json.loads(row["proposal"]), "id": row["id"], "status": row["status"]}
+                if now != before:
+                    return {"status": "stale"}
+                if item["kind"] == "session":
+                    if row["status"] != "confirmed" or not 0 <= item["index"] < len(now.get("blocks", [])):
+                        return {"status": "stale"}
+                    blocks_to_remove.setdefault(item["id"], set()).add(item["index"])
+        task_ids = {i["id"] for i in items if i["kind"] == "task"}
+        plan_ids = {i["id"] for i in items if i["kind"] == "plan"}
+        if task_ids:
+            effects = _task_deletion_effects(connection, task_ids)
+            if effects != task_effects:
+                return {"status": "stale"}
+            for session in effects["sessions"]:
+                blocks_to_remove.setdefault(session["plan_id"], set()).add(session["index"])
+
+        for plan_id in plan_ids:
+            connection.execute("UPDATE plans SET status = 'canceled' WHERE id = ?", (plan_id,))
+        for plan_id, indexes in blocks_to_remove.items():
+            if plan_id not in plan_ids:
+                row = connection.execute("SELECT proposal FROM plans WHERE id = ?", (plan_id,)).fetchone()
+                proposal = json.loads(row["proposal"])
+                status = _remove_plan_blocks(proposal, indexes)
+                connection.execute("UPDATE plans SET status = ?, proposal = ? WHERE id = ?",
+                                   (status, json.dumps(proposal), plan_id))
+        for source_id in task_ids:
+            connection.execute("UPDATE tasks SET deleted = 1 WHERE source_id = ?", (source_id,))
+    return {"status": "deleted"}
+
+
 def confirmed_plans(path: Path) -> list[dict]:
     with closing(open_tasks(path)) as connection:
         rows = connection.execute(
@@ -299,6 +436,23 @@ def update_task_due(path: Path, task: dict, due: date) -> bool:
             "UPDATE OR IGNORE tasks SET source_id = ?, due = ?, review = ? WHERE source_id = ? AND due IS ?",
             (updated_id, deadline, "; ".join(notes) or None, source_id, task["due"]),
         )
+        if result.rowcount == 1 and updated_id != source_id:
+            # Keep the link under its new ID, including for older blocks resolved from the snapshot.
+            # Keep the historical title and due date so the plan can still detect deadline changes.
+            for row in connection.execute(
+                "SELECT id, task_snapshot, proposal FROM plans WHERE status = 'confirmed'"
+            ).fetchall():
+                proposal = json.loads(row["proposal"])
+                snapshot = json.loads(row["task_snapshot"])
+                linked = [block for block in proposal.get("blocks", []) if block.get("task_id") == source_id]
+                historical = [task_row for task_row in snapshot if task_row[0] == source_id]
+                if linked or historical:
+                    for block in linked:
+                        block["task_id"] = updated_id
+                    for task_row in historical:
+                        task_row[0] = updated_id
+                    connection.execute("UPDATE plans SET task_snapshot = ?, proposal = ? WHERE id = ?",
+                                       (json.dumps(snapshot), json.dumps(proposal), row["id"]))
         return result.rowcount == 1
 
 
@@ -556,6 +710,32 @@ def set_task_minutes(path: Path, source_id: str, *, estimate: int | None, actual
             "UPDATE tasks SET estimate_minutes = ?, actual_minutes = ? WHERE source_id = ?",
             (estimate, actual, source_id),
         )
+
+
+def adjust_task_estimate(path: Path, source_id: str, minutes: int, *, relative: bool) -> dict:
+    """Atomically edit a saved study estimate; preserve actual time and existing plan proposals."""
+    from secretary.agent.planner import estimate as effective_estimate
+
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (source_id,)).fetchone()
+        if row is None:
+            return {"status": "missing"}
+        task = dict(row)
+        if task["completed"]:
+            return {"status": "completed"}
+        if task["category"] not in STUDY_CATEGORIES:
+            return {"status": "not_study"}
+        history = [dict(r) for r in connection.execute(
+            "SELECT category, actual_minutes FROM tasks WHERE completed = 1 AND deleted = 0 AND actual_minutes IS NOT NULL")]
+        before = effective_estimate(task, history, read_preferences(connection))[0]
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
+            return {"status": "invalid"}
+        after = before + minutes if relative else minutes
+        if not 5 <= after <= 1440:
+            return {"status": "invalid"}
+        connection.execute("UPDATE tasks SET estimate_minutes = ? WHERE source_id = ?", (after, source_id))
+        return {"status": "updated", "before": before, "after": after}
 
 
 # Corrections: a student's fix to an imported title or category is reused by later imports.

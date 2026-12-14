@@ -7,6 +7,7 @@ logs each tool call and anything waiting for the student.
 """
 
 import base64
+import asyncio
 import html
 import os
 import re
@@ -20,7 +21,7 @@ from queue import SimpleQueue
 
 import pandas as pd
 import streamlit as st
-from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
+from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
 
 from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
@@ -93,7 +94,7 @@ st.html(
         --ss-hl: inset 0 1px 0 rgb(255 255 255 / 0.62);
         --ss-round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
         --ss-ease: cubic-bezier(0.2, 0.7, 0.2, 1); --ss-spring: cubic-bezier(0.32, 0.72, 0, 1); }
-      .block-container { max-width: 1360px; padding-top: 1.3rem; padding-bottom: 2.5rem; }
+      .block-container { max-width: 1360px; padding-top: 1.3rem; padding-bottom: 1rem; }
       [data-testid="stCaptionContainer"] { color: var(--ss-muted); }
 
       [data-testid="stAppViewContainer"] {
@@ -232,6 +233,9 @@ st.html(
       .ss-step b { color: var(--ss-ink); font-weight: 600; }
       .ss-note { margin-top: 1rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--ss-fill);
         border: 0; font-size: 0.84rem; color: var(--ss-muted); }
+
+      /* Keep offscreen task rows inside their scrolling viewport. */
+      .st-key-task-list { contain: paint; }
 
       /* Task rows: a grouped list with hairlines between rows. */
       .st-key-task-list [data-testid="stHorizontalBlock"] { padding: 0.6rem 0.3rem; border-bottom: 1px solid var(--ss-line-2);
@@ -459,7 +463,8 @@ PLAN_STATUS = {
 TOOL_LABELS = {
     "list_gmail_messages": "Check inbox", "extract_action_items": "Find assignments",
     "upsert_task": "Save task", "retrieve_context": "Review tasks and preferences", "build_plan": "Draft study plan",
-    "screen": "Screen new emails",
+    "update_task_estimate": "Update study estimate",
+    "screen": "Screen new emails", "delete_records": "Delete saved items",
 }
 
 
@@ -827,7 +832,7 @@ def run_chat(question: str) -> tuple[str, dict]:
     status = st.empty()
     # A click elsewhere while the turn runs makes Streamlit stop this script at its next page write.
     # The tools still finish, so the signal is held until the reply and its activity are saved.
-    interrupted: list[BaseException] = []
+    interrupted: list[RerunException] = []
 
     def show(body: str | None) -> None:
         if interrupted:
@@ -837,7 +842,7 @@ def run_chat(question: str) -> tuple[str, dict]:
                 status.empty()
             else:
                 status.html(body)
-        except ScriptControlException as signal:
+        except RerunException as signal:
             interrupted.append(signal)
 
     try:
@@ -846,13 +851,20 @@ def run_chat(question: str) -> tuple[str, dict]:
             pending_title=st.session_state.get("pending_title"),
             pending_queue=st.session_state.get("pending_queue"),
             pending_course=st.session_state.get("pending_course"),
+            pending_duration=st.session_state.get("pending_duration"),
             pending_plan=st.session_state.get("pending_plan", False),
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
+            pending_deletion=st.session_state.get("pending_deletion"),
         )
         show("<div class='ss-working' role='status'>Working…</div>")
+        def run_in_worker():
+            with asyncio.Runner() as runner:
+                runner.get_loop()  # Pydantic AI's synchronous entry point uses the current loop.
+                return run_turn(question, database, on_event=updates.put, **options)
+
         with ThreadPoolExecutor(max_workers=1) as worker:
-            job = worker.submit(run_turn, question, database, on_event=updates.put, **options)
+            job = worker.submit(run_in_worker)
             job.add_done_callback(lambda _: updates.put(None))
             count = 0
             while (tool := updates.get()) is not None:
@@ -864,30 +876,46 @@ def run_chat(question: str) -> tuple[str, dict]:
         show(None)
         if session is not None:
             session.close()
+    updates_to_save = {}
+    keys_to_clear = []
     if turn.report is not None and turn.workflow.mailbox is not None:
         account, now = turn.workflow.mailbox.account, int(time.time())
         record_seen(database, account, turn.report["messages"], now)
         if not turn.report["more"]:
             set_gmail_check(database, account, now)
-            st.session_state.pop("gmail_continue_from", None)
+            keys_to_clear.append("gmail_continue_from")
         else:
-            st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
-        st.session_state["gmail_report"] = turn.report
+            updates_to_save["gmail_continue_from"] = turn.workflow.mailbox.after
+        updates_to_save["gmail_report"] = turn.report
+    for event in turn.events:
+        if event["tool"] == "update_task_estimate" and event["result"].startswith("updated"):
+            keys_to_clear.append(f"estimate-{event['args']}")
     record(database, turn, f"Chat · {question[:80]}")
-    # The turn ends with a question (keep it pending) or a draft (show it), or neither.
+    updates_to_save["pending_deletion"] = (turn.deletion if turn.deletion and
+                                           turn.deletion["status"] in ("choose", "confirm") else None)
+    # Once the database writes finish, the session updates can safely be retried.
     clarify = turn.clarify or {}
     if clarify.get("kind") == "due_date":
-        st.session_state["pending_title"] = clarify["title"]
-        st.session_state["pending_queue"] = clarify.get("queue", [])
+        updates_to_save["pending_title"] = clarify["title"]
+        updates_to_save["pending_queue"] = clarify.get("queue", [])
     else:
-        st.session_state.pop("pending_title", None)
-        st.session_state.pop("pending_queue", None)
-    st.session_state["pending_course"] = clarify if clarify.get("kind") == "course" else None
-    st.session_state["pending_plan"] = clarify.get("kind") == "availability"
-    st.session_state["pending_plan_horizon"] = clarify.get("horizon")
-    st.session_state["pending_plan_start"] = clarify.get("start_time")
+        keys_to_clear.extend(("pending_title", "pending_queue"))
+    updates_to_save["pending_course"] = clarify if clarify.get("kind") == "course" else None
+    updates_to_save["pending_duration"] = clarify if clarify.get("kind") == "task_duration" else None
+    updates_to_save["pending_plan"] = clarify.get("kind") == "availability"
+    updates_to_save["pending_plan_horizon"] = clarify.get("horizon")
+    updates_to_save["pending_plan_start"] = clarify.get("start_time")
     if turn.plan and turn.plan.get("status") == "draft":
-        st.session_state["panel"] = "Plan"
+        updates_to_save["panel"] = "Plan"
+    while True:
+        try:
+            for key in keys_to_clear:
+                st.session_state.pop(key, None)
+            for key, value in updates_to_save.items():
+                st.session_state[key] = value
+            break
+        except RerunException as signal:
+            interrupted[:] = [signal]
     tools = list(dict.fromkeys(event["tool"] for event in turn.events))
     meta = " → ".join(tools) if tools else "No tool call"
     if any(event["by"] == "app" for event in turn.events):
@@ -902,11 +930,20 @@ def run_chat(question: str) -> tuple[str, dict]:
     if turn.error:
         meta += f" · model {turn.error.replace('_', ' ')}"
     draft = turn.plan and turn.plan.get("status") == "draft"
-    reply = turn.text, {"events": turn.events, "meta": meta, "heading": "Draft ready" if draft else "Activity"}
+    deleted = bool(turn.deletion and turn.deletion["status"] == "deleted")
+    reply = turn.text, {"events": turn.events, "meta": meta,
+                        "heading": "Draft ready" if draft else "Activity", "refresh": deleted}
     if interrupted:
         messages.append(("assistant", *reply))
         raise interrupted[0]
     return reply
+
+
+def decide_deletion(confirm: bool, preview: dict) -> None:
+    if st.session_state.get("pending_deletion") != preview:
+        return
+    text, meta = run_chat("confirm" if confirm else "cancel")
+    messages.append(("assistant", text, meta))
 
 
 def decide_plan(plan_id: int, approve: bool) -> None:
@@ -1133,6 +1170,26 @@ with chat_col, st.container(key="card-chat"):
                     messages.append(("assistant", text, meta))
                     chat_reply(text)
                     show_trace(meta)
+            if meta["refresh"]:
+                st.rerun()
+
+    deletion = st.session_state.get("pending_deletion")
+    if deletion:
+        with st.container(border=True, key="chat-delete-confirmation"):
+            st.markdown(f"**Delete {len(deletion['items'])} selected item(s)?**" if deletion["status"] == "confirm"
+                        else "**Choose an item to delete in chat**")
+            linked = deletion.get("task_effects", {}).get("sessions", [])
+            with st.expander("Selected items", expanded=len(deletion["items"]) <= 3):
+                with st.container(height=220 if len(deletion["items"]) + len(linked) > 5 else "content"):
+                    for number, item in enumerate(deletion["items"], 1):
+                        st.caption(f"{number}. {item['label']}")
+                    for session in linked:
+                        st.caption(f"Also removes: {session['label']}")
+            delete, keep = st.columns(2)
+            delete.button("Confirm deletion", key="chat-delete-yes", on_click=decide_deletion, args=(True, deletion),
+                          disabled=deletion["status"] != "confirm", width="stretch")
+            keep.button("Keep items", key="chat-delete-no", on_click=decide_deletion, args=(False, deletion),
+                        width="stretch")
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":
@@ -1632,6 +1689,8 @@ with activity_tab:
         asked = st.session_state["pending_course"]
         pending.append(f"The assistant asked for the course number of “{asked['title']}”." if asked.get("task_id")
                        else f"The assistant asked which course “{asked['title']}” is for.")
+    if st.session_state.get("pending_duration"):
+        pending.append("Choose which task’s estimated time to change in chat.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
     if pending:
