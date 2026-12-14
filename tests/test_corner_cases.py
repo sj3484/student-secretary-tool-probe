@@ -128,8 +128,8 @@ class LookupAndRefusalTest(unittest.TestCase):
     def setUp(self):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         import_records(self.database, [
-            {"source_id": "a", "source_subject": "C", "excerpt": "HW A is due December 9.", "title": "HW A", "due": "2026-12-09"},
-            {"source_id": "c", "source_subject": "C", "excerpt": "HW C is due December 20.", "title": "HW C", "due": "2026-12-20"},
+            {"source_id": "a", "source_subject": "COMS 4995 C", "excerpt": "HW A is due December 9.", "title": "HW A", "due": "2026-12-09"},
+            {"source_id": "c", "source_subject": "COMS 4995 C", "excerpt": "HW C is due December 20.", "title": "HW C", "due": "2026-12-20"},
         ])
         set_task_completion(self.database, "c", True)
 
@@ -143,7 +143,7 @@ class LookupAndRefusalTest(unittest.TestCase):
         self.assertTrue(self.ask("How many tasks have I completed?").startswith("You have completed 1 task:"))
         both = self.ask("list everything including completed")
         self.assertIn("HW A · 2026-12-09", both)
-        self.assertIn("Completed:\n- HW C · 2026-12-20", both)
+        self.assertIn("Completed:\n- COMS 4995 · HW C · 2026-12-20", both)
 
     def test_cancel_my_plan_is_not_sent_to_the_draft_buttons(self):
         reply = run_turn("cancel my plan", self.database, model=None).text

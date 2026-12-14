@@ -22,7 +22,7 @@ import pandas as pd
 import streamlit as st
 from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
+from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -475,7 +475,7 @@ def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> No
             st.info(f"Existing sessions on {days_label(shared)} will be {done} only if you approve.")
             with st.expander("Replacement details"):
                 st.caption(overlap_notice(overlaps))
-        yes = f"{verb} {days_label(shared)}" if len(shared) <= 2 else f"{verb} {len(shared)} days"
+        yes = approve_label(plan, shared)
         no = "Keep current schedule"
     else:
         yes, no = "Approve plan", "Reject"
@@ -1028,8 +1028,12 @@ preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
 for label, slot in saved_slots.items():
     saved = sum(source_label(task) == label for task in all_tasks)
-    if saved:
-        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {'the sample inbox' if label == 'Sample email' else label}</p>")
+    # Count the tasks waiting under Needs details too, so this agrees with the sync's "N tasks added".
+    waiting = sum(source_label(task) == label for task in uncertain)
+    if saved or waiting:
+        place = "the sample inbox" if label == "Sample email" else label
+        extra = f" · {waiting} waiting under Needs details" if waiting else ""
+        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {place}{extra}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#34547E", "calendar"),

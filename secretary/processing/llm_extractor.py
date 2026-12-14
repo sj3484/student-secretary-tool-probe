@@ -31,7 +31,9 @@ from secretary.config import (
 )
 from secretary.models import configured_model, fallback_errors, sampling_settings  # noqa: F401 (re-exported)
 from secretary.processing.dates import MONTHS, ZONES, infer_year, parse_deadline, short_date
-from secretary.processing.email_parser import URL, cancel_sentences, gmail_link, is_cancelled, link_problem
+from secretary.processing.email_parser import (
+    URL, cancel_sentences, gmail_link, is_cancelled, link_problem, past_due_note, unattached_link_problem,
+)
 
 
 class ProposedTask(BaseModel):
@@ -225,7 +227,7 @@ def verify(
     links = re.findall(URL, evidence)
     message_links = re.findall(URL, body)
     link = links[0] if links else (message_links[0] if alone and len(message_links) == 1 else None)
-    problem = link_problem(link, task.category)
+    problem = link_problem(link, task.category) if link else unattached_link_problem(message_links, task.category)
     return {
         # Gmail tasks link to the original email; sample emails keep the rule parser's id scheme.
         "source_id": f"gmail:{message_id}:{index}" if gmail else (message_id if index == 0 else f"{message_id}:{index}"),
@@ -236,7 +238,8 @@ def verify(
         "excerpt": evidence,
         "category": task.category,
         "link": link,
-        "review": "; ".join(r for r in (review, problem) if r) or None,
+        "review": "; ".join(r for r in (review, problem, past_due_note(due.isoformat() if due else None, body)) if r)
+        or None,
         "change": task.change,
         "extracted_by": "model",
     }, None
@@ -277,7 +280,10 @@ def extract_with_model(
     by_id = {message[0]: message for message in messages}
     for start in range(0, len(messages), EXTRACT_BATCH):
         proposed = ask_model(messages[start:start + EXTRACT_BATCH], model, corrections)
-        per_email = Counter(task.message_id for task in proposed)
+        # A task proposed twice is one task: only distinct titles count, so a repeat cannot cost a lone task
+        # its email's link.
+        per_email = Counter(message_id for message_id, _ in
+                            {(task.message_id, " ".join(task.title.split()).casefold()) for task in proposed})
         for task in proposed:
             entry = results.get(task.message_id)
             if entry is None:

@@ -171,6 +171,8 @@ class Workflow:
     extracted: dict[str, dict] = field(default_factory=dict)  # source_id -> extraction result
     candidates: dict[str, dict] = field(default_factory=dict)
     outcomes: dict[str, dict] = field(default_factory=dict)  # candidate_id -> upsert result
+    # Cancellation notices read this turn: a task saved later in the same sync is checked against them.
+    cancel_notices: list[dict] = field(default_factory=list)
     planning_context_read: bool = False
     planning_authorized: bool = False  # An explicit request, or a reply to a pending planning question.
     mail_checked: bool = False
@@ -336,6 +338,11 @@ class Workflow:
         records = [{**record, "course": record.get("course") or email_course(subject, body, record.get("excerpt"))}
                    for record in records]
         records += self.cancellations(source_id, subject, body, records)
+        if gmail and (sentences := cancel_sentences(subject, body)):
+            with self.lock:
+                self.cancel_notices.append({"source": source_id, "subject": subject, "sentences": sentences,
+                                            "received": self.received.get(message_id),
+                                            "course": email_course(subject, body)})
         with self.lock:
             shown = []
             for record in records:
@@ -555,10 +562,46 @@ class Workflow:
             review = (fresh[0].get("review") if fresh else None) or "; ".join(note for _, note in notes) or None
             if review:
                 record = {**record, "review": review}
+        if note := self.flag_if_cancelled_later(record):
+            record = {**record, "review": "; ".join(n for n in (record.get("review"), note) if n)}
+            status = "flagged" if status == "already_saved" else status
         outcome = {"status": status, "title": record["title"], "due": record["due"]}
         if record.get("review"):
             outcome["needs_review"] = record["review"]
         return outcome
+
+    def flag_if_cancelled_later(self, record: dict) -> str | None:
+        """A task and its cancellation can arrive in one sync. Every email is read before any task is saved,
+        so the cancellation found nothing to flag; flag the task now if a later email this turn cancels it.
+        Nothing is deleted: the student decides."""
+        received = record.get("source_received")
+        course = record.get("course")
+        for notice in self.cancel_notices:
+            if notice["source"] == record["source_id"].split(":r")[0] or received is None:
+                continue
+            cancelled_at = notice["received"] or 0
+            if cancelled_at <= received:
+                continue  # Only a later notice cancels; "HW 6 cancelled" then "HW 6 is back" keeps HW 6.
+            if course and notice["course"] and notice["course"] != course:
+                continue  # COMS 4701 cancelling its HW 6 says nothing about COMS 4995's HW 6.
+            if not any(names_task(record["title"], sentence) for sentence in notice["sentences"]):
+                continue
+            note = f"The email “{notice['subject']}” says this is cancelled; delete it in Tasks if that is right"
+            key = title_key(record["title"])
+            matched = False
+            for task in list_tasks(self.database, include_completed=False):
+                same_course = not course or task_course(task) in (None, course)
+                if not same_course or title_key(task["title"]) != key:
+                    continue
+                saved_at = task.get("source_received")
+                if saved_at is not None and saved_at >= cancelled_at:
+                    continue  # An older release may have merged into a newer notice that reopened the task.
+                if note not in (task["review"] or ""):
+                    add_task_note(self.database, task["source_id"], note)
+                matched = True
+            if matched:
+                return note
+        return None
 
     # 4 ───────────────────────────────────────────────────────────────────────────
     def finish_email_before_context(self) -> None:
@@ -608,11 +651,13 @@ class Workflow:
                 "period": period,
                 "dated": [
                     {"task_id": r["source_id"], "title": display_title(r), "due": r["due"], "category": r["category"],
-                     "source": r["source_subject"][:80]}
+                     "source": r["source_subject"][:80], "needs": missing_details(r)}
                     for r in rows if r["due"]
                 ],
+                # "needs" lists what keeps a task under Needs details (a course number, a due date), as in the UI.
                 "needs_review": [
-                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80]}
+                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80],
+                     "needs": missing_details(r)}
                     for r in rows if not r["due"]
                 ],
                 # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.

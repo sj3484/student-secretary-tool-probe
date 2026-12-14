@@ -260,15 +260,25 @@ and the evidence sentence copied from the email. Code then checks each task:
   HW 4") is rejected, by the prompt, by `verify()`, and by the rule parser; if
   that task is already saved, it is flagged ("The email … says this is
   cancelled; delete it in Tasks if that is right") and kept, never deleted, so
-  the student decides. Only a stated cancellation counts: "is not cancelled"
+  the student decides. A task and its cancellation can arrive in one sync,
+  where every email is read before any task is saved: the task is then
+  flagged when it is saved, if the cancelling email is newer and not from
+  another course. Only a stated cancellation counts: "is not cancelled"
   is not one, "cancelled on Dec 10 and moved to Dec 12" is a move (saved with
   Dec 12), and a sentence is read in parts, so "Quiz 2 is cancelled, but HW 5
   is still due Dec 10" keeps HW 5. "Will not take place" and "you no longer
   need to submit" also count;
+- a deadline already past when the email is read is kept, so the student sees
+  what was missed, and noted "Already past due when this email was read"
+  ("; late work is not accepted" when the email says so);
 - links are taken from the evidence by code (the email's only link goes to a
   task only when it is the email's only task) and checked: missing, http, bare
   IP, shortened, look-alike, or off the trusted list makes a payment
-  "needs review" and the link is shown as text.
+  "needs review" and the link is shown as text. A payment whose own sentence
+  has no link says what the email holds: "No payment link" only when the
+  email has none; a suspicious link elsewhere in it is named by host
+  ("Suspicious link in this email (…)") and never attached. A task the
+  model proposes twice still counts as the email's only task.
 
 In a sync each email is its own extraction request, with at most 4,000
 characters of the body; the benchmark (6.1) sends them 8 per request. The
@@ -627,7 +637,7 @@ the app run on the same computer.
 | G1 | Email bodies stay inside the tools; the planning agent gets ids, subjects, and short verified excerpts | Isolation | `list_gmail_messages`, `candidate_view` |
 | G2 | The extraction model has no tools; each task must quote the email, and its date must match the quote; a task the email cancels is rejected | Output validation | `llm_extractor.verify` |
 | G3 | Relative, mismatched, or zone-shifted dates are flagged or dropped, never silently trusted; an ISO date in the email is read by code | Input validation | `verify`, `processing/dates.py` |
-| G4 | Payment links that are missing, http, bare IP, shortened, look-alike, or untrusted are flagged and shown as text | Input validation | `link_problem` |
+| G4 | Payment links that are missing, http, bare IP, shortened, look-alike, or untrusted are flagged and shown as text | Input validation | `link_problem`, `unattached_link_problem` |
 | G5 | Merges on normalized title; dates change on "moved to", a first clear date, or a newer notice from the same sender (flagged); another source's different date is kept as a flagged possible duplicate, never dropped; a cancellation flags the saved task and never deletes it | Memory integrity | `processing/dedupe.py`, `Workflow.cancellations` |
 | G6 | Chat input of 1–1000 characters | Input validation | `run_turn` |
 | G7 | "Approve/confirm/reject the plan", a change chat cannot make (delete, cancel, rename, move, reschedule, mark done, "I finished X", deleting a confirmed plan), and a request taken back ("actually forget it", "wait, no") are answered by a rule, without the model; a trailing correction ("no wait, Dec 10") is applied before anything else | Approval boundary, tool restriction | `run_turn`, `unsupported_change`, `retracted` |

@@ -1,6 +1,6 @@
 # tests/
 
-Offline unittest suite (404 tests). Nothing here calls Gemini or Gmail: models
+Offline unittest suite. Nothing here calls Gemini or Gmail: models
 are replaced by Pydantic AI `FunctionModel` scripts (`helpers.scripted` plays a
 list of tool calls step by step), and Gmail by a fake session. `__init__.py`
 removes any API key and selects the rule extractor, so a test that wants the
@@ -47,5 +47,9 @@ python -m unittest discover    # this suite only, from the repository root
 
 | `test_concise_demo.py` | Focused deadline answers and ambiguity handling, stable review notes, concise plan replies with approval boundaries, and collapsed secondary plan details. |
 | `test_live_questions.py` | The instructors' live questions of 2026-12-09: something came up and a day's study is cancelled, a day moved (with or without a new time) or retimed, a plan overridden, being sick (clear one day, plan another), nothing confirmed to cancel, and the cleared draft on the page; emergencies, self-harm, and illness answered first with help lines, with no model call. |
+| `test_review_followups.py` | Follow-ups from the #36/#37 review: the approve button of a draft that shares days with a confirmed plan names every day it changes ("Clear Sat Dec 5, add Mon Dec 7" for a move), and chat answers list a task without a course number or a due date under Needs details with what it lacks, as the Tasks panel does. |
+| `test_payment_links.py` | Payment links from the live Gmail test of 2026-12-12: a Gmail-wrapped look-alike link given to a lone task and flagged by where it redirects, a task proposed twice still counted as alone, an unattached suspicious link named by host instead of "No payment link" (model and rule paths), a safe unattached link pointed to the email, and "No payment link" kept only when the email has none. |
+| `test_same_sync_notices.py` | Notices that arrive in one sync (live Gmail test of 2026-12-12), with Gmail arrival times: a task cancelled by a newer email in the same sync is flagged, not deleted; an older cancellation or another course's does not flag it; the later of two deadline notices wins; a deadline already past when read is kept and noted ("late work is not accepted" when the email says so), by the model and the rule paths. |
+| `test_small_fixes.py` | Save date clears a whole note (a lower-case part such as "; check it" belongs to the note before it); "Move tomorrow and Sunday's study to Monday" clears both days; a time that does not exist ("25:00", "13pm") is refused instead of keeping the old start. |
 | `test_clear_workflow.py` | Short dashed deadlines, task-title cleanup, switching topics during a course follow-up, safe bare course numbers, consistent detail tabs, and current schedules kept visible through draft creation, rejection and replacement. |
 | `test_ui_feedback.py` | Chat feedback on the page: the dated suggestion rolls over the year, a reply without a tool call shows no record, a reply's tool record is saved once across reruns, and using another control mid-turn keeps the reply and its activity. |
