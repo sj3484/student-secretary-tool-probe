@@ -1,4 +1,5 @@
 """Chat feedback should reflect a real turn, survive reruns, and stay local to the reply."""
+import asyncio
 import os
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ from streamlit.runtime.scriptrunner_utils.script_requests import RerunData
 from streamlit.runtime.state.session_state_proxy import SessionStateProxy
 from streamlit.testing.v1 import AppTest
 
+from secretary.agent.secretary_agent import run_turn
 from secretary.storage.task_store import recent_activity
 
 from tests.helpers import scripted
@@ -36,7 +38,15 @@ class FeedbackTest(unittest.TestCase):
 
     def test_real_tool_trace_is_saved_once(self):
         model = scripted([("retrieve_context", {"period": "all"})])
-        with patch("secretary.agent.secretary_agent.chat_model", return_value=model):
+        loops = []
+
+        def capture_loop(*args, **kwargs):
+            loops.append(asyncio.get_event_loop())
+            return run_turn(*args, **kwargs)
+
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=model), patch(
+            "secretary.agent.secretary_agent.run_turn", side_effect=capture_loop
+        ):
             self.app.chat_input[0].set_value("List my tasks").run()
             for _ in range(2):
                 self.assertFalse(self.app.exception)
@@ -45,6 +55,8 @@ class FeedbackTest(unittest.TestCase):
                 self.assertIn("retrieve_context", traces[0])
                 self.assertIn("1 step", traces[0])
                 self.app.run()
+        self.assertEqual(len(loops), 1)
+        self.assertTrue(loops[0].is_closed())
 
     def test_a_click_during_the_turn_keeps_the_reply(self):
         """Streamlit stops the script at a page write when another control is used mid-turn."""

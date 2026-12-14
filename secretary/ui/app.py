@@ -7,6 +7,7 @@ logs each tool call and anything waiting for the student.
 """
 
 import base64
+import asyncio
 import html
 import os
 import re
@@ -851,8 +852,13 @@ def run_chat(question: str) -> tuple[str, dict]:
             pending_start=st.session_state.get("pending_plan_start"),
         )
         show("<div class='ss-working' role='status'>Working…</div>")
+        def run_in_worker():
+            with asyncio.Runner() as runner:
+                runner.get_loop()  # Pydantic AI's synchronous entry point uses the current loop.
+                return run_turn(question, database, on_event=updates.put, **options)
+
         with ThreadPoolExecutor(max_workers=1) as worker:
-            job = worker.submit(run_turn, question, database, on_event=updates.put, **options)
+            job = worker.submit(run_in_worker)
             job.add_done_callback(lambda _: updates.put(None))
             count = 0
             while (tool := updates.get()) is not None:
