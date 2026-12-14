@@ -5,9 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from streamlit import config
 from streamlit.delta_generator import DeltaGenerator
 from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
 from streamlit.runtime.scriptrunner_utils.script_requests import RerunData
+from streamlit.runtime.state.session_state_proxy import SessionStateProxy
 from streamlit.testing.v1 import AppTest
 
 from secretary.storage.task_store import recent_activity
@@ -46,6 +48,8 @@ class FeedbackTest(unittest.TestCase):
 
     def test_a_click_during_the_turn_keeps_the_reply(self):
         """Streamlit stops the script at a page write when another control is used mid-turn."""
+        # Fast reruns stop the old runner permanently, so it cannot save the reply.
+        self.assertFalse(config.get_option("runner.fastReruns"))
         original, raised = DeltaGenerator.html, []
 
         def html(element, body, *args, **kwargs):
@@ -63,3 +67,23 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(roles, ["user", "assistant"])
         database = Path(os.environ["STUDENT_SECRETARY_DB"])
         self.assertTrue(any(entry["kind"] == "turn" for entry in recent_activity(database)))
+
+    def test_a_click_while_saving_the_reply_keeps_one_activity_entry(self):
+        original, raised = SessionStateProxy.__setitem__, []
+
+        def set_item(session, key, value):
+            if key == "pending_course" and not raised:
+                raised.append(True)
+                raise RerunException(RerunData())
+            return original(session, key, value)
+
+        model = scripted([("retrieve_context", {"period": "all"})])
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=model), patch.object(
+            SessionStateProxy, "__setitem__", set_item
+        ):
+            self.app.chat_input[0].set_value("List my tasks").run()
+        self.assertTrue(raised)
+        self.assertFalse(self.app.exception)
+        self.assertEqual([role for role, _, _ in self.app.session_state["messages"]], ["user", "assistant"])
+        database = Path(os.environ["STUDENT_SECRETARY_DB"])
+        self.assertEqual(sum(entry["kind"] == "turn" for entry in recent_activity(database)), 1)

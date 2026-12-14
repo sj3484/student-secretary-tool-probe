@@ -20,7 +20,7 @@ from queue import SimpleQueue
 
 import pandas as pd
 import streamlit as st
-from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
+from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
 
 from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
@@ -827,7 +827,7 @@ def run_chat(question: str) -> tuple[str, dict]:
     status = st.empty()
     # A click elsewhere while the turn runs makes Streamlit stop this script at its next page write.
     # The tools still finish, so the signal is held until the reply and its activity are saved.
-    interrupted: list[BaseException] = []
+    interrupted: list[RerunException] = []
 
     def show(body: str | None) -> None:
         if interrupted:
@@ -837,7 +837,7 @@ def run_chat(question: str) -> tuple[str, dict]:
                 status.empty()
             else:
                 status.html(body)
-        except ScriptControlException as signal:
+        except RerunException as signal:
             interrupted.append(signal)
 
     try:
@@ -864,30 +864,40 @@ def run_chat(question: str) -> tuple[str, dict]:
         show(None)
         if session is not None:
             session.close()
+    updates_to_save = {}
+    keys_to_clear = []
     if turn.report is not None and turn.workflow.mailbox is not None:
         account, now = turn.workflow.mailbox.account, int(time.time())
         record_seen(database, account, turn.report["messages"], now)
         if not turn.report["more"]:
             set_gmail_check(database, account, now)
-            st.session_state.pop("gmail_continue_from", None)
+            keys_to_clear.append("gmail_continue_from")
         else:
-            st.session_state["gmail_continue_from"] = turn.workflow.mailbox.after
-        st.session_state["gmail_report"] = turn.report
+            updates_to_save["gmail_continue_from"] = turn.workflow.mailbox.after
+        updates_to_save["gmail_report"] = turn.report
     record(database, turn, f"Chat · {question[:80]}")
-    # The turn ends with a question (keep it pending) or a draft (show it), or neither.
+    # Once the database writes finish, the session updates can safely be retried.
     clarify = turn.clarify or {}
     if clarify.get("kind") == "due_date":
-        st.session_state["pending_title"] = clarify["title"]
-        st.session_state["pending_queue"] = clarify.get("queue", [])
+        updates_to_save["pending_title"] = clarify["title"]
+        updates_to_save["pending_queue"] = clarify.get("queue", [])
     else:
-        st.session_state.pop("pending_title", None)
-        st.session_state.pop("pending_queue", None)
-    st.session_state["pending_course"] = clarify if clarify.get("kind") == "course" else None
-    st.session_state["pending_plan"] = clarify.get("kind") == "availability"
-    st.session_state["pending_plan_horizon"] = clarify.get("horizon")
-    st.session_state["pending_plan_start"] = clarify.get("start_time")
+        keys_to_clear.extend(("pending_title", "pending_queue"))
+    updates_to_save["pending_course"] = clarify if clarify.get("kind") == "course" else None
+    updates_to_save["pending_plan"] = clarify.get("kind") == "availability"
+    updates_to_save["pending_plan_horizon"] = clarify.get("horizon")
+    updates_to_save["pending_plan_start"] = clarify.get("start_time")
     if turn.plan and turn.plan.get("status") == "draft":
-        st.session_state["panel"] = "Plan"
+        updates_to_save["panel"] = "Plan"
+    while True:
+        try:
+            for key in keys_to_clear:
+                st.session_state.pop(key, None)
+            for key, value in updates_to_save.items():
+                st.session_state[key] = value
+            break
+        except RerunException as signal:
+            interrupted[:] = [signal]
     tools = list(dict.fromkeys(event["tool"] for event in turn.events))
     meta = " → ".join(tools) if tools else "No tool call"
     if any(event["by"] == "app" for event in turn.events):

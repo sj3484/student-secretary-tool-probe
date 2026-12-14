@@ -1,6 +1,10 @@
 [client]
 toolbarMode = "minimal"
 
+[runner]
+# Reuse the running script so chat state can be saved before applying a click.
+fastReruns = false
+
 # Light neutral surfaces with system (San Francisco) type. Jade, slate, brass, clay, and plum are the only
 # accent colours; badges and coloured text pick them up from here.
 [theme]
