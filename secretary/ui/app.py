@@ -625,6 +625,7 @@ def sign_in_gmail() -> None:
 
 
 def sign_out_gmail() -> None:
+    st.session_state["sample_mode"] = False
     credentials = st.session_state.get("gmail_credentials")
     revoked = credentials is not None and revoke(credentials)
     log(f"Gmail · signed out{' · access revoked' if revoked else ''}")

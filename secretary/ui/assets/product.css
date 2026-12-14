@@ -156,3 +156,9 @@
 .product-secretary-icon:before {content:'';position:absolute;inset:6px;background:currentColor;mask:var(--ic-notebook) center/contain no-repeat;-webkit-mask:var(--ic-notebook) center/contain no-repeat}
 .st-key-card-side [role="tablist"]::after {background:var(--ss-brand)!important}
 @media(max-width:640px) {.st-key-card-chat .st-key-chat-history {height:160px!important;max-height:250px!important;min-height:100px}}
+.st-key-card-side [role="tab"] p {font-size:16px;font-weight:400}
+.st-key-card-side [role="tab"]::after {background:var(--ss-brand)!important;height:2px;left:0;right:0;border-radius:0;bottom:0}
+.st-key-card-side [role="tab"][aria-selected="true"] {color:var(--ss-brand)!important;box-shadow:none}
+.st-key-product-auth button p,.st-key-welcome-actions button p {font-size:inherit;font-weight:400}
+.st-key-product-auth button,.st-key-welcome-actions button {box-shadow:none!important}
+@media(max-width:900px) {.st-key-card-side [role="tab"] p {font-size:13px}}
