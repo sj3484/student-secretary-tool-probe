@@ -63,7 +63,7 @@ from secretary.storage.task_store import (
 ASSETS = Path(__file__).parent / "assets"
 # Logos and icons the stylesheet uses, by CSS variable name (--ic-<name>). See assets/README.md.
 ICONS = {
-    "app": "app-icon.svg", "gmail": "gmail.svg", "google": "google-g.svg", "calendar": "ion-calendar.svg",
+    "notebook": "notebook-pen.svg", "app": "app-icon.svg", "gmail": "gmail.svg", "google": "google-g.svg", "calendar": "ion-calendar.svg",
     "alert": "ion-alert-bold.svg", "help": "ion-help-bold.svg", "check": "ion-checkmark-bold.svg", "alarm": "ion-alarm.svg",
 }
 
@@ -436,12 +436,13 @@ database = Path(os.environ.get("STUDENT_SECRETARY_DB", DEFAULT_DATABASE))
 messages = st.session_state.setdefault("messages", [])
 PERIODS = {"All": "all", "Today": "today", "This week": "this_week", "This month": "this_month"}
 SUGGESTIONS = [
-    "List my assignments and due dates",
-    "What is due this week?",
-    "Plan 2 hours a day this week",
+    "Plan my study for tomorrow",
+    "Start at 4 instead",
     f"Add COMS 4995 quiz due {current_date() + timedelta(days=3)}",
-    "Check my email for new deadlines",
+    "Delete a task",
 ]
+SUGGESTION_LABELS = dict(zip(SUGGESTIONS, ["Plan tomorrow", "Start at 4 instead", "Add a task", "Delete a task"]))
+
 CATEGORY_BADGES = {
     "payment": ":violet-badge[Payment]",
     "appointment": ":blue-badge[Appointment]",
@@ -668,6 +669,7 @@ def run_gmail_check(account: str, after: int) -> None:
 
 
 def run_sample_sync() -> None:
+    st.session_state["sample_mode"] = True
     with st.spinner("Syncing the sample inbox: listing emails, extracting tasks, saving…"):
         turn = sync_mailbox(database, Mailbox("sample"))
     after_sync(turn, "Sync · sample inbox")
@@ -680,7 +682,7 @@ def after_sync(turn, heading: str) -> None:
     if (turn.plan and turn.plan.get("status") == "draft") or (turn.workflow and turn.workflow.conflicts):
         messages.append(("assistant", turn.text, "Sync → " + " → ".join(dict.fromkeys(e["tool"] for e in turn.events))))
         if turn.plan and turn.plan.get("status") == "draft":
-            st.session_state["panel"] = "Plan"
+            st.session_state["next_panel"] = "Plan"
     summary = gmail_summary(turn.report)
     st.toast(summary, icon=":material/inbox:" if turn.report["messages"] else ":material/check:")
 
@@ -889,7 +891,7 @@ def run_chat(question: str) -> tuple[str, dict]:
     st.session_state["pending_plan_horizon"] = clarify.get("horizon")
     st.session_state["pending_plan_start"] = clarify.get("start_time")
     if turn.plan and turn.plan.get("status") == "draft":
-        st.session_state["panel"] = "Plan"
+        st.session_state["next_panel"] = "Plan"
     tools = list(dict.fromkeys(event["tool"] for event in turn.events))
     meta = " → ".join(tools) if tools else "No tool call"
     if any(event["by"] == "app" for event in turn.events):
@@ -938,15 +940,23 @@ def decide_plan(plan_id: int, approve: bool) -> None:
 
 # Product header: real authentication and sync controls stay available on every view.
 head, actions = st.columns([1.5, 1], vertical_alignment="center")
-head.html("<div class='product-brand'>Secretary <span>Your day, in focus.</span></div>")
-with actions:
-    source_menu = st.popover("Sync Gmail" if gmail_account() else "Sign in with Google", icon=":material/mail:", width="stretch")
+semester = ("Spring" if current_date().month < 6 else "Summer" if current_date().month < 9 else "Fall")
+head.html(f"<div class='product-brand'><span class='product-mark' aria-hidden='true'></span>Secretary <small>{semester} ’{current_date().year % 100:02d}</small></div>")
+with actions, st.container(horizontal=True, horizontal_alignment="right", key="product-auth"):
+    if gmail_account() is None:
+        if st.button("Try demo", key="header-demo", type="tertiary"):
+            run_sample_sync()
+            st.rerun()
+        if st.button("Sign in with Google", key="header-login", icon=":material/login:", type="primary"):
+            sign_in_gmail()
+            st.rerun()
+    source_menu = st.popover("Sync Gmail" if gmail_account() else "Gmail", icon=":material/sync:")
 with source_menu:
-    st.html("<p class='ss-card-title'>Data sources</p>")
+    st.html("<h3 class='product-gmail-title'>Gmail</h3>")
     account = gmail_account()
     if account is not None and st.session_state.get("gmail_auto_checked") != account:
         start_gmail_check(account, automatic=True)
-    with st.container(key="tile-gmail"):
+    with st.container(key="product-gmail"):
         if account is None:
             st.html(
                 "<div class='ss-tile-head'><span class='ss-tile-icon ss-mail'></span>Gmail</div>"
@@ -966,7 +976,7 @@ with source_menu:
             initial = html.escape(account[:1].upper())
             avatar, who = st.columns([0.12, 0.88], vertical_alignment="center", gap="small")
             avatar.html(f"<div class='ss-avatar'>{initial}</div>")
-            who.markdown(f"**Gmail** · :green-badge[Connected]  \nSigned in as {safe(account)} :gray[· read-only]")
+            who.markdown(f"Connected · Read-only  \n{safe(account)}")
             with st.container(horizontal=True):
                 if st.button(
                     "Sync Gmail", icon=":material/sync:", type="primary",
@@ -974,11 +984,12 @@ with source_menu:
                     "Processed emails are skipped; unfinished tasks stay in To do and completed tasks stay done.",
                 ):
                     start_gmail_check(account)
-                with st.expander("Read from a date", icon=":material/history:"):
+                with st.container(key="gmail-date-range"):
                     today = date.today()
-                    since_day = date_field(
-                        "Read emails received since", today - timedelta(days=7), "gmail-since",
-                        earliest=today - timedelta(days=MAX_BACKFILL_DAYS), latest=today,
+                    since_day = st.date_input(
+                        "Read emails received since", value=today - timedelta(days=7), key="gmail-since",
+                        min_value=today - timedelta(days=MAX_BACKFILL_DAYS), max_value=today,
+                        format="YYYY-MM-DD",
                     )
                     if st.button("Read from this date", key="gmail-since-go", type="primary", disabled=since_day is None):
                         run_gmail_check(account, int(datetime.combine(since_day, datetime.min.time()).timestamp()))
@@ -993,18 +1004,18 @@ with source_menu:
             last = last_gmail_check(database, account)
             st.caption(
                 (f"Last checked {ago(int(time.time()) - last)}" if last else "Not checked yet")
-                + f" · sign-in: last 7 days · filter: `{gmail_query()}`"
+                + f" · Read-only"
             )
             show_report(st.session_state.get("gmail_report"), account)
         show_report(st.session_state.get("sample_report"), None)
         saved_slots = {"Gmail": st.empty(), "Sample email": st.empty()}
-    if st.session_state.get("gmail_setup_missing"):
-        st.warning(
-            "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
-            "(Desktop app type) as `.local/gmail_client.json`, or set `STUDENT_SECRETARY_GMAIL_CLIENT` "
-            "to its path, then click Sign in with Google again. See the README section “Gmail sign-in”.",
-            icon=":material/key:",
-        )
+if st.session_state.get("gmail_setup_missing"):
+    st.warning(
+        "Gmail sign-in is not set up on this computer yet. Save the app's Google OAuth client "
+        "(Desktop app type) as `.local/gmail_client.json`, or set `STUDENT_SECRETARY_GMAIL_CLIENT` "
+        "to its path, then click Sign in with Google again. See the README section “Gmail sign-in”.",
+        icon=":material/key:",
+    )
 
 # Repair legacy duplicated warning fragments once; subsequent reruns leave valid notes unchanged.
 normalize_task_reviews(database)
@@ -1042,6 +1053,9 @@ def counter(label: str, value: int) -> str:
             f"<span aria-hidden='true'>{old}</span><span>{value}</span></span>")
 
 
+if target_panel := st.session_state.pop("next_panel", None):
+    st.session_state["panel"] = target_panel
+
 side_col, chat_col = st.columns([1.6, 1], gap="small")
 with side_col, st.container(key="card-side"):
     today_tab, tasks_tab, calendar_tab, plan_tab, needs_tab, activity_tab, preferences_tab = st.tabs(
@@ -1049,77 +1063,64 @@ with side_col, st.container(key="card-side"):
         key="panel", on_change="rerun",
     )
 with today_tab:
-    if not all_tasks and not uncertain and gmail_account() is None:
-        st.html("<p class='product-eyebrow'>YOUR STUDENT SECRETARY</p>"
-                "<h1 class='product-date'>A clear view<br>of your day.</h1>"
-                "<p class='product-welcome'>Bring course deadlines out of your inbox and into a schedule you can actually use.</p>")
-        login, demo = st.columns(2)
-        if login.button("Sign in with Google", key="welcome-login", type="primary"):
-            sign_in_gmail()
-            st.rerun()
-        if demo.button("Try sample inbox", key="welcome-sample"):
-            run_sample_sync()
-            st.rerun()
-        st.caption("Gmail access is read-only. Secretary cannot send or delete your mail.")
-    st.html(f"<p class='product-eyebrow'>YOUR DAY, AT A GLANCE</p><h1 class='product-date'>{current_date():%A}, {current_date().day}.</h1>"
-            f"<p class='product-month'>{month_name(current_date(), False)} {current_date().year}</p>")
-    st.html(
-        "<div class='ss-stats'>"
-        + "".join(
-            f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
-            f"<div class='ss-stat-top'><span class='ss-stat-icon'></span>{counter(label, value)}</div>"
-            f"<div class='ss-stat-label'>{label}</div></div>"
-            for label, value, color, icon in stats
-        )
-        + "</div>"
-    )
-
-    # In-app reminders: what is overdue, and what is due today or tomorrow.
-    # Review notes are not flagged here or on the task rows; each task's menu shows its note.
-    tomorrow = (current_date() + timedelta(days=1)).isoformat()
-    overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
-    due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
-    if overdue or due_soon:
-        lines = []
-        if due_soon:
-            soon = [
-                f"<strong>{html.escape(row['title'])} (today)</strong>"
-                if row["due"] == current_date().isoformat() else f"{html.escape(row['title'])} (tomorrow)"
-                for row in due_soon
-            ]
-            lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
-        if overdue:
-            shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
-            more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
-            lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
-        tone = "ss-remind-urgent" if due_soon else "ss-remind"
-        st.html(f"<div class='{tone}'><span class='ss-bell' aria-hidden='true'></span><div>{'<br>'.join(lines)}</div></div>")
-
-
-    due_today = [t for t in open_tasks if t["due"] == current_date().isoformat()]
-    st.markdown("**Due today**")
-    if due_today:
-        for task in due_today:
-            st.markdown(f"{safe(display_title(task))} · {estimate(task, finished_history, preferences)[0]} min")
+    welcome = gmail_account() is None and not st.session_state.get("sample_mode")
+    if welcome:
+        st.html("<div class='product-welcome-screen'><p class='product-eyebrow product-accent'><span class='product-mark'></span> YOUR STUDENT SECRETARY</p>"
+                "<h1>A clear view<br>of your day.</h1>"
+                "<p class='product-welcome-copy'>Bring course deadlines out of your inbox and into a schedule you can actually use.</p></div>")
+        with st.container(horizontal=True, key="welcome-actions"):
+            if st.button("Sign in with Google", key="welcome-login", type="primary", icon=":material/login:"):
+                sign_in_gmail()
+                st.rerun()
+            if st.button("Try sample inbox", key="welcome-sample"):
+                run_sample_sync()
+                st.rerun()
+        st.html("<p class='product-privacy'>Gmail access is read-only. Secretary can read course emails, but cannot send or delete your mail.</p>"
+                "<div class='product-value-grid'><div><b>Tasks</b><p>Deadlines with their sources.</p></div>"
+                "<div><b>Your time</b><p>Plans built around your day.</p></div>"
+                "<div><b>Your choice</b><p>Plan changes need approval.</p></div></div>")
     else:
-        st.caption("No deadlines today. A little room to focus.")
-    st.markdown("### Today's timeline")
-    day = current_date().isoformat()
-    sessions = [{**block, "day": block.get("day", plan["day"])} for plan in confirmed_plans(database)
-                for block in plan["blocks"] if block.get("day", plan["day"]) == day]
-    windows = [{**w, "title": w["label"], "protected": True} for w in protected_windows(preferences, current_date())]
-    if sessions or windows:
-        rows = "".join(
-            f"<div class='product-timeline-row'><time>{html.escape(block['start'])}</time>"
-            f"<div class='product-session'><span>{'PROTECTED TIME' if block.get('protected') else 'CONFIRMED STUDY'}</span><h3>{html.escape(block['title'])}</h3>"
-            f"<p>{html.escape(block['start'])}–{html.escape(block['end'])}</p></div></div>"
-            for block in sorted(sessions + windows, key=lambda b: b["start"]))
-        st.html("<div class='product-timeline'>" + rows + "</div>")
-    else:
-        st.info("No confirmed study sessions today. Ask your Secretary to plan some time.")
-    if st.button("Plan tomorrow", key="today-plan"):
-        st.session_state.queued = "Plan my study for tomorrow"
-        st.rerun()
+        due_today = [t for t in open_tasks if t["due"] == current_date().isoformat()]
+        day = current_date().isoformat()
+        sessions = [{**block, "day": block.get("day", plan["day"])} for plan in confirmed_plans(database)
+                    for block in plan["blocks"] if block.get("day", plan["day"]) == day]
+        windows = [{**w, "title": w["label"], "protected": True} for w in protected_windows(preferences, current_date())]
+        deadline_text = "One deadline today." if len(due_today) == 1 else f"{len(due_today)} deadlines today." if due_today else "No deadlines today."
+        schedule_text = "Time set aside to focus." if sessions else "Make a little room to focus."
+        st.html(f"<p class='product-eyebrow'>YOUR DAY, AT A GLANCE</p>"
+                f"<div class='product-date-row'><h1 class='product-date'>{current_date():%A}, {current_date().day}.</h1>"
+                f"<span>{month_name(current_date(), False)} {current_date().year}</span></div>"
+                f"<p class='product-day-summary'>{deadline_text} {schedule_text}</p>")
+        due_rows = "".join(f"<div class='product-due-row'><strong>Due today</strong><span>{html.escape(display_title(t))}</span>"
+                           f"<small>{estimate(t, finished_history, preferences)[0]} min</small></div>" for t in due_today)
+        if due_rows:
+            st.html("<div class='product-due-strip'>" + due_rows + "</div>")
+        st.html("<div class='product-timeline-heading'><h3>Today's timeline</h3>"
+                + ("<span>✓ Confirmed</span>" if sessions else "") + "</div>")
+        rows = []
+        for block in sorted(sessions + windows, key=lambda b: b["start"]):
+            clock = html.escape(block["start"])
+            if block.get("protected"):
+                content = f"<div class='product-protected'>♧ &nbsp; {html.escape(block['title'])} · Protected time</div>"
+            else:
+                task = next((t for t in all_tasks if display_title(t) == block["title"] or t["title"] == block["title"]), None)
+                title = task["title"] if task else block["title"]
+                course = task_course(task) if task else "Study session"
+                due = block.get("due")
+                due_label = "Due today" if due == day else "Due tomorrow" if due == (current_date() + timedelta(days=1)).isoformat() else f"Due {short_day(due)}" if due else ""
+                content = (f"<div class='product-session'><span>{html.escape(course)}</span><h3>{html.escape(title)}</h3>"
+                           f"<p>{clock}–{html.escape(block['end'])}{' · ' + html.escape(due_label) if due_label else ''}</p></div>")
+            rows.append(f"<div class='product-timeline-row {'protected' if block.get('protected') else 'focus'}'><time>{clock}</time><div class='product-track'>{content}</div></div>")
+        if rows:
+            st.html("<div class='product-timeline'>" + "".join(rows) + "</div>")
+        if not sessions:
+            st.caption("No confirmed study sessions today. Ask your Secretary to plan some time.")
+        tomorrow = (current_date() + timedelta(days=1)).isoformat()
+        next_count = sum(b.get("day", p["day"]) == tomorrow for p in confirmed_plans(database) for b in p["blocks"])
+        st.html(f"<p class='product-next-day'>Tomorrow · {str(next_count) + ' confirmed study sessions' if next_count else 'No study sessions yet'}</p>")
+        if st.button("Plan it ↗", key="today-plan", type="tertiary"):
+            st.session_state.queued = "Plan my study for tomorrow"
+            st.rerun()
 
 
 # Chat
@@ -1127,28 +1128,30 @@ with chat_col, st.container(key="card-chat"):
     st.html("<p class='product-eyebrow'>YOUR STUDY COMPANION</p><h2 class='product-chat-title'>Your Secretary.</h2>")
     history = st.container(height=520, border=False, key="chat-history")
     suggestions = st.empty()
-    placeholder = "Ask about deadlines, add a task, or plan study time"
+    placeholder = "I have two hours tomorrow…"
     # The hint changes after a due-date question. Keep the widget identity stable
     # so the next submitted reply is not discarded when Streamlit reruns the page.
+    st.html("<p class='product-composer-label'>ASK SECRETARY</p>")
     typed = st.chat_input(placeholder, max_chars=MAX_CHAT_CHARS, key="chat-message")
     question = (typed or st.session_state.pop("queued", None) or "").strip()
     if not messages and not question:
         suggestions.pills(
-            "Try", SUGGESTIONS, key="suggestion", on_change=queue_suggestion,
+            "Try", SUGGESTIONS, format_func=lambda text: SUGGESTION_LABELS[text], key="suggestion", on_change=queue_suggestion,
             label_visibility="collapsed", wrap=True,
         )
 
     with history:
         if not messages and not question:
-            st.html(
-                "<div class='ss-empty'><h4>What’s due next?</h4>"
-                "<div class='ss-step'><span class='ss-step-n'>1</span><span><b>Import deadlines</b> from Gmail "
-                "or the sample inbox. Each task keeps its source sentence.</span></div>"
-                "<div class='ss-step'><span class='ss-step-n'>2</span><span><b>Ask what’s due</b> or add a task with a date.</span></div>"
-                "<div class='ss-step'><span class='ss-step-n'>3</span><span><b>Plan study time.</b> Tell me how much time "
-                "you have and I’ll draft a schedule around your tasks.</span></div>"
-                "<div class='ss-note'>I use your saved tasks. Plans only change with your approval.</div></div>"
-            )
+            welcome = gmail_account() is None and not st.session_state.get("sample_mode")
+            if welcome:
+                greeting = "Hi, I’m your Secretary."
+                followup = "Connect your course inbox, or try the sample emails to explore tasks and study plans."
+            else:
+                today_due = [t for t in open_tasks if t["due"] == current_date().isoformat()]
+                greeting = (f"{display_title(today_due[0])} is due today." if today_due else "Your deadlines are in Tasks.")
+                followup = "Need to move something, or make time for tomorrow?"
+            st.html("<div class='product-greeting'><span class='product-secretary-icon product-mark'></span>"
+                    f"<p>{html.escape(greeting)}</p><p class='muted'>{html.escape(followup)}</p></div>")
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
                 if role == "assistant":
@@ -1166,6 +1169,10 @@ with chat_col, st.container(key="card-chat"):
                     messages.append(("assistant", text, meta))
                     chat_reply(text)
                     show_trace(meta)
+                    if st.session_state.get("next_panel"):
+                        st.rerun()
+
+    st.html("<p class='product-guard-note'>Your schedule changes only after you confirm.</p>")
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":
@@ -1650,6 +1657,38 @@ with plan_tab:
 
 # The activity panel: each tool call, what was extracted or saved, and what waits for the student.
 with activity_tab:
+    st.html(
+        "<div class='ss-stats'>"
+        + "".join(
+            f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
+            f"<div class='ss-stat-top'><span class='ss-stat-icon'></span>{counter(label, value)}</div>"
+            f"<div class='ss-stat-label'>{label}</div></div>"
+            for label, value, color, icon in stats
+        )
+        + "</div>"
+    )
+
+    # In-app reminders: what is overdue, and what is due today or tomorrow.
+    # Review notes are not flagged here or on the task rows; each task's menu shows its note.
+    tomorrow = (current_date() + timedelta(days=1)).isoformat()
+    overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
+    due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
+    if overdue or due_soon:
+        lines = []
+        if due_soon:
+            soon = [
+                f"<strong>{html.escape(row['title'])} (today)</strong>"
+                if row["due"] == current_date().isoformat() else f"{html.escape(row['title'])} (tomorrow)"
+                for row in due_soon
+            ]
+            lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
+        if overdue:
+            shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
+            more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
+            lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
+        tone = "ss-remind-urgent" if due_soon else "ss-remind"
+        st.html(f"<div class='{tone}'><span class='ss-bell' aria-hidden='true'></span><div>{'<br>'.join(lines)}</div></div>")
+
     waiting = latest_plan(database)
     pending = []
     if waiting is not None and waiting["status"] == "draft":

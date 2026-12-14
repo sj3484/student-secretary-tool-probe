@@ -12,3 +12,5 @@ Review-only design branch based on `ui/student-secretary-feedback` (PR #39). No 
 Run the app as documented in README. Use Today, then Tasks/details, Preferences, Calendar and Plan while checking that chat stays available. Open the header Gmail menu to test sign-in and date selection. Use the sample inbox without Google authorization.
 
 The separate `codex/chat-delete` feature is not included in this UI branch. This PR is for design review and must not be merged automatically.
+
+Validation: `python -m unittest discover` — 404 tests passed. Checked the welcome screen and desktop/narrow layouts in the browser. The Today screen follows the real current date; the reference screenshots’ sample task names and dates are not hard-coded.

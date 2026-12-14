@@ -24,7 +24,13 @@ class FeedbackTest(unittest.TestCase):
         self.app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
 
     def test_suggestion_rolls_over_year(self):
-        self.assertIn("Add COMS 4995 quiz due 2027-01-02", next(group.options for group in self.app.get("button_group") if group.key == "suggestion"))
+        question = "Add COMS 4995 quiz due 2027-01-02"
+        suggestion = next(group for group in self.app.get("button_group") if group.key == "suggestion")
+        self.assertIn("Add a task", suggestion.options)
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=None):
+            suggestion.set_value(question).run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.app.session_state["messages"][0][1], question)
 
     def test_no_trace_for_a_reply_without_tools(self):
         with patch("secretary.agent.secretary_agent.chat_model", return_value=None):

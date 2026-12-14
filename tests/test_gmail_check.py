@@ -244,7 +244,7 @@ class ScreenTest(unittest.TestCase):
 
         with patch("secretary.sources.gmail.read_messages", side_effect=first_batch) as read, \
                 patch("google.auth.transport.requests.AuthorizedSession"):
-            at.text_input(key="gmail-since").set_value(selected.isoformat())
+            at.date_input(key="gmail-since").set_value(selected)
             at.button(key="gmail-since-go").click().run()
         self.assertEqual(read.call_args.kwargs["after"], since)
         self.assertEqual(at.session_state["gmail_continue_from"], since)
