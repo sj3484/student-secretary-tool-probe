@@ -5,12 +5,12 @@ toolbarMode = "minimal"
 # accent colours; badges and coloured text pick them up from here.
 [theme]
 base = "light"
-primaryColor = "#0066CC"
-backgroundColor = "#F5F6F8"
-secondaryBackgroundColor = "#EBEEF3"
-textColor = "#1D1D1F"
+primaryColor = "#B64D33"
+backgroundColor = "#FAF5EC"
+secondaryBackgroundColor = "#EFE4D4"
+textColor = "#25374D"
 linkColor = "#4A6585"
-borderColor = "#D6DBE3"
+borderColor = "#DFD4C4"
 baseRadius = "12px"
 baseFontSize = 15
 font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif"

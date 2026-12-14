@@ -22,7 +22,7 @@ import pandas as pd
 import streamlit as st
 from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
-from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
+from secretary.agent.planner import protected_windows, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
 from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
@@ -429,6 +429,8 @@ st.html(
     </style>
     """
 )
+
+st.html("<style>" + (ASSETS / "product.css").read_text() + "</style>")
 
 database = Path(os.environ.get("STUDENT_SECRETARY_DB", DEFAULT_DATABASE))
 messages = st.session_state.setdefault("messages", [])
@@ -934,23 +936,12 @@ def decide_plan(plan_id: int, approve: bool) -> None:
     messages.append(("assistant", text, "Your decision"))
 
 
-# Header
-head, today = st.columns([3, 1], vertical_alignment="center")
-head.html(
-    "<div class='ss-hero'>"
-    "<div class='ss-logo'></div>"
-    "<div><p class='ss-title'>Student Secretary</p>"
-    "<p class='ss-sub'>Course deadlines, tasks, and study plans in one place</p></div></div>"
-)
-with today.container(horizontal=True, horizontal_alignment="right"):
-    st.html(
-        f"<span class='ss-today'><span class='ss-dot'></span>Today · "
-        f"{short_date(current_date())}, {current_date().year}</span>"
-    )
-
-# Data source: Gmail (each student signs in with their own Google account, read-only). The synthetic
-# sample inbox syncs from the same card, the same way, without a sign-in.
-with st.container(key="card-sources"):
+# Product header: real authentication and sync controls stay available on every view.
+head, actions = st.columns([1.5, 1], vertical_alignment="center")
+head.html("<div class='product-brand'>Secretary <span>Your day, in focus.</span></div>")
+with actions:
+    source_menu = st.popover("Sync Gmail" if gmail_account() else "Sign in with Google", icon=":material/mail:", width="stretch")
+with source_menu:
     st.html("<p class='ss-card-title'>Data sources</p>")
     account = gmail_account()
     if account is not None and st.session_state.get("gmail_auto_checked") != account:
@@ -983,7 +974,7 @@ with st.container(key="card-sources"):
                     "Processed emails are skipped; unfinished tasks stay in To do and completed tasks stay done.",
                 ):
                     start_gmail_check(account)
-                with st.popover("Read from a date", icon=":material/history:", type="tertiary"):
+                with st.expander("Read from a date", icon=":material/history:"):
                     today = date.today()
                     since_day = date_field(
                         "Read emails received since", today - timedelta(days=7), "gmail-since",
@@ -1051,43 +1042,89 @@ def counter(label: str, value: int) -> str:
             f"<span aria-hidden='true'>{old}</span><span>{value}</span></span>")
 
 
-st.html(
-    "<div class='ss-stats'>"
-    + "".join(
-        f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
-        f"<div class='ss-stat-top'><span class='ss-stat-icon'></span>{counter(label, value)}</div>"
-        f"<div class='ss-stat-label'>{label}</div></div>"
-        for label, value, color, icon in stats
+side_col, chat_col = st.columns([1.6, 1], gap="small")
+with side_col, st.container(key="card-side"):
+    today_tab, tasks_tab, calendar_tab, plan_tab, needs_tab, activity_tab, preferences_tab = st.tabs(
+        ["Today", "Tasks", "Calendar", "Plan", f"Needs details ({len(uncertain)})", "Activity", "Preferences"],
+        key="panel", on_change="rerun",
     )
-    + "</div>"
-)
+with today_tab:
+    if not all_tasks and not uncertain and gmail_account() is None:
+        st.html("<p class='product-eyebrow'>YOUR STUDENT SECRETARY</p>"
+                "<h1 class='product-date'>A clear view<br>of your day.</h1>"
+                "<p class='product-welcome'>Bring course deadlines out of your inbox and into a schedule you can actually use.</p>")
+        login, demo = st.columns(2)
+        if login.button("Sign in with Google", key="welcome-login", type="primary"):
+            sign_in_gmail()
+            st.rerun()
+        if demo.button("Try sample inbox", key="welcome-sample"):
+            run_sample_sync()
+            st.rerun()
+        st.caption("Gmail access is read-only. Secretary cannot send or delete your mail.")
+    st.html(f"<p class='product-eyebrow'>YOUR DAY, AT A GLANCE</p><h1 class='product-date'>{current_date():%A}, {current_date().day}.</h1>"
+            f"<p class='product-month'>{month_name(current_date(), False)} {current_date().year}</p>")
+    st.html(
+        "<div class='ss-stats'>"
+        + "".join(
+            f"<div class='ss-stat' style='--accent:{color};--ic:var(--ic-{icon})'>"
+            f"<div class='ss-stat-top'><span class='ss-stat-icon'></span>{counter(label, value)}</div>"
+            f"<div class='ss-stat-label'>{label}</div></div>"
+            for label, value, color, icon in stats
+        )
+        + "</div>"
+    )
 
-# In-app reminders: what is overdue, and what is due today or tomorrow.
-# Review notes are not flagged here or on the task rows; each task's menu shows its note.
-tomorrow = (current_date() + timedelta(days=1)).isoformat()
-overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
-due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
-if overdue or due_soon:
-    lines = []
-    if due_soon:
-        soon = [
-            f"<strong>{html.escape(row['title'])} (today)</strong>"
-            if row["due"] == current_date().isoformat() else f"{html.escape(row['title'])} (tomorrow)"
-            for row in due_soon
-        ]
-        lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
-    if overdue:
-        shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
-        more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
-        lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
-    tone = "ss-remind-urgent" if due_soon else "ss-remind"
-    st.html(f"<div class='{tone}'><span class='ss-bell' aria-hidden='true'></span><div>{'<br>'.join(lines)}</div></div>")
+    # In-app reminders: what is overdue, and what is due today or tomorrow.
+    # Review notes are not flagged here or on the task rows; each task's menu shows its note.
+    tomorrow = (current_date() + timedelta(days=1)).isoformat()
+    overdue = [task for task in open_tasks if task["due"] and task["due"] < current_date().isoformat()]
+    due_soon = [task for task in open_tasks if task["due"] and current_date().isoformat() <= task["due"] <= tomorrow]
+    if overdue or due_soon:
+        lines = []
+        if due_soon:
+            soon = [
+                f"<strong>{html.escape(row['title'])} (today)</strong>"
+                if row["due"] == current_date().isoformat() else f"{html.escape(row['title'])} (tomorrow)"
+                for row in due_soon
+            ]
+            lines.append(f"<b>Due soon:</b> {', '.join(soon)}")
+        if overdue:
+            shown = ", ".join(html.escape(row["title"]) for row in overdue[:3])
+            more = f" and {len(overdue) - 3} more" if len(overdue) > 3 else ""
+            lines.append(f"<b>Overdue:</b> {shown}{more} · mark them done or set a new date in Tasks")
+        tone = "ss-remind-urgent" if due_soon else "ss-remind"
+        st.html(f"<div class='{tone}'><span class='ss-bell' aria-hidden='true'></span><div>{'<br>'.join(lines)}</div></div>")
 
-chat_col, side_col = st.columns([1, 1.15], gap="medium")
+
+    due_today = [t for t in open_tasks if t["due"] == current_date().isoformat()]
+    st.markdown("**Due today**")
+    if due_today:
+        for task in due_today:
+            st.markdown(f"{safe(display_title(task))} · {estimate(task, finished_history, preferences)[0]} min")
+    else:
+        st.caption("No deadlines today. A little room to focus.")
+    st.markdown("### Today's timeline")
+    day = current_date().isoformat()
+    sessions = [{**block, "day": block.get("day", plan["day"])} for plan in confirmed_plans(database)
+                for block in plan["blocks"] if block.get("day", plan["day"]) == day]
+    windows = [{**w, "title": w["label"], "protected": True} for w in protected_windows(preferences, current_date())]
+    if sessions or windows:
+        rows = "".join(
+            f"<div class='product-timeline-row'><time>{html.escape(block['start'])}</time>"
+            f"<div class='product-session'><span>{'PROTECTED TIME' if block.get('protected') else 'CONFIRMED STUDY'}</span><h3>{html.escape(block['title'])}</h3>"
+            f"<p>{html.escape(block['start'])}–{html.escape(block['end'])}</p></div></div>"
+            for block in sorted(sessions + windows, key=lambda b: b["start"]))
+        st.html("<div class='product-timeline'>" + rows + "</div>")
+    else:
+        st.info("No confirmed study sessions today. Ask your Secretary to plan some time.")
+    if st.button("Plan tomorrow", key="today-plan"):
+        st.session_state.queued = "Plan my study for tomorrow"
+        st.rerun()
+
 
 # Chat
 with chat_col, st.container(key="card-chat"):
-    st.html("<p class='ss-card-title'>Assistant</p>")
+    st.html("<p class='product-eyebrow'>YOUR STUDY COMPANION</p><h2 class='product-chat-title'>Your Secretary.</h2>")
     history = st.container(height=520, border=False, key="chat-history")
     suggestions = st.empty()
     placeholder = "Ask about deadlines, add a task, or plan study time"
@@ -1143,12 +1180,6 @@ with chat_col, st.container(key="card-chat"):
             st.markdown(f"**Plan #{waiting['id']} is waiting for you** · {what}{reason}")
             st.caption("Your current schedule stays in place until you approve.")
             decision_buttons(waiting, "chat-", show_notice=False)
-
-# Side panel
-with side_col, st.container(key="card-side"):
-    tasks_tab, needs_tab, calendar_tab, plan_tab, activity_tab = st.tabs(
-        ["Tasks", f"Needs details ({len(uncertain)})", "Calendar", "Plan", "Activity"], key="panel", on_change="rerun"
-    )
 
 with tasks_tab:
     view = st.segmented_control(
@@ -1491,7 +1522,7 @@ with calendar_tab:
         month_due = [t for t in all_tasks if t["due"] and t["due"][:7] == first.isoformat()[:7]]
         st.caption(f"{len(month_due)} deadline(s) in {month_name(first, False)} · {sum(t['completed'] for t in month_due)} done")
 
-with plan_tab:
+with preferences_tab:
     # Study preferences: the planner applies these instead of asking.
     with st.expander("Study preferences"):
         with st.form("preferences"):
@@ -1533,6 +1564,7 @@ with plan_tab:
                     log(f"Preferences saved · {len(rows)} protected time(s)")
                     st.rerun()
 
+with plan_tab:
     saved = confirmed_plans(database)
     upcoming = [{**b, "day": b.get("day", session["day"])} for session in saved for b in session["blocks"]
                 if b.get("day", session["day"]) >= current_date().isoformat()]
