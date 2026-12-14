@@ -11,9 +11,9 @@ from secretary.agent.guardrails import (CHANGE_PREFIX, ISO_DATE, MONTH_DATE, OPE
 from secretary.agent.plan_changes import named_days
 from secretary.agent.planner import read_clock
 from secretary.processing.courses import (NUMBERED_WORK, display_title, identity, missing_details, query_reference,
-                                          task_course, course_key)
+                                          task_course, course_key, subject_course)
 from secretary.processing.dedupe import title_key
-from secretary.storage.task_store import deletion_plans, delete_selection, list_tasks
+from secretary.storage.task_store import deletion_plans, delete_selection, list_tasks, task_deletion_effects
 
 REQUEST = re.compile(
     OPENER + CHANGE_PREFIX.removeprefix("^") + r"(?P<verb>delete|remove|erase|cancel|drop|clear)\s+(?P<target>.+?)\s*[.!?]*$", re.I)
@@ -24,6 +24,10 @@ KEEP = re.compile(r"(?:no(?: thanks)?|keep(?: it| them| everything)?|cancel(?: d
 BULK = re.compile(r"\b(?:all|every|everything|both)\b|全部|所有", re.I)
 TASKS = re.compile(r"\b(?:tasks?|assignments?|homework|deadlines?|reminders?)\b|任务|待办", re.I)
 PLANS = re.compile(r"\b(?:plans?|schedules?|study|sessions?|blocks?)\b|计划|日程", re.I)
+SESSIONS = re.compile(r"\b(?:sessions?|blocks?)\b|学习时段", re.I)
+CALENDAR_TASKS = re.compile(r"\b(?:tasks?|deadlines?|reminders?)\b|任务|待办", re.I)
+PLAN_ID = re.compile(r"\bplan\s*#?\s*(\d+)\b", re.I)
+QUOTED_TITLE = re.compile(r'["“]([^"”]+)["”]')
 CALENDAR = re.compile(r"\bcalendar\b|日历", re.I)
 NEEDS = re.compile(r"\bneeds? details\b|待补充", re.I)
 MAIL = re.compile(r"\b(?:e-?mails?|gmail|inbox|mailbox)\b|邮件", re.I)
@@ -46,20 +50,37 @@ def deletion_request(message: str) -> re.Match | None:
     return match
 
 
+def exact_task_names(text: str, tasks: list[dict]) -> list[dict]:
+    name = title_key(text)
+    return [task for task in tasks
+            if name in (title_key(task["title"]), title_key(display_title(task)))]
+
+
 def task_matches(text: str, tasks: list[dict]) -> list[dict]:
-    """Match a normalized assignment and its course. Never choose among matching rows."""
-    reference = query_reference(text, tasks)
-    known = tuple({c for task in tasks if (c := task_course(task))})
-    if reference:
-        course, work = identity({"title": reference}, known)
-        return [task for task in tasks if identity(task, known)[1] == work
-                and (not course or identity(task, known)[0] == course)]
-    # A fully quoted literal title can be used even when it contains interface words such as "plan".
-    literal = re.search(r"[\"“](.+?)[\"”]", text)
-    if literal:
-        return [task for task in tasks if title_key(display_title(task)) == title_key(literal[1])
-                or title_key(task["title"]) == title_key(literal[1])]
-    return []
+    """Keep the requested title and course together, including qualifiers the lookup parser skips."""
+    if literal := QUOTED_TITLE.search(text):
+        scope = title_key(without_calendar_slots(QUOTED_TITLE.sub(" ", text, count=1)))
+        matches = []
+        for task in exact_task_names(literal[1], tasks):
+            course = task_course(task)
+            remainder = re.sub(rf"(?<!\w){re.escape(title_key(course))}(?!\w)", " ", scope, count=1) if course else scope
+            if not selector_remainder(remainder):
+                matches.append(task)
+        return matches
+    if not (reference := query_reference(text, tasks)):
+        return []
+    known = tuple({course for task in tasks if (course := task_course(task))})
+    course, work = identity({"title": reference}, known)
+    remainder = title_key(without_calendar_slots(text))
+    remainder = re.sub(rf"(?<!\w){re.escape(work)}(?!\w)", " ", remainder, count=1)
+    if course:
+        label = next((name for name in known if course_key(name) == course), subject_course(text))
+        if label:
+            remainder = re.sub(rf"(?<!\w){re.escape(title_key(label))}(?!\w)", " ", remainder, count=1)
+    if selector_remainder(remainder):
+        return []
+    return [task for task in tasks if identity(task, known)[1] == work
+            and (not course or identity(task, known)[0] == course)]
 
 
 def date_filter(text: str) -> set[str]:
@@ -70,9 +91,13 @@ def date_filter(text: str) -> set[str]:
     return {day.isoformat() for day in days}
 
 
+def preview_title(title: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]<>()!~:$])", r"\\\1", " ".join(title.split()))
+
+
 def task_item(task: dict) -> dict:
     return {"kind": "task", "id": task["source_id"], "snapshot": task,
-            "label": f"Task: {display_title(task)} · {task['due'] or 'no date'}"
+            "label": f"Task: {preview_title(display_title(task))} · {task['due'] or 'no date'}"
                      + (" · Needs details" if not task["completed"] and missing_details(task) else "")}
 
 
@@ -83,23 +108,29 @@ def plan_item(plan: dict) -> dict:
                      + f" · {len(plan.get('blocks', []))} study blocks"}
 
 
-def selector_remainder(text: str) -> str:
+def without_calendar_slots(text: str) -> str:
     dates = (r"\b(?:(?:this|next)\s+)?(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|"
              r"fri(?:day)?|sat(?:urday)?|sun(?:day)?|today|tonight|tomorrow)\b|"
              r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/-]\d{1,2}\b|"
              r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b")
     text = re.sub(dates, " ", text, flags=re.I)
-    text = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b", " ", text, flags=re.I)
+    return re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\bnoon\b", " ", text, flags=re.I)
+
+
+def selector_remainder(text: str) -> str:
+    text = without_calendar_slots(text)
     return title_key(re.sub(r"\b(?:all|every|my|the|a|an|on|at|from|in|for|of|calendar|events?|study|"
                             r"sessions?|blocks?|schedule|plans?|tasks?|assignments?|homework|deadlines?|"
-                            r"reminders?|needs?|details|completed|saved|current|confirmed|draft)\b|['’]s", " ", text, flags=re.I))
+                            r"reminders?|needs?|details|completed|saved|current|confirmed|draft|due|items?)\b|['’]s", " ", text, flags=re.I))
 
 
-def session_items(plans: list[dict], text: str, tasks: list[dict], days: set[str]) -> list[dict]:
-    # Sessions can be selected by a task name, date, and/or start time.
-    matched = task_matches(text, tasks)
-    ids = {task["source_id"] for task in matched}
-    reference = query_reference(text, tasks)
+def session_items(database, plans: list[dict], text: str, tasks: list[dict], days: set[str]) -> list[dict]:
+    reference = QUOTED_TITLE.search(text) or query_reference(text, tasks)
+    linked_sessions = set()
+    if reference:
+        ids = {task["source_id"] for task in task_matches(text, tasks)}
+        effects = task_deletion_effects(database, ids)
+        linked_sessions = {(session["plan_id"], session["index"]) for session in effects["sessions"]}
     clock, _, _ = read_clock(text.casefold())
     start = None if clock is None else f"{clock // 60:02d}:{clock % 60:02d}"
     items = []
@@ -110,19 +141,12 @@ def session_items(plans: list[dict], text: str, tasks: list[dict], days: set[str
             day = block.get("day", plan["day"])
             if days and day not in days or start and block["start"] != start:
                 continue
-            if reference:
-                linked = block.get("task_id")
-                if not linked:
-                    legacy = [task for task in tasks if task["title"] == block["title"] and task["due"] == block["due"]]
-                    linked = legacy[0]["source_id"] if len(legacy) == 1 else None
-                if linked not in ids:
-                    continue
-            if not reference:
-                # Don't silently ignore an unknown name ("delete nonexistent event tomorrow").
-                if selector_remainder(text):
-                    continue
+            if reference and (plan["id"], index) not in linked_sessions:
+                continue
+            if not reference and selector_remainder(text):
+                continue
             items.append({"kind": "session", "id": plan["id"], "index": index, "snapshot": plan,
-                          "label": f"Study: {day} {block['start']}–{block['end']} · {block['title']} · Plan #{plan['id']}"})
+                          "label": f"Study: {day} {block['start']}–{block['end']} · {preview_title(block['title'])} · Plan #{plan['id']}"})
     return items
 
 
@@ -135,83 +159,86 @@ def describe_selection(proposal: dict) -> str:
         return f"Which item should I delete? Reply with its number or full name.\n\n{shown}"
     note = ("Deleting a task also removes its linked study blocks. Gmail emails stay unchanged."
             if any(i["kind"] == "task" for i in items) else "Your tasks and deadlines stay saved.")
-    if proposal.get("legacy_warning"):
-        note += " Some older study blocks cannot be matched to one course; they will stay. Delete those by date and time."
+    effects = proposal.get("task_effects", {})
+    linked = effects.get("sessions", [])
+    if linked:
+        note += f" The Selected items list includes {len(linked)} linked study blocks."
+    if effects.get("legacy_warning"):
+        note += " Some older study blocks cannot be matched to one course and will stay. Delete those by date and time."
     return f"Delete {len(items)} item{'s' if len(items) != 1 else ''}?\n\n{shown}\n\n{note} Reply “confirm” or “cancel”."
 
 
 def confirmation(items: list[dict], database, *, bulk: bool = False) -> dict:
     proposal = {"status": "confirm" if len(items) == 1 or bulk else "choose", "items": items}
-    ids = {i["id"] for i in items if i["kind"] == "task"}
-    if ids:
-        tasks = list_tasks(database)
-        for plan in deletion_plans(database):
-            for block in plan.get("blocks", []) if plan["status"] == "confirmed" else []:
-                matches = {t["source_id"] for t in tasks if t["title"] == block["title"] and t["due"] == block["due"]}
-                if not block.get("task_id") and matches & ids and not matches <= ids:
-                    proposal["legacy_warning"] = True
+    ids = {item["id"] for item in items if item["kind"] == "task"}
+    if ids and proposal["status"] == "confirm":
+        proposal["task_effects"] = task_deletion_effects(database, ids)
     return {**proposal, "text": describe_selection(proposal)}
 
 
-def selection(message: str, database, match: re.Match) -> dict:
+def selection(database, match: re.Match) -> dict:
     target = match["target"]
-    if MAIL.search(target) and not CALENDAR.search(target):
+    quoted = QUOTED_TITLE.search(target)
+    scope = QUOTED_TITLE.sub(" ", target, count=1)
+    if MAIL.search(scope):
         return {"status": "unsupported", "text": "I can delete saved tasks or study schedules. Gmail is read-only; emails cannot be deleted here."}
     tasks, plans = list_tasks(database), deletion_plans(database)
-    if len({title_key(m[0]) for m in re.finditer(NUMBERED_WORK, target, re.I)}) > 1:
+    if not quoted and len({title_key(m[0]) for m in re.finditer(NUMBERED_WORK, target, re.I)}) > 1:
         return {"status": "missing", "text": "Please name one task at a time, or explicitly ask to delete all tasks in a scope."}
-    quoted = bool(re.search(r'["“].+?["”]', target))
-    days = date_filter(target) if not quoted else set()
-    if not quoted and not days and re.search("|".join((ISO_DATE, MONTH_DATE, SLASH_DATE, SHORT_DASH_DATE)), target, re.I):
+    days = date_filter(scope)
+    if not days and re.search("|".join((ISO_DATE, MONTH_DATE, SLASH_DATE, SHORT_DASH_DATE)), scope, re.I):
         return {"status": "missing", "text": "That date is invalid. Give a valid date before selecting items to delete."}
-    if not quoted and re.search(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b", target, re.I) and read_clock(target.casefold())[0] is None:
+    clock = read_clock(scope.casefold())[0]
+    if clock is None and re.search(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b", scope, re.I):
         return {"status": "missing", "text": "That time is invalid. Give a valid start time to select a study session."}
-    bulk = bool(BULK.search(target)) and not quoted
-    needs = bool(NEEDS.search(target)) and not quoted
-    calendar = bool(CALENDAR.search(target)) and not quoted
-    plan_id = re.search(r"\bplan\s*#?\s*(\d+)\b", target, re.I) if not quoted else None
-    items = []
-    if plan_id:
-        items = [plan_item(plan) for plan in plans if plan["id"] == int(plan_id[1])]
-    elif PLANS.search(target) and not calendar and not TASKS.search(target) and not quoted:
-        if not query_reference(target, tasks) and selector_remainder(target):
-            return {"status": "missing", "text": "Give a plan number, a date, or say “delete all plans”."}
-        if not days and not bulk and not re.search(r"\b(?:draft|current|confirmed)\b", target, re.I):
-            return {"status": "missing", "text": "Which plan? Give its number, a date, or say “delete all plans”."}
-        if re.search(r"\bdraft\b", target, re.I):
-            items = [plan_item(plan) for plan in plans if plan["status"] in ("draft", "stale")]
-        elif days or re.search(r"\b(?:sessions?|blocks?)\b", target, re.I):
-            items = session_items(plans, target, tasks, days)
+    bulk = bool(BULK.search(scope))
+    needs = bool(NEEDS.search(scope))
+    calendar = bool(CALENDAR.search(scope))
+    plan_id = PLAN_ID.search(scope)
+    session_named = bool(SESSIONS.search(scope))
+    only_sessions = session_named or clock is not None
+    if CALENDAR_TASKS.search(scope) and not session_named and (clock is not None or plan_id):
+        return {"status": "missing", "text": "Name the deadline or the study session you want to delete."}
+    whole_plan = bool(plan_id) or (PLANS.search(scope) and not calendar and not TASKS.search(scope))
+    if only_sessions or whole_plan:
+        if plan_id:
+            plans = [plan for plan in plans if plan["id"] == int(plan_id[1])]
+            target = PLAN_ID.sub(" ", target, count=1)
+        draft = re.search(r"\bdraft\b", scope, re.I)
+        confirmed = re.search(r"\b(?:current|confirmed)\b", scope, re.I)
+        if draft:
+            plans = [plan for plan in plans if plan["status"] in ("draft", "stale")]
+        elif confirmed:
+            plans = [plan for plan in plans if plan["status"] == "confirmed"]
+        if only_sessions or days:
+            items = session_items(database, plans, target, tasks, days)
+        elif not quoted and not selector_remainder(target) and (plan_id or bulk or draft or confirmed):
+            items = [plan_item(plan) for plan in plans]
         else:
-            items = [plan_item(plan) for plan in plans if bulk or plan["status"] == "confirmed"]
+            items = []
     else:
         candidates = [task for task in tasks if not needs or not task["completed"] and missing_details(task)]
-        # A course-only bulk scope must never widen to other courses, even if no matching task exists.
-        from secretary.processing.courses import subject_course
-        course = subject_course(target)
+        course = subject_course(scope)
         if course:
             candidates = [task for task in candidates if course_key(task_course(task)) == course_key(course)]
-        if re.search(r"\bcompleted\b", target, re.I):
+        if re.search(r"\bcompleted\b", scope, re.I):
             candidates = [task for task in candidates if task["completed"]]
         named = task_matches(target, candidates)
-        reference = query_reference(target, candidates)
-        if reference or quoted:
+        if quoted or query_reference(target, tasks):
             candidates = named
-        elif not (bulk and (TASKS.search(target) or needs or calendar) or needs or
-                  calendar and days):
+        elif not (bulk and (TASKS.search(scope) or needs or calendar) or needs or calendar and days):
             candidates = []
-        elif selector_remainder(re.sub(re.escape(course), " ", target, flags=re.I) if course else target):
-            candidates = []  # e.g. "delete all important tasks" needs an explicit supported scope.
+        elif selector_remainder(re.sub(re.escape(course), " ", scope, flags=re.I) if course else scope):
+            candidates = []
         if days:
             candidates = [task for task in candidates if task["due"] in days]
         if calendar:
             candidates = [task for task in candidates if task.get("due") and (task["completed"] or not missing_details(task))]
         items = [task_item(task) for task in candidates]
-        if calendar:
-            items += session_items(plans, target, tasks, days)
+        if calendar and not needs and not CALENDAR_TASKS.search(scope):
+            items += session_items(database, plans, target, tasks, days)
     if not items:
         return {"status": "missing", "text": "No matching saved item. Give the task name, plan number, or date."}
-    # Plural dates alone are not authorization to delete every matching object. Explicit "all" is.
     return confirmation(items, database, bulk=bulk)
 
 
@@ -220,31 +247,31 @@ def handle_deletion(message: str, database, pending: dict | None = None) -> dict
     text = message.strip()
     if pending and KEEP.fullmatch(text):
         return {"status": "canceled", "text": "Deletion canceled. Nothing changed."}
-    match = deletion_request(text)
-    if match:
-        return selection(text, database, match)
-    if not pending:
-        return None
-    if pending["status"] == "confirm" and CONFIRM.fullmatch(text):
-        result = delete_selection(database, pending["items"])
+    if pending and CONFIRM.fullmatch(text):
+        if pending["status"] != "confirm":
+            return {**pending, "text": describe_selection(pending)}
+        result = delete_selection(database, pending["items"], task_effects=pending.get("task_effects"))
         if result["status"] == "stale":
-            return {**result, "text": "The selected items changed. Nothing was deleted; ask again to review the current items."}
+            return {**result, "text": "The selected items or linked study blocks changed. Nothing was deleted. Ask again to review them."}
         name = (pending["items"][0]["label"] if len(pending["items"]) == 1 else
                 f"{len(pending['items'])} selected items")
         return {**result, "text": f"Deleted: {name}."}
-    if pending["status"] == "choose":
+    if match := deletion_request(text):
+        return selection(database, match)
+    if pending and pending["status"] == "choose":
         items = pending["items"]
         number = re.fullmatch(r"(?:item\s*|#)?(\d+)[.)]?", text, re.I)
-        chosen = [items[int(number[1]) - 1]] if number and 1 <= int(number[1]) <= len(items) else []
-        if not number and not re.match(r"(?:what|when|why|how|show|list|add|plan|check)\b", text, re.I):
-            matches = task_matches(text, [i["snapshot"] for i in items if i["kind"] == "task"])
-            chosen = [i for i in items if i["kind"] == "task" and i["id"] in {t["source_id"] for t in matches}]
-            chosen += [i for i in items if i["kind"] != "task" and title_key(text) == title_key(i["label"])]
+        if number:
+            if 1 <= int(number[1]) <= len(items):
+                return confirmation([items[int(number[1]) - 1]], database)
+            return {**pending, "text": describe_selection(pending)}
+        tasks = [item["snapshot"] for item in items if item["kind"] == "task"]
+        matches = {task["source_id"] for task in exact_task_names(text, tasks)}
+        chosen = [item for item in items if (item["id"] in matches if item["kind"] == "task"
+                                            else title_key(text) == title_key(item["label"]))]
         if len(chosen) == 1:
             return confirmation(chosen, database)
-        if number or CONFIRM.fullmatch(text) or chosen:
+        if chosen:
             return {**pending, "text": describe_selection(pending)}
-    if CONFIRM.fullmatch(text):
-        return {**pending, "text": describe_selection(pending)}
-    # A new question abandons the pending deletion, so a later "yes" cannot act on stale intent.
+    # A different message ends the preview, so a later confirmation cannot act on stale intent.
     return None

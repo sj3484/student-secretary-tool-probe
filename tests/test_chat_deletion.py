@@ -147,12 +147,68 @@ class ChatDeletionTest(unittest.TestCase):
         self.assertEqual({i["kind"] for i in turn.deletion["items"]}, {"task", "session"})
         self.assertEqual(turn.deletion["status"], "choose")
 
+    def test_named_calendar_selection_does_not_rematch_a_legacy_block_to_another_course(self):
+        set_task_completion(self.database, "b", True)
+        plan = self.plan()
+        for block in plan["blocks"]:
+            block.pop("task_id")
+        proposal = {key: value for key, value in plan.items() if key not in ("id", "status")}
+        with closing(open_tasks(self.database)) as connection, connection:
+            connection.execute("UPDATE plans SET proposal = ? WHERE id = ?", (json.dumps(proposal), plan["id"]))
+            connection.execute("UPDATE tasks SET due = '2026-12-30' WHERE source_id = 'a'")
+            connection.execute("UPDATE tasks SET due = '2026-12-31', completed = 0 WHERE source_id = 'b'")
+        turn = self.turn("Delete PHYS 1401 HW3 from calendar")
+        self.assertEqual([(item["kind"], item["id"]) for item in turn.deletion["items"]], [("task", "b")])
+        self.assertFalse(turn.deletion["task_effects"]["sessions"])
+
     def test_changed_plan_does_not_apply_old_confirmation(self):
         plan = self.plan()
         turn = self.turn(f"delete plan #{plan['id']}")
         self.confirm(self.turn("delete tomorrow's study session at 2pm"))
         self.assertEqual(self.confirm(turn).deletion["status"], "stale")
         self.assertEqual(len(confirmed_plans(self.database)), 1)
+
+    def test_calendar_task_and_session_scopes_do_not_mix(self):
+        import_records(self.database, [
+            {"source_id": "tomorrow", "source_subject": "MATH 1010", "excerpt": "Quiz 1 due December 5.",
+             "title": "Quiz 1", "course": "MATH 1010", "due": "2026-12-05"},
+        ])
+        no_session = self.turn("Delete tomorrow's study session at 2pm from calendar")
+        self.assertEqual(no_session.deletion["status"], "missing")
+        self.plan()
+        deadlines = self.turn("Delete all calendar deadlines tomorrow")
+        self.assertEqual([(item["kind"], item["id"]) for item in deadlines.deletion["items"]],
+                         [("task", "tomorrow")])
+
+    def test_plan_number_and_state_narrow_selection(self):
+        confirmed = self.plan()
+        draft = make_plan(self.database, "tomorrow", 60, "16:00")
+        session = self.turn(f"Delete the 2pm study session in plan #{confirmed['id']}")
+        self.assertEqual([item["kind"] for item in session.deletion["items"]], ["session"])
+        wrong_kind = self.turn(f"Delete the tasks in plan #{confirmed['id']}")
+        self.assertEqual(wrong_kind.deletion["status"], "missing")
+        matching = self.turn("Delete all confirmed plans")
+        self.assertEqual([item["id"] for item in matching.deletion["items"]], [confirmed["id"]])
+        self.assertNotEqual(draft["plan_id"], confirmed["id"])
+
+    def test_unrecognized_course_and_nonexact_quoted_title_do_not_select_a_task(self):
+        for message in ("Delete Algebra HW3", 'Delete Algebra "HW3"', 'Delete "HW3 makeup"'):
+            with self.subTest(message=message):
+                self.assertEqual(self.turn(message).deletion["status"], "missing")
+
+    def test_question_does_not_select_a_task_from_pending_deletion(self):
+        turn = self.turn("Delete HW3")
+        answer = run_turn("Is PHYS 1401 HW3 due tomorrow?", self.database,
+                          pending_deletion=turn.deletion, model=None)
+        self.assertIsNone(answer.deletion)
+        self.assertEqual(len(list_tasks(self.database)), 3)
+
+    def test_delete_it_confirms_only_an_already_selected_task(self):
+        ambiguous = self.turn("Delete HW3")
+        self.assertEqual(self.turn("Delete it", ambiguous.deletion).deletion["status"], "choose")
+        selected = self.turn("Delete COMS 4995 HW3")
+        self.assertEqual(self.turn("Delete it", selected.deletion).deletion["status"], "deleted")
+        self.assertEqual({task["source_id"] for task in list_tasks(self.database)}, {"b", "c"})
 
     def test_unknown_qualifiers_and_names_never_become_bulk_delete(self):
         self.plan()
@@ -186,6 +242,21 @@ class ChatDeletionTest(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertNotIn("c", {t["source_id"] for t in list_tasks(self.database)})
             self.assertIn("Needs details (0)", [tab.label for tab in app.tabs])
+
+    def test_switching_to_estimate_edit_clears_the_pending_deletion(self):
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            app.chat_input[0].set_value("Delete COMS 4995 HW3").run()
+            self.assertIsNotNone(app.session_state["pending_deletion"])
+            app.chat_input[0].set_value("Add 30 minutes to HW3").run()
+            self.assertFalse(app.exception)
+            self.assertIsNone(app.session_state["pending_deletion"])
+            self.assertIsNotNone(app.session_state["pending_duration"])
+            app.chat_input[0].set_value("COMS 4995").run()
+            self.assertFalse(app.exception)
+            rows = {task["source_id"]: task for task in list_tasks(self.database)}
+            self.assertEqual(rows["a"]["estimate_minutes"], 90)
+            self.assertIsNone(rows["b"]["estimate_minutes"])
 
     def test_frontend_text_confirmation_clears_calendar_without_extra_submit(self):
         self.plan()

@@ -936,7 +936,9 @@ def run_chat(question: str) -> tuple[str, dict]:
     return reply
 
 
-def decide_deletion(confirm: bool) -> None:
+def decide_deletion(confirm: bool, preview: dict) -> None:
+    if st.session_state.get("pending_deletion") != preview:
+        return
     text, meta = run_chat("confirm" if confirm else "cancel")
     messages.append(("assistant", text, meta))
 
@@ -1173,14 +1175,18 @@ with chat_col, st.container(key="card-chat"):
         with st.container(border=True, key="chat-delete-confirmation"):
             st.markdown(f"**Delete {len(deletion['items'])} selected item(s)?**" if deletion["status"] == "confirm"
                         else "**Choose an item to delete in chat**")
+            linked = deletion.get("task_effects", {}).get("sessions", [])
             with st.expander("Selected items", expanded=len(deletion["items"]) <= 3):
-                with st.container(height=220 if len(deletion["items"]) > 5 else "content"):
+                with st.container(height=220 if len(deletion["items"]) + len(linked) > 5 else "content"):
                     for number, item in enumerate(deletion["items"], 1):
                         st.caption(f"{number}. {item['label']}")
+                    for session in linked:
+                        st.caption(f"Also removes: {session['label']}")
             delete, keep = st.columns(2)
-            delete.button("Confirm deletion", key="chat-delete-yes", on_click=decide_deletion, args=(True,),
+            delete.button("Confirm deletion", key="chat-delete-yes", on_click=decide_deletion, args=(True, deletion),
                           disabled=deletion["status"] != "confirm", width="stretch")
-            keep.button("Keep items", key="chat-delete-no", on_click=decide_deletion, args=(False,), width="stretch")
+            keep.button("Keep items", key="chat-delete-no", on_click=decide_deletion, args=(False, deletion),
+                        width="stretch")
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":
