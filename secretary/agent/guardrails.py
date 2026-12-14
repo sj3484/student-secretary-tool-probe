@@ -568,16 +568,19 @@ def render_lookup(lookup: dict, message: str = "") -> str:
     if re.search(r"\b(?:overdue|past\s+due|late)\b", message, re.I):
         late = [f"{row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] < today]
         return "\n".join([*lead, f"Overdue: {', '.join(late)}." if late else "None of these open tasks is overdue."])
-    lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"] if row["due"] >= today]
-    pending = ", ".join(row["title"] for row in lookup["needs_review"])
+    # A task without a course number waits under Needs details, as in the Tasks panel, even when it has a date.
+    waiting = [row for row in lookup["dated"] if row.get("needs")] + lookup["needs_review"]
+    lines = [f"- {row['title']} · {row['due']}" for row in lookup["dated"]
+             if row["due"] >= today and not row.get("needs")]
+    pending = ", ".join(f"{row['title']} ({' and '.join(row.get('needs') or ['due date'])})" for row in waiting)
     head = "Open tasks from your saved list:" if lines or pending else "No open tasks were found for this period."
     if re.search(r"\bhow many\b", message, re.I):
-        count = len(lines) + len(lookup["needs_review"])
+        count = len(lines) + len(waiting)
         head = (f"You have {count} open task{'s' if count != 1 else ''}"
-                + (f" ({len(lookup['needs_review'])} without a due date)" if lookup["needs_review"] else "")
+                + (f" ({len(waiting)} waiting under Needs details)" if waiting else "")
                 + (":" if count else "."))
     # A blank line ends the Markdown list, so these lines are not glued onto its last item.
-    tail = ["", f"Needs a due date: {pending}"] if pending else []
+    tail = ["", f"Needs details: {pending}"] if pending else []
     # Suggest adding only when the student named a task ("my chemistry quiz") that is not saved under any
     # name, not for "is anything due Friday?".
     saved = any(named & content_words(row["title"]) for row in [*lookup["dated"], *lookup["needs_review"]])

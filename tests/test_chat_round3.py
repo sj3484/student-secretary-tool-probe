@@ -126,7 +126,7 @@ class LookupTest(unittest.TestCase):
     # 6
     def test_how_many(self):
         turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
-        self.assertTrue(turn.text.startswith("You have 2 open tasks (1 without a due date):"))
+        self.assertTrue(turn.text.startswith("You have 2 open tasks (1 waiting under Needs details):"))
 
     def test_an_off_topic_request_gets_help_instead_of_the_task_list(self):
         for model in (lookup(), scripted(text="Here's the weather forecast.")):
@@ -140,7 +140,7 @@ class LookupTest(unittest.TestCase):
         with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-10T09:00"}):
             turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
             overdue = run_turn("What tasks are overdue?", self.database, model=lookup())
-        self.assertTrue(turn.text.startswith("You have 1 open task (1 without a due date):"))
+        self.assertTrue(turn.text.startswith("You have 1 open task (1 waiting under Needs details):"))
         self.assertNotIn("Databases Reading", turn.text)
         self.assertIn("Homework 3", turn.text)
         self.assertIn("Databases Reading · 2026-12-09", overdue.text)
