@@ -5,7 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from streamlit.delta_generator import DeltaGenerator
+from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
+from streamlit.runtime.scriptrunner_utils.script_requests import RerunData
 from streamlit.testing.v1 import AppTest
+
+from secretary.storage.task_store import recent_activity
 
 from tests.helpers import scripted
 
@@ -38,3 +43,23 @@ class FeedbackTest(unittest.TestCase):
                 self.assertIn("retrieve_context", traces[0])
                 self.assertIn("1 step", traces[0])
                 self.app.run()
+
+    def test_a_click_during_the_turn_keeps_the_reply(self):
+        """Streamlit stops the script at a page write when another control is used mid-turn."""
+        original, raised = DeltaGenerator.html, []
+
+        def html(element, body, *args, **kwargs):
+            if "Step 1" in str(body) and not raised:
+                raised.append(True)
+                raise RerunException(RerunData())
+            return original(element, body, *args, **kwargs)
+
+        model = scripted([("retrieve_context", {"period": "all"})])
+        with patch("secretary.agent.secretary_agent.chat_model", return_value=model), patch.object(DeltaGenerator, "html", html):
+            self.app.chat_input[0].set_value("List my tasks").run()
+        self.assertTrue(raised)
+        self.assertFalse(self.app.exception)
+        roles = [role for role, _, _ in self.app.session_state["messages"]]
+        self.assertEqual(roles, ["user", "assistant"])
+        database = Path(os.environ["STUDENT_SECRETARY_DB"])
+        self.assertTrue(any(entry["kind"] == "turn" for entry in recent_activity(database)))

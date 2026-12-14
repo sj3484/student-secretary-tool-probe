@@ -20,6 +20,7 @@ from queue import SimpleQueue
 
 import pandas as pd
 import streamlit as st
+from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
 from secretary.agent.planner import days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
@@ -458,6 +459,7 @@ PLAN_STATUS = {
 TOOL_LABELS = {
     "list_gmail_messages": "Check inbox", "extract_action_items": "Find assignments",
     "upsert_task": "Save task", "retrieve_context": "Review tasks and preferences", "build_plan": "Draft study plan",
+    "screen": "Screen new emails",
 }
 
 
@@ -823,6 +825,21 @@ def run_chat(question: str) -> tuple[str, dict]:
     # Tools can run concurrently. Only the Streamlit script thread writes to the page.
     updates: SimpleQueue[str | None] = SimpleQueue()
     status = st.empty()
+    # A click elsewhere while the turn runs makes Streamlit stop this script at its next page write.
+    # The tools still finish, so the signal is held until the reply and its activity are saved.
+    interrupted: list[BaseException] = []
+
+    def show(body: str | None) -> None:
+        if interrupted:
+            return
+        try:
+            if body is None:
+                status.empty()
+            else:
+                status.html(body)
+        except ScriptControlException as signal:
+            interrupted.append(signal)
+
     try:
         options = dict(
             mailbox=chat_mailbox(session),
@@ -833,7 +850,7 @@ def run_chat(question: str) -> tuple[str, dict]:
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
         )
-        status.html("<div class='ss-working' role='status'>Working…</div>")
+        show("<div class='ss-working' role='status'>Working…</div>")
         with ThreadPoolExecutor(max_workers=1) as worker:
             job = worker.submit(run_turn, question, database, on_event=updates.put, **options)
             job.add_done_callback(lambda _: updates.put(None))
@@ -841,10 +858,10 @@ def run_chat(question: str) -> tuple[str, dict]:
             while (tool := updates.get()) is not None:
                 count += 1
                 label = html.escape(TOOL_LABELS.get(tool, tool))
-                status.html(f"<div class='ss-working' role='status'>Step {count} · {label}</div>")
+                show(f"<div class='ss-working' role='status'>Step {count} · {label}</div>")
             turn = job.result()
     finally:
-        status.empty()
+        show(None)
         if session is not None:
             session.close()
     if turn.report is not None and turn.workflow.mailbox is not None:
@@ -885,7 +902,11 @@ def run_chat(question: str) -> tuple[str, dict]:
     if turn.error:
         meta += f" · model {turn.error.replace('_', ' ')}"
     draft = turn.plan and turn.plan.get("status") == "draft"
-    return turn.text, {"events": turn.events, "meta": meta, "heading": "Draft ready" if draft else "Activity"}
+    reply = turn.text, {"events": turn.events, "meta": meta, "heading": "Draft ready" if draft else "Activity"}
+    if interrupted:
+        messages.append(("assistant", *reply))
+        raise interrupted[0]
+    return reply
 
 
 def decide_plan(plan_id: int, approve: bool) -> None:
@@ -1105,9 +1126,9 @@ with chat_col, st.container(key="card-chat"):
                     st.markdown(question)
                 with st.chat_message("assistant", avatar=AVATARS["assistant"]):
                     text, meta = run_chat(question)
+                    messages.append(("assistant", text, meta))
                     chat_reply(text)
                     show_trace(meta)
-            messages.append(("assistant", text, meta))
 
     waiting = latest_plan(database)
     if waiting is not None and waiting["status"] == "draft":
