@@ -65,6 +65,8 @@ from secretary.processing.dedupe import COURSE_CODE
 from secretary.processing.llm_extractor import default_model, extract_mode
 from secretary.storage.task_store import list_tasks, log_activity, record_seen, set_gmail_check, set_task_course
 
+from secretary.agent.task_duration import duration_request, edit_duration, pending_answer
+
 CHAT_LIMITS = UsageLimits(request_limit=8, tool_calls_limit=30)
 SYNC_LIMITS = UsageLimits(request_limit=10, tool_calls_limit=80)
 CHAT_HELP = "I can’t help with that request in Student Secretary. You can check deadlines, add a task, or make a study plan."
@@ -249,6 +251,7 @@ def answer_turn(
     pending_title: str | None = None,
     pending_queue: list[str] | None = None,
     pending_course: dict | None = None,
+    pending_duration: dict | None = None,
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
@@ -266,6 +269,15 @@ def answer_turn(
     # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
     # "..., never mind, add Quiz due Dec 10" adds only Quiz.
     message = final_request(message)
+    # An explicit estimate edit precedes creation/planning, so "add 30 minutes to HW3" never adds a task.
+    if pending_duration and (retracted(message) or re.fullmatch(r"(?:取消|算了|不用了|别改了)[。！!]?", message)):
+        return Turn("OK, the task’s estimated time is unchanged.")
+    duration = duration_request(message)
+    if duration or (pending_duration and pending_answer(message)):
+        workflow = Workflow(database, message, mailbox, extractor(None), screener(None, None))
+        request = duration or pending_duration["request"]
+        text = edit_duration(workflow, request, pending=pending_duration if not duration else None, answer=message)
+        return Turn(text, workflow)
     # Rule: a change to the confirmed plan ("something came up tomorrow, cancel my study", "move it to
     # Saturday", "I only have 1 hour tomorrow now") becomes a draft; only the Approve button applies it.
     if not pending_plan and not retracted(message) and (change := change_request(message)) is not None:
@@ -694,5 +706,5 @@ def record(database: Path, turn: Turn, heading: str) -> None:
     if turn.plan and turn.plan.get("status") == "draft":
         entries.append(("approval", f"Waiting for your approval · plan #{turn.plan['plan_id']}"))
     if turn.clarify:
-        entries.append(("question", "Waiting for your answer · " + {"due_date": "due date for ", "course": "course of "}.get(turn.clarify["kind"], "available time") + (turn.clarify["title"] if turn.clarify["kind"] in ("due_date", "course") else "")))
+        entries.append(("question", "Waiting for your answer · " + {"due_date": "due date for ", "course": "course of ", "task_duration": "which task to adjust"}.get(turn.clarify["kind"], "available time") + (turn.clarify["title"] if turn.clarify["kind"] in ("due_date", "course") else "")))
     log_activity(database, entries)
