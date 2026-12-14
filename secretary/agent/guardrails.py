@@ -212,7 +212,7 @@ def safety_reply(text: str, *, adding: bool = False) -> str | None:
     if PANIC.search(message) and not adding:
         return PANIC_REPLY
     return None
-CAPABILITIES = ("In chat I can add a task, answer questions about your tasks, check your email, draft a study plan, "
+CAPABILITIES = ("In chat I can add a task, adjust its estimated study time, answer questions about your tasks, check your email, draft a study plan, "
                 "and delete saved tasks or study schedules after confirmation.")
 
 

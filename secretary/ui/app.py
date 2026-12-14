@@ -460,6 +460,7 @@ PLAN_STATUS = {
 TOOL_LABELS = {
     "list_gmail_messages": "Check inbox", "extract_action_items": "Find assignments",
     "upsert_task": "Save task", "retrieve_context": "Review tasks and preferences", "build_plan": "Draft study plan",
+    "update_task_estimate": "Update study estimate",
     "screen": "Screen new emails", "delete_records": "Delete saved items",
 }
 
@@ -847,6 +848,7 @@ def run_chat(question: str) -> tuple[str, dict]:
             pending_title=st.session_state.get("pending_title"),
             pending_queue=st.session_state.get("pending_queue"),
             pending_course=st.session_state.get("pending_course"),
+            pending_duration=st.session_state.get("pending_duration"),
             pending_plan=st.session_state.get("pending_plan", False),
             pending_horizon=st.session_state.get("pending_plan_horizon"),
             pending_start=st.session_state.get("pending_plan_start"),
@@ -882,6 +884,9 @@ def run_chat(question: str) -> tuple[str, dict]:
         else:
             updates_to_save["gmail_continue_from"] = turn.workflow.mailbox.after
         updates_to_save["gmail_report"] = turn.report
+    for event in turn.events:
+        if event["tool"] == "update_task_estimate" and event["result"].startswith("updated"):
+            keys_to_clear.append(f"estimate-{event['args']}")
     record(database, turn, f"Chat · {question[:80]}")
     updates_to_save["pending_deletion"] = (turn.deletion if turn.deletion and
                                            turn.deletion["status"] in ("choose", "confirm") else None)
@@ -893,6 +898,7 @@ def run_chat(question: str) -> tuple[str, dict]:
     else:
         keys_to_clear.extend(("pending_title", "pending_queue"))
     updates_to_save["pending_course"] = clarify if clarify.get("kind") == "course" else None
+    updates_to_save["pending_duration"] = clarify if clarify.get("kind") == "task_duration" else None
     updates_to_save["pending_plan"] = clarify.get("kind") == "availability"
     updates_to_save["pending_plan_horizon"] = clarify.get("horizon")
     updates_to_save["pending_plan_start"] = clarify.get("start_time")
@@ -1674,6 +1680,8 @@ with activity_tab:
         asked = st.session_state["pending_course"]
         pending.append(f"The assistant asked for the course number of “{asked['title']}”." if asked.get("task_id")
                        else f"The assistant asked which course “{asked['title']}” is for.")
+    if st.session_state.get("pending_duration"):
+        pending.append("Choose which task’s estimated time to change in chat.")
     if st.session_state.get("pending_plan"):
         pending.append("The assistant asked how much time you have.")
     if pending:

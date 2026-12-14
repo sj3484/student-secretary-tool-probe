@@ -635,6 +635,32 @@ def set_task_minutes(path: Path, source_id: str, *, estimate: int | None, actual
         )
 
 
+def adjust_task_estimate(path: Path, source_id: str, minutes: int, *, relative: bool) -> dict:
+    """Atomically edit a saved study estimate; preserve actual time and existing plan proposals."""
+    from secretary.agent.planner import estimate as effective_estimate
+
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM tasks WHERE source_id = ? AND deleted = 0", (source_id,)).fetchone()
+        if row is None:
+            return {"status": "missing"}
+        task = dict(row)
+        if task["completed"]:
+            return {"status": "completed"}
+        if task["category"] not in STUDY_CATEGORIES:
+            return {"status": "not_study"}
+        history = [dict(r) for r in connection.execute(
+            "SELECT category, actual_minutes FROM tasks WHERE completed = 1 AND deleted = 0 AND actual_minutes IS NOT NULL")]
+        before = effective_estimate(task, history, read_preferences(connection))[0]
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
+            return {"status": "invalid"}
+        after = before + minutes if relative else minutes
+        if not 5 <= after <= 1440:
+            return {"status": "invalid"}
+        connection.execute("UPDATE tasks SET estimate_minutes = ? WHERE source_id = ?", (after, source_id))
+        return {"status": "updated", "before": before, "after": after}
+
+
 # Corrections: a student's fix to an imported title or category is reused by later imports.
 def correct_task(path: Path, task: dict, *, title: str | None = None, category: str | None = None) -> bool:
     """Apply a title or category fix if the task still shows the values the student saw."""

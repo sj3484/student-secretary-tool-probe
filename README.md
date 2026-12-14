@@ -384,3 +384,13 @@ Streamlit AppTest.
 For batch import, the review queue keeps clear tasks visible while the student
 checks the ambiguous one. This is a prototype recommendation based on the two
 flows and has not been evaluated with students.
+
+### Change a task’s estimated time in chat
+
+Say `HW3加多半个小时`, `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
+An increment starts from the task’s current effective estimate (your estimate, learned time, or default).
+If several tasks match, reply with the listed number, course, or full task name; the requested increment is retained.
+`Cancel` / `取消` cancels a pending selection. The result reports the old and new estimate.
+
+This edits the existing estimate field only: actual time, deadlines and confirmed sessions are preserved.
+A subsequent study plan uses the new duration and still requires approval. Estimates must total 5–1,440 minutes.
