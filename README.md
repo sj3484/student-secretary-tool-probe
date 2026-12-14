@@ -130,6 +130,11 @@ deleted task stays deleted.
   Activity records this as "Output check replaced".
 - **Adding a task.** "Add a databases assignment due 2026-12-11." With only
   "next week", the agent asks for an exact date; replying with the date saves it.
+- **Deleting.** "Delete COMS 4995 HW3", "Delete all tasks in Needs details", "Delete plan #3",
+  or "Delete tomorrow's study session at 2pm". Review the selected items, then click **Confirm deletion**
+  or reply "confirm"; "cancel" keeps everything. Same-name tasks require a choice first. Deleting a
+  calendar study block keeps its task; deleting a task removes its deadline and linked study blocks.
+  Gmail emails are never deleted.
 - **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
   or "plan my week, 2 hours a day". Planning needs an explicit request; a time
   statement or a sync alone does not create a draft. Without a time budget the
@@ -379,3 +384,13 @@ Streamlit AppTest.
 For batch import, the review queue keeps clear tasks visible while the student
 checks the ambiguous one. This is a prototype recommendation based on the two
 flows and has not been evaluated with students.
+
+### Change a task’s estimated time in chat
+
+Say `HW3加多半个小时`, `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
+An increment starts from the task’s current effective estimate (your estimate, learned time, or default).
+If several tasks match, reply with the listed number, course, or full task name; the requested increment is retained.
+`Cancel` / `取消` cancels a pending selection. The result reports the old and new estimate.
+
+This edits the existing estimate field only: actual time, deadlines and confirmed sessions are preserved.
+A subsequent study plan uses the new duration and still requires approval. Estimates must total 5–1,440 minutes.

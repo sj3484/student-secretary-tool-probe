@@ -575,6 +575,7 @@ def make_plan(
             continue
         for index, (low, high) in enumerate(pieces, 1):
             block = {
+                "task_id": task["source_id"],
                 "day": low.date().isoformat(),
                 "title": task["title"],
                 "due": task["due"],

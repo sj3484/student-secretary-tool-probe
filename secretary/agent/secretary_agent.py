@@ -56,6 +56,8 @@ from secretary.agent.guardrails import (
     unsupported_change,
 )
 from secretary.agent.plan_changes import change_request
+from secretary.agent.deletions import handle_deletion
+from secretary.agent.task_duration import duration_request, edit_duration, pending_answer
 from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
 from secretary.config import MAX_CHAT_CHARS, current_date, current_time
@@ -82,6 +84,7 @@ class Turn:
     model_requests: int = 0
     model: str | None = None  # the model that answered (or was asked, if it failed); None if no model ran
     report: dict | None = None  # sync: one line per message read
+    deletion: dict | None = None  # selected items or the confirmed deletion result
 
     @property
     def events(self) -> list[dict]:
@@ -250,6 +253,8 @@ def answer_turn(
     pending_title: str | None = None,
     pending_queue: list[str] | None = None,
     pending_course: dict | None = None,
+    pending_duration: dict | None = None,
+    pending_deletion: dict | None = None,
     pending_plan: bool = False,
     pending_horizon: str | None = None,
     pending_start: str | None = None,
@@ -268,6 +273,17 @@ def answer_turn(
     # What the student finally asks for: "Add HW due Dec 9, no wait, Dec 10" adds HW due Dec 10;
     # "..., never mind, add Quiz due Dec 10" adds only Quiz.
     message = final_request(message)
+    if deletion := handle_deletion(message, database, pending_deletion):
+        return Turn(deletion["text"], deletion=deletion)
+    # An explicit estimate edit precedes creation/planning, so "add 30 minutes to HW3" never adds a task.
+    if pending_duration and (retracted(message) or re.fullmatch(r"(?:取消|算了|不用了|别改了)[。！!]?", message)):
+        return Turn("OK, the task’s estimated time is unchanged.")
+    duration = duration_request(message)
+    if duration or (pending_duration and pending_answer(message)):
+        workflow = Workflow(database, message, mailbox, extractor(None), screener(None, None), on_event=on_event)
+        request = duration or pending_duration["request"]
+        text = edit_duration(workflow, request, pending=pending_duration if not duration else None, answer=message)
+        return Turn(text, workflow)
     # Rule: a change to the confirmed plan ("something came up tomorrow, cancel my study", "move it to
     # Saturday", "I only have 1 hour tomorrow now") becomes a draft; only the Approve button applies it.
     if not pending_plan and not retracted(message) and (change := change_request(message)) is not None:
@@ -685,6 +701,9 @@ def sync_gmail_session(session, database: Path, account: str, *, after: int, now
 def record(database: Path, turn: Turn, heading: str) -> None:
     """Write the turn's tool calls, and any draft waiting for approval, to the activity panel."""
     entries = [("turn", heading)]
+    if turn.deletion:
+        entries.append(("delete_records" if turn.deletion["status"] == "deleted" else "question",
+                        turn.deletion["text"]))
     entries += [(e["tool"], f"{e['tool']}({e['args']}) → {e['result']}" + (" · by app" if e["by"] == "app" else ""))
                 for e in turn.events]
     if turn.check:
@@ -696,5 +715,5 @@ def record(database: Path, turn: Turn, heading: str) -> None:
     if turn.plan and turn.plan.get("status") == "draft":
         entries.append(("approval", f"Waiting for your approval · plan #{turn.plan['plan_id']}"))
     if turn.clarify:
-        entries.append(("question", "Waiting for your answer · " + {"due_date": "due date for ", "course": "course of "}.get(turn.clarify["kind"], "available time") + (turn.clarify["title"] if turn.clarify["kind"] in ("due_date", "course") else "")))
+        entries.append(("question", "Waiting for your answer · " + {"due_date": "due date for ", "course": "course of ", "task_duration": "which task to adjust"}.get(turn.clarify["kind"], "available time") + (turn.clarify["title"] if turn.clarify["kind"] in ("due_date", "course") else "")))
     log_activity(database, entries)
