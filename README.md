@@ -1,5 +1,7 @@
 # Student Secretary
 
+**GitHub repository:** <https://github.com/sj3484/student-secretary-tool-probe>
+
 A local study assistant that follows the workflow in the project proposal. A
 Gemini agent (Pydantic AI) works through five tools: it lists the student's
 course emails, extracts action items with a supporting excerpt, validates and
@@ -10,7 +12,7 @@ for the student's **Approve plan** or **Reject**. The
 dashboard shows the chat, daily/weekly/monthly views, task estimates, and an
 activity panel with every tool call.
 
-The design document is submitted separately as Student Secretary Design.pdf.
+The design document is submitted separately as `Student Secretary Design.pdf`.
 
 ## The workflow
 
@@ -70,59 +72,88 @@ tests/          Offline unittest suite
 
 ## Run the app
 
-Use Python 3.11 or newer. Run the following from the extracted project folder.
+Use Python 3.11 or newer. Open a terminal in the cloned or extracted project folder (the folder containing `app.py`).
 
-### macOS / Linux
+### 1. Install dependencies
+
+**macOS / Linux**
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt -r experiment-requirements.txt
-export STUDENT_SECRETARY_TODAY=2026-12-04T09:00
-export PYDANTIC_AI_NO_BANNER=1
-export STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false
-# For live chat, set GEMINI_API_KEY in your environment using your own key.
-python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell)**
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt -r experiment-requirements.txt
+```
+
+### 2. Enable live chat (recommended)
+
+Create your own Gemini Developer API key in [Google AI Studio](https://aistudio.google.com/apikey). Set it in the same terminal before launching the app. Replace the placeholder with your actual key; never commit or share the key.
+
+**macOS / Linux**
+
+```sh
+export GEMINI_API_KEY="YOUR_API_KEY"
+```
+
+**Windows (PowerShell)**
+
+```powershell
+$env:GEMINI_API_KEY = "YOUR_API_KEY"
+```
+
+The app uses Gemini 3.5 Flash-Lite with a 3.1 Flash-Lite fallback. Without a key, the sync buttons still work using local rules; model-based chat and planning require a key. Model availability and free-tier quotas depend on your Google API project.
+
+### 3. Choose a demo date (optional)
+
+To reproduce the sample inbox and the recorded demo, set the clock to December 4, 2026 at 9 AM Eastern before launching. For normal use with current deadlines, skip this step.
+
+**macOS / Linux**
+
+```sh
+export STUDENT_SECRETARY_TODAY=2026-12-04T09:00
+```
+
+**Windows (PowerShell)**
+
+```powershell
 $env:STUDENT_SECRETARY_TODAY = "2026-12-04T09:00"
-$env:PYDANTIC_AI_NO_BANNER = "1"
-$env:STREAMLIT_GLOBAL_DEVELOPMENT_MODE = "false"
-# For live chat, set GEMINI_API_KEY in your environment using your own key.
+```
+
+To return to the real New York date and time, run `unset STUDENT_SECRETARY_TODAY` on macOS/Linux or `Remove-Item Env:STUDENT_SECRETARY_TODAY -ErrorAction SilentlyContinue` in PowerShell, then restart the app.
+
+### 4. Start the app
+
+**macOS / Linux**
+
+```sh
+export PYDANTIC_AI_NO_BANNER=1
+export STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false
 python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
 ```
 
-Run the offline regression suite with `python -m unittest discover` from the project root.
-The demo date is fixed so the sample inbox and study plan can be replayed.
-Unset STUDENT_SECRETARY_TODAY to use the current time.
+**Windows (PowerShell)**
 
-Open [localhost:8730](http://127.0.0.1:8730), click **Sync sample inbox**, and
-ask **What is due this week?**, then **I have two hours on Saturday from 10:00.
-Make a study plan.** "Today" is the real date and time in New York. The sample
-inbox was written for December 4, 2026: to replay it, start the app with
-`$env:STUDENT_SECRETARY_TODAY = "2026-12-04"` (the date is fixed, the time of day
-stays real; `2026-12-04T09:00` fixes the time too).
+```powershell
+$env:PYDANTIC_AI_NO_BANNER = "1"
+$env:STREAMLIT_GLOBAL_DEVELOPMENT_MODE = "false"
+python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
+```
 
-The agent needs `GEMINI_API_KEY` from a Gemini Developer API free-tier project
-(Gemini 3.5 Flash-Lite, falling back to 3.1 Flash-Lite). Without a key the
-sync buttons still work (the app runs the tools itself with the rule
-extractor); chat says a key is needed. `STUDENT_SECRETARY_EXTRACT=rules` keeps
-email text away from the model entirely. Use synthetic data when testing.
+Open [localhost:8730](http://127.0.0.1:8730). For the fixed-date demo, click **Sync sample inbox**, ask **What is due this week?**, then **I have two hours on Saturday from 10:00. Make a study plan.** The sample inbox needs no Gmail login; use synthetic data when testing. For real mail, follow the Gmail setup below.
 
-Testing switch: `STUDENT_SECRETARY_MODEL=claude` with `ANTHROPIC_API_KEY` runs
-chat, the school-mail screen, and extraction on Claude Haiku 5.5 (paid) instead, so test runs do not use
-the Gemini free-tier quota. Unset it to go back to Gemini, the model the
-evaluation reports.
+For offline tests, run `python -m unittest discover` from the project root.
 
-Tasks persist in `.local/tasks.sqlite3`; set `STUDENT_SECRETARY_DB` to use a
-different file. Syncs are repeatable: emails already read are skipped, and a
-deleted task stays deleted.
+Optional development settings:
+- `STUDENT_SECRETARY_EXTRACT=rules` makes email screening and extraction use local rules; model-based chat remains separate and can still receive retrieved task information.
+- `STUDENT_SECRETARY_MODEL=claude` with `ANTHROPIC_API_KEY` switches chat, screening and extraction to Claude Haiku 5.5 (paid). Unset the model setting to return to Gemini.
+- `STUDENT_SECRETARY_DB` selects a separate SQLite database file. The default is `.local/tasks.sqlite3`.
 
 ### Gmail sign-in on a new computer
 
@@ -272,8 +303,8 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
   `retrieve_context → build_plan`), arguments, the final database (the agent
   never confirms a plan), the clarifying question, that reply dates come from
   saved data, and that the student got an answer. In the recorded live run (2026-12-06) 51 of
-  52 trials passed and every trial without a provider error passed; the one
-  failure was a sync the free tier stopped mid-turn, which the app finished. Results are in `evaluation/agent_results.json`
+  52 trials passed; the recorded failure was a chat sync whose agent tool
+  trajectory stopped early. The app finished the sync. Results are in `evaluation/agent_results.json`
   and the design document. This run predates the final chat deletion and estimate-editing changes.
 - **Offline tests**: scripted models and a fake Gmail session; every scenario
   in proposal section 6 is in `tests/test_proposal_criteria.py`.
@@ -293,7 +324,85 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
   (design document section 4.6), the Activity panel as the trace, and graders
   over trajectories and final state.
 
-## Original tool-calling probe
+## Gmail behavior and privacy
+
+### Gmail sign-in
+
+Each student signs in with their own Google account. When signed out, the Gmail card shows **Sign in with Google**. After signing in, it shows the account address, **Sync Gmail**, **Read from a date**, and **Sign out**. Gmail access is read-only; the app cannot send, change, or delete mail. The access token is held in memory for the session (typically about an hour). Sign-out clears the local credentials and attempts to revoke the token with Google.
+
+**Local storage and account separation.** The app saves task records, supporting email excerpts, source links, email subjects and processing history, study preferences, plans, and activity logs in SQLite. Signing out does not remove these records. This is a single-user local app: switching Google accounts does not isolate previously saved tasks and plans. Use a separate database for each user or for demo data by setting `STUDENT_SECRETARY_DB` before launching (for example, `.local/demo.sqlite3`). Keep `.local/` private and do not share its database.
+
+**Syncing new mail.** Every sign-in automatically reads the last 7 days,
+regardless of when the student last signed in or synced, without asking first.
+Emails already processed are skipped (their bodies are not downloaded again).
+Unfinished tasks remain in To do; completed tasks stay completed and are not re-added.
+**Read from a date** still lets the student choose a start date within the last
+60 days. Each check lists every new email with its result: new task, date
+updated, already saved, or **No deadline found** with a link to open the email,
+so a missed deadline is visible instead of silent. A sync reads at most 20 new
+emails, even if the model lists mail more than once. If more match, click
+**Sync Gmail** again to continue the same range, including a manually selected
+date. A new sign-in always starts from the last 7 days again.
+
+**Which emails are read.** Teachers' and the school's emails arrive mixed with
+personal mail, with no fixed subject or sender, so the search reads the whole
+inbox except Gmail's Promotions and Social tabs:
+`in:inbox -category:promotions -category:social`. A screening step classifies each new email from its sender, subject, and up to the first 300 characters of its body. **With a model enabled, these fields may be sent to the configured model provider even for personal emails.** Emails classified as school-related (including uncertain cases) can then be sent to the extractor, which receives up to 4,000 body characters. Mail classified as personal is marked **Not school mail** and excluded from task extraction and the planning agent. Local rules are used when no model is configured, `STUDENT_SECRETARY_EXTRACT=rules` is set, or the model fails. Rules mode keeps screening and extraction local, but subsequent model-based chat can still receive saved task information. Narrow the Gmail search before signing in if you want to limit which messages are read.
+To narrow the search set `STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
+
+| Search                                                         | Reads                                         |
+| -------------------------------------------------------------- | --------------------------------------------- |
+| `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms     |
+| `label:Courses`                                                | Mail the student has labeled Courses in Gmail |
+
+The current search is shown under the Gmail buttons. An email that arrives right at
+the boundary of a check may not be searchable yet and can be missed (no overlap
+is read).
+
+For the one-time OAuth client configuration, see
+[Gmail sign-in on a new computer](#gmail-sign-in-on-a-new-computer) above.
+The app checks for the client file on each sign-in click, so adding it at the
+default location does not require a restart. A public release would need to satisfy Google’s OAuth verification and restricted-scope requirements, including a security assessment where applicable. The project stays in Testing with listed users.
+
+The sign-in runs on the computer that runs the app (`127.0.0.1`), which fits
+this local demo. A hosted deployment would need a Web OAuth client and redirect
+URL instead.
+
+### Gmail sync
+
+A sync runs the agent's tools over the inbox messages that match the search.
+`list_gmail_messages` gives the agent ids, subjects, and links;
+`extract_action_items` reads each body inside the tool, where Gemini proposes
+tasks with an evidence sentence and code keeps only those whose evidence is in
+the email and whose date matches it (the rule extractor in
+`secretary/processing/email_parser.py` takes over if the model fails). One
+email can add several tasks. Each task keeps a category, the excerpt, the link
+the email gives, and a link to the original email. Deadlines in other time
+zones are converted to Eastern time. A date the model worked out from wording,
+or a payment link that is missing or looks unsafe, adds a review note in the task menu. Unsafe links are shown as text rather than buttons. Repeated notices make one task, and a "moved to" notice
+updates the saved deadline. Payments and appointments get no study block.
+
+`tests/test_gmail_source.py` covers parsing, the query, re-import, and
+cross-source duplicates with a fake Gmail session. `tests/test_gmail_signin.py`
+covers where the OAuth client is found and drives the page itself: sign-in is
+always offered, missing setup shows instructions, sign-in shows the account,
+sign-out revokes the token, and an expired session asks to sign in again.
+
+### Change a task’s estimated time in chat
+
+Say `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
+An increment starts from the task’s current effective estimate (your estimate, learned time, or default).
+If several tasks match, reply with the listed number, course, or full task name; the requested increment is retained.
+`Cancel` / `取消` cancels a pending selection. The result reports the old and new estimate.
+
+This edits the existing estimate field only: actual time, deadlines and confirmed sessions are preserved.
+A subsequent study plan uses the new duration and still requires approval. Estimates must total 5–1,440 minutes.
+
+## Early experiments
+
+These development probes are kept here for reference. They are optional and are not needed to run the app. Run their commands from the repository root.
+
+### Original tool-calling probe
 
 This experiment checks whether Pydantic AI can take a student's chat question,
 execute a task lookup, and use the returned data in its answer. The fixture has
@@ -322,7 +431,7 @@ while excluding next week's task. The live probe allows up to two model requests
 The original probe uses synthetic in-memory data so it can run independently
 of the app.
 
-## Observed live run
+### Observed live run
 
 On December 4, 2026, Gemini 3.5 Flash-Lite on the Gemini Developer API free tier
 passed the probe in `llmagent` (Python 3.11.16). It requested
@@ -330,7 +439,7 @@ passed the probe in `llmagent` (Python 3.11.16). It requested
 Set, due 2026-12-06. The final answer included that task and date and excluded
 the following week's reading.
 
-## Gmail and deadline interaction experiments
+### Gmail and deadline interaction experiments
 
 Install the additional dependencies in a separate checkout directory.
 
@@ -340,14 +449,14 @@ conda run -n llmagent env PYTHONPATH=.experiment-deps \
   python -m unittest -v tests.test_date_interaction tests.test_gmail_probe
 ```
 
-### Gmail
+#### Gmail
 
 A self-addressed synthetic email, **Student Secretary Test - Homework 3**, was
 sent and read back through the existing Gmail connector. The message ID,
 subject, and body matched. A dedicated Google Cloud test project has Gmail API
 enabled and a Desktop OAuth client. In this early probe, the standalone Python flow reached Google's
 unverified test-app screen and was canceled before any mailbox access was granted. The Python Gmail
-API calls have a fixture test. The current app sign-in implementation is described below.
+API calls have a fixture test. See the [current Gmail setup guide](#gmail-sign-in-on-a-new-computer).
 
 To run the direct test, keep a Desktop OAuth client JSON outside this repo.
 If using another inbox, send the sample in `secretary/sources/sample_inbox.py` to that inbox from
@@ -359,83 +468,7 @@ conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
   python -m experiments.gmail_probe /path/to/desktop-oauth-client.json
 ```
 
-### Gmail sign-in
-
-Every student signs in with their own Google account. The Gmail bar under the
-title always shows **Sign in with Google**. Signing in opens Google's page in
-the browser, then the bar shows the signed-in address with **Sync Gmail**,
-**Read from a date**, and **Sign out**. Access is `gmail.readonly`: the app can read mail, never send,
-change, or delete it. The token stays in memory for the browser session (about
-an hour) and is revoked with Google on **Sign out**. Nothing is written to disk.
-
-**Syncing new mail.** Every sign-in automatically reads the last 7 days,
-regardless of when the student last signed in or synced, without asking first.
-Emails already processed are skipped (their bodies are not downloaded again).
-Unfinished tasks remain in To do; completed tasks stay completed and are not re-added.
-**Read from a date** still lets the student choose a start date within the last
-60 days. Each check lists every new email with its result: new task, date
-updated, already saved, or **No deadline found** with a link to open the email,
-so a missed deadline is visible instead of silent. A sync reads at most 20 new
-emails, even if the model lists mail more than once. If more match, click
-**Sync Gmail** again to continue the same range, including a manually selected
-date. A new sign-in always starts from the last 7 days again.
-
-**Which emails are read.** Teachers' and the school's emails arrive mixed with
-personal mail, with no fixed subject or sender, so the search reads the whole
-inbox except Gmail's Promotions and Social tabs:
-`in:inbox -category:promotions -category:social`. A screen then sorts each new
-email from its sender, subject, and first 300 characters
-(`processing/email_screen.py`): Gemini decides, or rules (a `.edu` or course
-platform sender, course words) when there is no key, extraction is set to
-`rules`, or the model fails. Personal mail stops there: it is listed as
-**Not school mail**, recorded as read, and its body never reaches the extractor
-nor its subject the planning agent. When unsure the screen keeps the email, so
-a misjudged email shows up as **No deadline found** rather than vanishing.
-To narrow the search set `STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
-
-| Search                                                         | Reads                                         |
-| -------------------------------------------------------------- | --------------------------------------------- |
-| `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms     |
-| `label:Courses`                                                | Mail the student has labeled Courses in Gmail |
-
-The current search is shown under the Gmail buttons. An email that arrives right at
-the boundary of a check may not be searchable yet and can be missed (no overlap
-is read).
-
-For the one-time OAuth client configuration, see
-[Gmail sign-in on a new computer](#gmail-sign-in-on-a-new-computer) above.
-The app checks for the client file on each sign-in click, so adding it at the
-default location does not require a restart. Opening sign-in to any Gmail user would require Google's app
-verification, and `gmail.readonly` is a restricted scope that also needs a
-security assessment, so the project stays in Testing with listed users.
-
-The sign-in runs on the computer that runs the app (`127.0.0.1`), which fits
-this local demo. A hosted deployment would need a Web OAuth client and redirect
-URL instead.
-
-### Gmail sync
-
-A sync runs the agent's tools over the inbox messages that match the search.
-`list_gmail_messages` gives the agent ids, subjects, and links;
-`extract_action_items` reads each body inside the tool, where Gemini proposes
-tasks with an evidence sentence and code keeps only those whose evidence is in
-the email and whose date matches it (the rule extractor in
-`secretary/processing/email_parser.py` takes over if the model fails). One
-email can add several tasks. Each task keeps a category, the excerpt, the link
-the email gives, and a link to the original email. Deadlines in other time
-zones are converted to Eastern time. A date the model worked out from wording,
-or a payment link that is missing or looks unsafe, adds an orange **Check**
-badge and a line in the reminder banner, and an unsafe link is shown as text,
-never as a button. Repeated notices make one task, and a "moved to" notice
-updates the saved deadline. Payments and appointments get no study block.
-
-`tests/test_gmail_source.py` covers parsing, the query, re-import, and
-cross-source duplicates with a fake Gmail session. `tests/test_gmail_signin.py`
-covers where the OAuth client is found and drives the page itself: sign-in is
-always offered, missing setup shows instructions, sign-in shows the account,
-sign-out revokes the token, and an expired session asks to sign in again.
-
-### Deadline clarification
+#### Deadline clarification
 
 ```sh
 conda run --no-capture-output -n llmagent env PYTHONPATH=.experiment-deps \
@@ -453,16 +486,6 @@ Streamlit AppTest.
 For batch import, the review queue keeps clear tasks visible while the student
 checks the ambiguous one. This is a prototype recommendation based on the two
 flows and has not been evaluated with students.
-
-### Change a task’s estimated time in chat
-
-Say `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
-An increment starts from the task’s current effective estimate (your estimate, learned time, or default).
-If several tasks match, reply with the listed number, course, or full task name; the requested increment is retained.
-`Cancel` / `取消` cancels a pending selection. The result reports the old and new estimate.
-
-This edits the existing estimate field only: actual time, deadlines and confirmed sessions are preserved.
-A subsequent study plan uses the new duration and still requires approval. Estimates must total 5–1,440 minutes.
 
 ## Credits
 
