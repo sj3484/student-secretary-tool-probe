@@ -10,9 +10,7 @@ for the student's **Approve plan** or **Reject**. The
 dashboard shows the chat, daily/weekly/monthly views, task estimates, and an
 activity panel with every tool call.
 
-The design document, with the system flow diagram, threat model, evaluation,
-and transcripts, is [docs/DESIGN.md](docs/DESIGN.md). The demo script is
-[docs/DEMO.md](docs/DEMO.md).
+The design document is submitted separately as Student Secretary Design.pdf.
 
 ## The workflow
 
@@ -30,13 +28,13 @@ flowchart LR
     B --> Q2(["Missing time budget: ask the student"])
 ```
 
-| Tool | What it does |
-| --- | --- |
-| `list_gmail_messages(query, limit)` | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it runs only for a positive request to check or sync email; negated requests, how-to questions, and ordinary statements return `not_requested`. |
-| `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words. |
-| `upsert_task(candidate_id)` | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan. |
-| `retrieve_context(task_id, period)` | Saved tasks for a period (or one task with similar ones and estimate), finished-task history, preferences, plan state, and conflicts. |
-| `build_plan(horizon, availability)` | A multi-day plan (today, any weekday, several days such as "Tuesday and Thursday" or "Monday to Wednesday", the weekend, weekdays, the next 7 days, next week, or a date; the next 7 days when no day is named), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
+| Tool                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_gmail_messages(query, limit)`     | Lists new authorized emails (Gmail, or the sample inbox): id, subject, link. Bodies stay inside the tool. In chat it runs only for a positive request to check or sync email; negated requests, how-to questions, and ordinary statements return `not_requested`.                                                                                                                                               |
+| `extract_action_items(text, source_id)` | For an email: Gemini proposes tasks with an evidence sentence and code checks each against the email; the rule extractor takes over if the model fails. For a task typed in chat: only on an explicit add request, with a date from the student's own words.                                                                                                                                                    |
+| `upsert_task(candidate_id)`             | Saves a candidate from this turn: merges duplicates ("HW 3" = "Homework 3"), applies "moved to" updates, asks for a missing date, and reports any conflict with a confirmed plan.                                                                                                                                                                                                                               |
+| `retrieve_context(task_id, period)`     | Saved tasks for a period (or one task with similar ones and estimate), finished-task history, preferences, plan state, and conflicts.                                                                                                                                                                                                                                                                           |
+| `build_plan(horizon, availability)`     | A multi-day plan (today, any weekday, several days such as "Tuesday and Thursday" or "Monday to Wednesday", the weekend, weekdays, the next 7 days, next week, or a date; the next 7 days when no day is named), never after a due date, around protected times; or a revision that explains the conflict. Needs a successful task-list lookup via `retrieve_context` and a time budget in the student's words. |
 
 A turn ends when a draft waits for approval, or when the agent asks one
 clarifying question. **Sync Gmail** runs the tools in order and uses the model
@@ -52,14 +50,14 @@ following week.
 The code in `secretary/` follows the data from outside the app to the screen.
 Each layer imports only from the layers before it.
 
-| Layer | Folder | What it does | Main files |
-| --- | --- | --- | --- |
-| ① Get data | `secretary/sources/` | Fetch raw data. No parsing, no database. | `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails) |
-| ② Process data | `secretary/processing/` | Turn raw text into task records. | `llm_extractor.py` (model extraction with evidence checks), `email_parser.py` (rules), `dates.py`, `dedupe.py` |
-| ③ Store data | `secretary/storage/` | The only code that writes SQLite: tasks, plans with snapshots, preferences, corrections, seen emails, activity. | `task_store.py` |
-| ④ Agent | `secretary/agent/` | The five tools, the agent loop, the scheduler, and output checks. | `tools.py`, `secretary_agent.py`, `planner.py`, `guardrails.py` |
-| ⑤ UI | `secretary/ui/` | Streamlit: chat with approval bar; Tasks, Calendar (Day/Week/Month), Plan, and Activity tabs. | `app.py` |
-| Glue | `secretary/pipeline.py`, `secretary/config.py` | Merge-and-save, sample inbox import, sync window; settings. | |
+| Layer          | Folder                                         | What it does                                                                                                    | Main files                                                                                                     |
+| -------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| ① Get data     | `secretary/sources/`                           | Fetch raw data. No parsing, no database.                                                                        | `gmail.py` (read-only OAuth), `sample_inbox.py` (synthetic emails)                                             |
+| ② Process data | `secretary/processing/`                        | Turn raw text into task records.                                                                                | `llm_extractor.py` (model extraction with evidence checks), `email_parser.py` (rules), `dates.py`, `dedupe.py` |
+| ③ Store data   | `secretary/storage/`                           | The only code that writes SQLite: tasks, plans with snapshots, preferences, corrections, seen emails, activity. | `task_store.py`                                                                                                |
+| ④ Agent        | `secretary/agent/`                             | The five tools, the agent loop, the scheduler, and output checks.                                               | `tools.py`, `secretary_agent.py`, `planner.py`, `guardrails.py`                                                |
+| ⑤ UI           | `secretary/ui/`                                | Streamlit: chat with approval bar; Tasks, Calendar (Day/Week/Month), Plan, and Activity tabs.                   | `app.py`                                                                                                       |
+| Glue           | `secretary/pipeline.py`, `secretary/config.py` | Merge-and-save, sample inbox import, sync window; settings.                                                     |                                                                                                                |
 
 ```text
 app.py          Launcher: python -m streamlit run app.py  →  secretary/ui/app.py
@@ -67,7 +65,6 @@ evaluate.py     Extraction benchmark, offline tests (--tests), live agent eval (
 evaluation/     Benchmark data, agent cases, saved results, transcripts
 experiments/    Early probes kept as design evidence (not used by the app)
 tests/          Offline unittest suite
-docs/           Design document and demo script
 .streamlit/     Streamlit theme
 ```
 
@@ -170,15 +167,15 @@ deleted task stays deleted.
 The planner's defaults; the first four can be changed under **Study
 preferences** in the Plan tab, the rest are in `secretary/config.py`.
 
-| Default | Value |
-| --- | --- |
-| Most study time in one day | 8 hours; a longer request is capped and the reply says so |
-| Shortest session | 30 minutes |
-| Time per task | The student's estimate; else the median time of at least two finished tasks of that category; else 1 hour |
-| Protected times | None until the student adds some (for example lunch 12:00–13:00 every day) |
-| Start time when none is given | 14:00 |
-| "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00 |
-| Task with no due date | Listed as not scheduled |
+| Default                                   | Value                                                                                                     |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Most study time in one day                | 8 hours; a longer request is capped and the reply says so                                                 |
+| Shortest session                          | 30 minutes                                                                                                |
+| Time per task                             | The student's estimate; else the median time of at least two finished tasks of that category; else 1 hour |
+| Protected times                           | None until the student adds some (for example lunch 12:00–13:00 every day)                                |
+| Start time when none is given             | 14:00                                                                                                     |
+| "All day" / afternoon / morning / evening | 8 h from 09:00 / 4 h from 13:00 / 3 h from 09:00 / 3 h from 18:00                                         |
+| Task with no due date                     | Listed as not scheduled                                                                                   |
 
 Each task's menu shows the supporting excerpt, the review reason, a link to its
 source (the original email), a date editor, **Time**, **Save correction** (later extractions of
@@ -327,10 +324,10 @@ nor its subject the planning agent. When unsure the screen keeps the email, so
 a misjudged email shows up as **No deadline found** rather than vanishing.
 To narrow the search set `STUDENT_SECRETARY_GMAIL_QUERY` before starting the app, for example:
 
-| Search | Reads |
-| --- | --- |
-| `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms |
-| `label:Courses` | Mail the student has labeled Courses in Gmail |
+| Search                                                         | Reads                                         |
+| -------------------------------------------------------------- | --------------------------------------------- |
+| `in:inbox from:(columbia.edu OR edstem.org OR gradescope.com)` | Mail from the school and course platforms     |
+| `label:Courses`                                                | Mail the student has labeled Courses in Gmail |
 
 The current search is shown under the Gmail buttons. An email that arrives right at
 the boundary of a check may not be searchable yet and can be missed (no overlap
@@ -400,7 +397,7 @@ flows and has not been evaluated with students.
 
 ### Change a task’s estimated time in chat
 
-Say `HW3加多半个小时`, `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
+Say `Add 30 minutes to COMS 4995 HW3`, or `Set the estimate for HW3 to 2 hours`.
 An increment starts from the task’s current effective estimate (your estimate, learned time, or default).
 If several tasks match, reply with the listed number, course, or full task name; the requested increment is retained.
 `Cancel` / `取消` cancels a pending selection. The result reports the old and new estimate.

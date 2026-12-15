@@ -10,3 +10,4 @@ token*.json
 output/
 .venv/
 .venv-mac/
+.DS_Store
