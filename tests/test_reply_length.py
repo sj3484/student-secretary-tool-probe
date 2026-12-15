@@ -1,4 +1,4 @@
-"""Replies stay relevant, review notes stay stable, and secondary plan lists stay collapsed."""
+"""Replies answer only what was asked, review notes stay tidy, and long plan details stay collapsed."""
 import os
 import unittest
 from pathlib import Path

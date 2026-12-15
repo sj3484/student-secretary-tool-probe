@@ -1,3 +1,5 @@
+"""Checks that must hold before a release: benchmark targets, memory of finished tasks, and no writes
+without approval."""
 import unittest
 from datetime import date
 from pathlib import Path

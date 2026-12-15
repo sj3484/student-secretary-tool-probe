@@ -1,5 +1,5 @@
-"""Follow-ups from the #36/#37 review: the approve button names every day it changes, and chat answers keep
-tasks that wait under Needs details apart, as the Tasks panel does."""
+"""The approve button names every day a draft changes, and chat lists tasks waiting under Needs details
+apart, as the Tasks panel does."""
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory

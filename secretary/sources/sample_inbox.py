@@ -5,7 +5,7 @@ from datetime import timedelta
 from secretary.config import current_date
 
 # Due dates follow "today", so a demo on any day has upcoming deadlines (2026-12-06 and 2026-12-09 when
-# today is pinned to 2026-12-04, as in the tests). From PR #29.
+# today is pinned to 2026-12-04, as in the tests).
 ALGEBRA_DUE = (current_date() + timedelta(days=2)).isoformat()
 READING_DUE = (current_date() + timedelta(days=5)).isoformat()
 

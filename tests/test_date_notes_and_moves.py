@@ -1,5 +1,5 @@
-"""Small fixes from the 2026-12-12 review: Save date clears a whole note, a move names every source day,
-and a time that does not exist is refused instead of ignored."""
+"""Save date clears a whole date note, a move names every day it clears, and a time that does not
+exist is refused instead of ignored."""
 import os
 import unittest
 from pathlib import Path

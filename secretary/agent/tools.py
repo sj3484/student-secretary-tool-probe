@@ -120,7 +120,7 @@ def planning_requested(message: str) -> bool:
     """Recognize an instruction to plan, rather than a plan question or a time statement."""
     if planning_declined(message):
         return False
-    # Other ways to ask ("give me a study plan", "let's plan Saturday", "study plan: 2 hours tonight") from PR #29.
+    # Other ways to ask ("give me a study plan", "let's plan Saturday", "study plan: 2 hours tonight").
     action = (r"(?:(?:help\s+me\s+)?(?:plan|schedule|replan|reschedule)\b|"
               r"(?:help\s+me\s+)?(?:make|build|create|draft|revise|update|adjust|redo|prepare|generate|give\s+me|get\s+me|"
               r"set\s+up|put\s+together|lay\s+out|map\s+out|organi[sz]e)\b"
@@ -451,7 +451,7 @@ class Workflow:
             self.ask_due_date(asked)
             return {"status": "past_date", "title": shown, "asked": asked, "due": record["due"]}
         if record["due"] is not None and record["due"] > a_year_from_today().isoformat():
-            # "Dec 9, 2028" is a typo more often than a deadline: ask again, save nothing (PR #29).
+            # "Dec 9, 2028" is a typo more often than a deadline: ask again, save nothing.
             self.ask_due_date(asked)
             return {"status": "too_far", "title": shown, "asked": asked, "due": record["due"]}
         same = self.same_task(record)
@@ -806,7 +806,6 @@ DATE_WORDS = "|".join(f"(?:{p})" for p in (ISO_DATE, MONTH_DATE, SLASH_DATE, SHO
 
 
 # Vague or relative "when" words a student puts after a task's name ("due soon", "in two weeks", "at 11:59pm").
-# From PR #29.
 VAGUE_WHEN = (r"(?:(?:due|by|on|for|in|at)\s+)?(?:soon(?:ish)?|sometime(?:\s+(?:soon|this\s+week|next\s+week))?|whenever|"
               r"later|today|tonight|tomorrow|yesterday|(?:this|next)\s+week|(?:the\s+)?end\s+of\s+(?:the\s+)?(?:month|week|semester)|"
               r"in\s+(?:a|one|two|three|four|\d+)\s+(?:days?|weeks?)|\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s+[a-z]{2,4})?)")

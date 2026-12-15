@@ -1,5 +1,5 @@
-"""Chat gaps found in team testing on 2026-12-07: relative due dates, tasks added without a date,
-and requests chat cannot carry out (delete, rename, move, mark done)."""
+"""Relative due dates in chat, tasks added without a date, and edits that chat leaves to the Tasks
+panel (delete, rename, move, mark done)."""
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory

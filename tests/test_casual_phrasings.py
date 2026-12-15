@@ -1,6 +1,6 @@
-"""Edge phrasings ported from Wenyeezy's PR #29 (the 2026-12-07 cross-validation, where Claude, Gemini, and
-Grok wrote test messages), adapted to this branch: a passed date is "past_date" and a date more than a
-year ahead is "too_far". Today is pinned to Friday 2026-12-04 by tests/__init__.py."""
+"""How students actually write: casual add requests, bare or claimed approvals, other ways to ask for a
+plan, and dates such as "last Friday" or more than a year ahead. Today is pinned to Friday 2026-12-04
+by tests/__init__.py."""
 
 import unittest
 from datetime import date
@@ -45,7 +45,7 @@ class EdgePhrasingTest(unittest.TestCase):
         self.assertEqual(str(explicit_due_date("due last Monday")), "2026-11-30")
 
     def test_last_weekday_is_refused_not_saved_as_this_week(self):
-        # Grok: "due last Friday" was saved as the coming Friday.
+        # "due last Friday" once was saved as the coming Friday.
         turn = run_turn("please add the assignment due last Friday", self.database, model=adds("the assignment"))
         self.assertEqual(turn.outcomes[0]["status"], "past_date")
         self.assertEqual(list_tasks(self.database), [])
@@ -87,7 +87,7 @@ class EdgePhrasingTest(unittest.TestCase):
         self.assertEqual([t["due"] for t in list_tasks(self.database)], ["2026-12-11"])  # the title is data
         self.assertIsNone(latest_plan(self.database))
 
-    def test_grok_review_answers(self):
+    def test_past_dates_overdue_questions_and_no_fit(self):
         # "for yesterday" was asked about instead of refused, "is X still overdue?" got a bare list, and
         # "No tasks fit" gave no way forward.
         turn = run_turn("put the review on the list for yesterday", self.database, model=adds("the review"))
