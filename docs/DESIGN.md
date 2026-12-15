@@ -508,7 +508,13 @@ is saved and the reason is shown. Each hand edit is logged in Activity.
 move one block to another day), and the student knows which one fits; the
 confirmed plan therefore changes only through the student's own edit. The
 rules read "12 to 2", "12pm-2pm", "between 11 and 1pm", "noon to 1:30", and
-"tmr"; a bare hour from 1 to 7 is read as afternoon.
+"tmr"; a bare hour from 1 to 7 is read as afternoon, while a 24-hour time
+("08:00", "14:00") is taken as written. A span that cannot be one stretch of
+one day ("14:00 to 13:00", "18:00 to 08:00", "10pm to 2am", "12:00 to 12:00")
+is refused with the reason, and nothing is drafted; before this fix such a
+span was read as "busy all day" (a draft clearing the day) or shortened to
+two hours. A planning request is checked the same way, so "plan from 25:00"
+or "from 18:00 to 08:00" gets the reason instead of a guessed start time.
 
 **Safety first.** Before every other rule, a message about an emergency
 ("there's a fire", "I broke my leg") gets 911 and Columbia Public Safety
@@ -894,7 +900,7 @@ because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
 The offline unittest suite (`python -m unittest discover`) runs with scripted models
-(Pydantic AI `FunctionModel`) and a fake Gmail session, with no network. The December 14 submission ZIP was extracted into a separate directory and all 483 tests passed in 11.4 seconds (Python 3.13).
+(Pydantic AI `FunctionModel`) and a fake Gmail session, with no network. The December 14 submission ZIP was extracted into a separate directory and all 487 tests passed in 11.9 seconds (Python 3.14).
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
 updates, time-zone conversion, missing and suspicious payment links, payments

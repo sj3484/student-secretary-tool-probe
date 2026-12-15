@@ -41,7 +41,7 @@ from secretary.agent.guardrails import (
     explicit_due_date,
     task_creation_requested,
 )
-from secretary.agent.plan_changes import apply_change
+from secretary.agent.plan_changes import apply_change, time_problem
 from secretary.agent.planner import (
     DEFAULT_HORIZON,
     day_budgets,
@@ -736,7 +736,11 @@ class Workflow:
             if budget is None and words and normalize(words) in normalize(self.message):
                 budget = parse_availability(words)
             per_day = day_budgets(self.message)  # "Saturday for 2 hours and Sunday for 4 hours"
-            if per_day:
+            problem = time_problem(self.message)  # "from 18:00 to 08:00", "from 25:00": say so, never guess
+            if problem:
+                result = {"status": "invalid_availability", "reason": problem}
+                args = f"{horizon}, {availability or self.message!r}"
+            elif per_day:
                 result = make_plan(self.database, horizon, None, budgets=per_day)
                 args = ", ".join(f"{day.isoformat()} {minutes} min" for day, (minutes, _) in sorted(per_day.items()))
             elif budget is None and self.conflicts and requested is None:
@@ -758,7 +762,7 @@ class Workflow:
                     days = horizon_days(horizon)
                     self.clarify["horizon"] = days[0].isoformat() if days and len(days) == 1 else horizon
                 start, _, _ = read_clock(self.message.casefold())
-                if start is not None:
+                if start is not None and not problem:
                     self.clarify["start_time"] = f"{start // 60:02d}:{start % 60:02d}"
             if result["status"] == "draft":
                 summary = f"draft #{result['plan_id']} · {len(result['blocks'])} block(s) over {len({b.get('day', result['day']) for b in result['blocks']})} day(s) · waiting for approval"
