@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from secretary.agent.plan_changes import busy_span
+from secretary.agent.plan_changes import busy_span, time_problem
 from secretary.agent.planner import make_plan
 from secretary.agent.secretary_agent import run_turn
 from secretary.storage.task_store import confirmed_plans, edit_plan_block, import_records, latest_plan, resolve_plan
@@ -40,6 +40,35 @@ class BusyTimeTest(unittest.TestCase):
         self.assertEqual(busy_span("from 11 to 1pm"), ("11:00", "13:00"))
         self.assertEqual(busy_span("noon to 1:30"), ("12:00", "13:30"))
         self.assertIsNone(busy_span("busy for 2 hours"))
+
+    def test_busy_span_clock_edge_cases(self):
+        self.assertEqual(busy_span("from 01:30 to 03:00"), ("01:30", "03:00"))  # 24-hour times are taken as written
+        self.assertEqual(busy_span("from 1:30 to 3"), ("13:30", "15:00"))
+        self.assertEqual(busy_span("from 9 to 5"), ("09:00", "17:00"))
+        self.assertEqual(busy_span("from noon to midnight"), ("12:00", "23:59"))
+        self.assertEqual(busy_span("on 2026-12-05 from 12 to 2"), ("12:00", "14:00"))  # the date is not a time
+        self.assertIsNone(busy_span("I can't study 2 to 3 hours"))
+        for text in ("from 14:00 to 13:00", "from 18:00 to 08:00", "from 10pm to 2am", "from 12:00 to 12:00"):
+            self.assertIsInstance(busy_span(text), str, text)  # a reason, never a guessed span
+
+    def test_unusable_busy_span_changes_nothing(self):
+        before = self.blocks()
+        for text in ("I'm busy from 14:00 to 13:00 tomorrow", "I'm busy from 18:00 to 08:00 tomorrow",
+                     "I'm busy from 10pm to 2am tomorrow"):
+            turn = run_turn(text, self.database, model=None)
+            self.assertIn("doesn't work", turn.text, text)
+            self.assertEqual(self.blocks(), before)
+            self.assertEqual(latest_plan(self.database)["id"], self.plan_id)  # no "clear the day" draft
+
+    def test_second_busy_span_keeps_the_day(self):
+        turn = run_turn("I'm busy from 12 to 2 tomorrow and from 3 to 4", self.database, model=None)
+        self.assertIn("12:00–14:00, 15:00–16:00", turn.text)
+
+    def test_time_problem_for_planning_requests(self):
+        self.assertIn("ends before it starts", time_problem("plan study tomorrow from 18:00 to 08:00"))
+        self.assertIn("not a time of day", time_problem("plan 2 hours tomorrow from 25:00"))
+        for text in ("plan study tomorrow from 10:00 to 12:00", "plan 2 hours from 2pm", "plan study dec 5 to 7"):
+            self.assertIsNone(time_problem(text), text)
 
     def test_busy_hours_name_the_overlap_and_change_nothing(self):
         before = self.blocks()

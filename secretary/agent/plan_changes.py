@@ -46,45 +46,54 @@ CLAUSES = r"[.;!?\n]|,\s*(?:so|and|but|then)?\b|\b(?:and|so|but|then)\b"
 SENTENCE_END = re.compile(r"[.!?;\n](?=\s|$)")
 
 
-# A time span someone is busy: "12 to 2", "from 12pm-2pm", "between 1:30 and 3", "noon to 2".
-CLOCK = r"(noon|\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?"
-SPAN = re.compile(r"\b(?:from\s+|between\s+)?" + CLOCK + r"\s*(?:to|until|till|-|–|and)\s*" + CLOCK
-                  + r"(?!\s*(?:hours?|hrs?|h\b|min))", re.I)
+# A time span someone is busy: "12 to 2", "from 12pm-2pm", "between 1:30 and 3", "noon to 2", "9pm to midnight".
+CLOCK = r"(noon|midnight|\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?"
+SPAN = re.compile(r"(?<![\d/-])\b(?:from\s+|between\s+)?" + CLOCK + r"\s*(?:to|until|till|-|–|and)\s*" + CLOCK
+                  + r"(?![\d/-])(?!\s*(?:hours?|hrs?|h\b|min))", re.I)
 
 
-def span_hour(hour: str, minute: str | None, meridiem: str | None) -> int | None:
-    """Minutes after midnight. A bare hour is read as a waking hour: 8–11 morning, 12 noon, 1–7 afternoon."""
-    if hour.lower() == "noon":
-        return 12 * 60
+def span_hour(hour: str, minute: str | None, meridiem: str | None) -> tuple[int | None, bool]:
+    """(minutes after midnight, whether the hour was a guess). A bare hour is read as a waking hour:
+    8–11 morning, 12 noon, 1–7 afternoon; that guess can still move by 12 hours to end after the start.
+    A 24-hour time ("08:00", "14:00") or an am/pm time is taken as written."""
+    word = hour.lower()
+    if word in ("noon", "midnight"):
+        return (12 * 60 if word == "noon" else 24 * 60), False
     value, minutes = int(hour), int(minute or 0)
     if value > 23 or minutes > 59:
-        return None
+        return None, False
     if meridiem:
         if value > 12 or value == 0:
-            return None
-        value = value % 12 + (12 if meridiem.lower().startswith("p") else 0)
-    elif 1 <= value <= 7:
-        value += 12
-    return value * 60 + minutes
+            return None, False
+        return (value % 12 + (12 if meridiem.lower().startswith("p") else 0)) * 60 + minutes, False
+    if hour.startswith("0") or value >= 13 or value == 0 or (minute and len(hour) == 2):
+        return value * 60 + minutes, False  # 24-hour clock: "08:00", "14:00", "12:00", "10:30"
+    return (value + 12 if value <= 7 else value) * 60 + minutes, True
 
 
-def busy_span(text: str) -> tuple[str, str] | None:
-    """The (start, end) a clause says the student is busy, as HH:MM, or None."""
-    if not (match := SPAN.search(text)):
-        return None
-    h1, m1, p1, h2, m2, p2 = match.groups()
-    if p2 and not p1 and h1.lower() != "noon" and int(h1) <= 12:
-        # "11 to 1pm" is 11am; "1 to 3pm" is 1pm.
-        same = (int(h1) % 12) * 60 + int(m1 or 0) < (int(h2) % 12) * 60 + int(m2 or 0)
-        p1 = p2 if same else ("am" if p2.lower().startswith("p") else "pm")
-    start, end = span_hour(h1, m1, p1), span_hour(h2, m2, p2)
-    if start is None or end is None:
-        return None
-    if end <= start and end < 12 * 60:
-        end += 12 * 60
-    if end <= start or end > 24 * 60:
-        return None
-    return clock_text(start), clock_text(min(end, 24 * 60 - 1))
+def busy_span(text: str) -> tuple[str, str] | str | None:
+    """The (start, end) a clause says the student is busy, as HH:MM; a reason string when the span is
+    not a usable time of one day ("14:00 to 13:00", "10pm to 2am"); None when there is no span."""
+    for match in SPAN.finditer(text):
+        h1, m1, p1, h2, m2, p2 = match.groups()
+        if p2 and not p1 and h1.lower() not in ("noon", "midnight") and int(h1) <= 12 and not h1.startswith("0"):
+            # "11 to 1pm" is 11am; "1 to 3pm" is 1pm.
+            same = (int(h1) % 12) * 60 + int(m1 or 0) < (int(h2) % 12) * 60 + int(m2 or 0)
+            p1 = p2 if same else ("am" if p2.lower().startswith("p") else "pm")
+        (start, _), (end, guessed) = span_hour(h1, m1, p1), span_hour(h2, m2, p2)
+        if start is None or end is None:
+            return None  # BAD_CLOCK names the impossible time.
+        start %= 24 * 60  # "midnight to 2" starts at 00:00
+        if end <= start and guessed and end + 12 * 60 > start:
+            end += 12 * 60  # "11 to 1": 11:00–13:00
+        shown = f"{clock_text(start)} to {clock_text(end % (24 * 60))}"
+        if end == start:
+            return f"{shown} starts and ends at the same time; give a span like 12:00 to 14:00."
+        if end < start:
+            return (f"{shown} ends before it starts or runs past midnight; give a span within one day, "
+                    "like 12:00 to 14:00, and name each day separately.")
+        return clock_text(start), clock_text(min(end, 24 * 60 - 1))
+    return None
 
 
 def clock_text(minute: int | None) -> str | None:
@@ -141,6 +150,20 @@ def scheduled(database) -> dict[str, tuple[int, str]]:
 BAD_CLOCK = re.compile(r"\b(?:(?:2[4-9]|[3-9]\d):\d{2}|\d{1,2}:[6-9]\d|(?:1[3-9]|2\d)\s*(?:am|pm))\b", re.I)
 
 
+def time_problem(text: str) -> str | None:
+    """Why the times in a message cannot be used ("25:00", "14:00 to 13:00", "10pm to 2am"), or None.
+    Only ranges with a written clock time (a colon, am/pm, noon or midnight) are checked, so a date range
+    such as "Dec 5 to 7" is never read as a time."""
+    if bad := BAD_CLOCK.search(text):
+        return f"{bad[0]} is not a time of day; give a time like 15:00 or 3pm."
+    for match in SPAN.finditer(text):
+        h1, m1, p1, h2, m2, p2 = match.groups()
+        if m1 or p1 or m2 or p2 or {h1.lower(), h2.lower()} & {"noon", "midnight"}:
+            if isinstance(span := busy_span(match[0]), str):
+                return span
+    return None
+
+
 def change_request(message: str) -> dict | None:
     """Read a change to study days from the student's words, or None.
 
@@ -158,17 +181,25 @@ def change_request(message: str) -> dict | None:
             # The move and its new time are read here; the source days are only ever cleared.
             new_time, end = move_time(text, move, move_to)
             rest = f"{text[:move.start()]} . {text[end:]}"
+    bad_span, busy_days = None, []
     for clause in re.split(CLAUSES, rest, flags=re.I):
         if not clause or not clause.strip():
             continue
         days = named_days(clause)
+        # "busy from 12 to 2 tomorrow and from 3 to 4": a span after a busy clause keeps its day.
+        span = busy_span(clause) if CLEAR.search(clause) or (busy_days and not days) else None
+        days = days or (busy_days if span else [])
         if not days:
             continue
-        span = busy_span(clause) if CLEAR.search(clause) else None
+        if isinstance(span, str) and not move_to:
+            bad_span = bad_span or span  # Never read an unusable span as "busy all day".
+            continue
         if span and not move_to:
             for day in days:
                 busy.setdefault(day, []).append(span)
+            busy_days = days
             continue
+        busy_days = []
         budget = parse_availability(clause)
         start, _, _ = read_clock(clause.casefold())
         if budget is not None or (start is not None and CHANGE.search(clause)):
@@ -178,13 +209,14 @@ def change_request(message: str) -> dict | None:
                 budgets[day] = (minutes, begin)
         elif CLEAR.search(clause) and not move_to:
             clear += [day for day in days if day not in clear]
-    if not clear and not budgets and not busy:
+    if not clear and not budgets and not busy and not bad_span:
         return None
     if budgets and not clear and not CHANGE.search(text):
         return None  # "Plan Saturday 3 hours" is an ordinary plan request.
     bad = BAD_CLOCK.search(text)
     return {"clear": clear, "budgets": budgets, "busy": busy, "move_to": move_to, "move_time": new_time,
-            "explicit": bool(EXPLICIT_CLEAR.search(text)), "bad_time": bad[0] if bad else None}
+            "explicit": bool(EXPLICIT_CLEAR.search(text)), "bad_time": bad[0] if bad else None,
+            "bad_span": bad_span}
 
 
 def apply_change(database, request: dict) -> dict | None:
@@ -193,6 +225,8 @@ def apply_change(database, request: dict) -> dict | None:
     sessions = scheduled(database)
     if request.get("bad_time"):
         return invalid(f"{request['bad_time']} is not a time of day; give a start like 15:00 or 3pm.")
+    if request.get("bad_span"):
+        return invalid(request["bad_span"])
     if request.get("busy") and not request["clear"] and not request["budgets"] and request["move_to"] is None:
         return busy_reply(database, request["busy"])
     clear = [day for day in request["clear"] if day.isoformat() in sessions]
