@@ -78,7 +78,7 @@ st.html(
     <style>
       /* Warm paper, ink, and five quiet accents; system type; soft cards. */
       :root { --ss-page: #F6F3EC; --ss-card: #FBFAF7; --ss-raised: #FFFDF9; --ss-fill: #EEE9DF;
-        --ss-ink: #2F2A24; --ss-soft: #4F483F; --ss-muted: #6D665D; --ss-faint: #948B7E;
+        --ss-ink: #2F2A24; --ss-soft: #4F483F; --ss-muted: #6D665D; --ss-faint: #756C60;
         --ss-line: rgb(47 42 36 / 0.12); --ss-line-2: rgb(47 42 36 / 0.07);
         --ss-jade: #2E6A53; --ss-slate: #4A6585; --ss-plum: #7B5A80; --ss-brass: #B0863F; --ss-clay: #A54E3B;
         --ss-brand: var(--ss-slate); --ss-brand-soft: #E9EEF4; --ss-brand-ink: #37506E;
@@ -113,6 +113,7 @@ st.html(
 
       /* Stats: a round coloured icon, the count beside it, and a plain label underneath. */
       .ss-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; }
+      @media (max-width: 640px) { .ss-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       .ss-stat { background: var(--ss-card); border-radius: 18px; padding: 0.8rem 0.95rem 0.75rem;
         box-shadow: var(--ss-hl), var(--ss-shadow); transition: transform 320ms var(--ss-spring), box-shadow 320ms ease; }
       .ss-stat:hover { transform: translateY(-2px);
@@ -212,10 +213,11 @@ st.html(
 
       /* Tabs: a segmented control. */
       [data-testid="stTabs"] [role="tablist"] { background: var(--ss-fill); border-radius: 11px; padding: 3px;
-        gap: 2px; width: fit-content; max-width: 100%; height: auto; margin-bottom: 0.6rem; }
+        gap: 2px; width: fit-content; max-width: 100%; height: auto; margin-bottom: 0.6rem;
+        flex-wrap: wrap; overflow: visible; }
       [data-testid="stTabs"] [role="tablist"]::after, [data-testid="stTabs"] .react-aria-SelectionIndicator,
       [data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"] { display: none; }
-      [data-testid="stTabs"] [role="tab"] { height: auto; padding: 0.3rem 0.9rem; border-radius: 8.5px; cursor: pointer;
+      [data-testid="stTabs"] [role="tab"] { height: auto; flex: 0 0 auto; padding: 0.3rem 0.9rem; border-radius: 8.5px; cursor: pointer;
         color: var(--ss-soft); transition: background 180ms ease, box-shadow 180ms ease, color 180ms ease; }
       [data-testid="stTabs"] [role="tab"] p { font-weight: 550; font-size: 0.86rem; color: inherit; }
       [data-testid="stTabs"] [role="tab"]:hover { color: var(--ss-ink); }
@@ -338,6 +340,16 @@ def decision_buttons(plan: dict, prefix: str, *, show_notice: bool = True) -> No
             with st.expander("Replacement details"):
                 st.caption(overlap_notice(overlaps))
         yes = f"{verb} {days_label(shared)}" if len(shared) <= 2 else f"{verb} {len(shared)} days"
+        if plan.get("cleared") and plan["blocks"]:
+            cleared = plan["cleared"]
+            destinations = sorted({block.get("day", plan["day"]) for block in plan["blocks"]})
+            source = days_label(cleared) if len(cleared) <= 2 else f"{len(cleared)} days"
+            target = days_label(destinations) if len(destinations) <= 2 else f"{len(destinations)} days"
+            if len(destinations) == 1:
+                start = (plan.get("budgets") or {}).get(destinations[0], {}).get("start")
+                if start:
+                    target += f" at {start}"
+            yes = f"Clear {source} · schedule {target}"
         no = "Keep current schedule"
     else:
         yes, no = "Approve plan", "Reject"
@@ -358,15 +370,17 @@ def safe(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]<>()#+\-.!|~:$])", r"\\\1", text)
 
 
-def chat_reply(text: str) -> None:
+def chat_reply(text: str, meta: str | None = None) -> None:
     """Keep old verbose replies from filling the chat after upgrading the app."""
     if len(text) <= 700:
         st.markdown(text)
-        return
-    preview = text[:320].rsplit(" ", 1)[0].rstrip(" ,;:")
-    st.markdown(preview + "…")
-    with st.expander("Full response"):
-        st.markdown(text)
+    else:
+        preview = text[:320].rsplit(" ", 1)[0].rstrip(" ,;:")
+        st.markdown(preview + "…")
+        with st.expander("Full response"):
+            st.markdown(text)
+    if meta:
+        st.caption(safe(meta))
 
 
 def short_day(value: str) -> str:
@@ -836,9 +850,11 @@ open_tasks = [task for task in all_tasks if not task["completed"]]
 preferences = load_preferences(database)
 finished_history = [task for task in all_tasks if task["completed"] and task["actual_minutes"]]
 for label, slot in saved_slots.items():
-    saved = sum(source_label(task) == label for task in all_tasks)
+    pending = sum(source_label(task) == label for task in uncertain)
+    saved = sum(source_label(task) == label for task in all_tasks) + pending
     if saved:
-        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved from {'the sample inbox' if label == 'Sample email' else label}</p>")
+        detail = f" · {pending} need{'s' if pending == 1 else ''} details" if pending else ""
+        slot.html(f"<p class='ss-saved'>✓ {saved} task{'s' if saved != 1 else ''} saved in total from {'the sample inbox' if label == 'Sample email' else label}{detail}</p>")
 week = {task["source_id"] for task in list_tasks(database, "this_week", include_completed=False) if task["due"]}
 stats = [
     ("Due this week", sum(task["source_id"] in week for task in open_tasks), "#4A6585", "calendar"),
@@ -912,7 +928,7 @@ with chat_col, st.container(key="card-chat"):
         for role, text, meta in messages:
             with st.chat_message(role, avatar=AVATARS[role]):
                 if role == "assistant":
-                    chat_reply(text)
+                    chat_reply(text, meta)
                 else:
                     st.markdown(text)
         if question:
@@ -922,7 +938,7 @@ with chat_col, st.container(key="card-chat"):
             with st.chat_message("assistant", avatar=AVATARS["assistant"]):
                 with st.spinner("Working…"):
                     text, meta = run_chat(question)
-                chat_reply(text)
+                chat_reply(text, meta)
             messages.append(("assistant", text, meta))
 
     waiting = latest_plan(database)
@@ -976,13 +992,13 @@ with tasks_tab:
             # The section heading says the status; the row says how far away the deadline is.
             title = safe(display_title(task))
             if task["completed"]:
-                title, colors = f":gray[~~{title}~~]", ("#F1EEE7", "#A39A8C")
+                title, colors = f":gray[~~{title}~~]", ("#F1EEE7", "#6D665D")
             elif not task["due"]:
-                colors = ("#FFF8E4", "#A66A2C")
+                colors = ("#FFF8E4", "#805A1F")
             elif task["due"] < current_date().isoformat():
                 colors = ("#FBEEEA", "#A54E3B")
             elif task["due"] <= (current_date() + timedelta(days=1)).isoformat():
-                colors = ("#FFF8E4", "#B0863F")
+                colors = ("#FFF8E4", "#805A1F")
             else:
                 colors = ("#E9EEF4", "#4A6585")
             if task["due"]:

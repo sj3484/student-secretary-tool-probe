@@ -79,6 +79,20 @@ class PlanChangeTest(unittest.TestCase):
         self.assertNotIn("0 block(s)", shown)
         self.assertIn("Clear Sat Dec 5", [button.label for button in app.button])
 
+    def test_move_approval_names_source_destination_and_time(self):
+        self.turn("Move tomorrow's study to Monday at 3pm.")
+        draft = latest_plan(self.database)
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            self.assertFalse(app.exception)
+            approve = app.button(key=f"approve-{draft['id']}")
+            self.assertEqual(approve.label, "Clear Sat Dec 5 · schedule Mon Dec 7 at 15:00")
+            self.assertEqual(latest_plan(self.database)["status"], "draft")
+            approve.click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(latest_plan(self.database)["status"], "confirmed")
+            self.assertNotIn("2026-12-05", get_plan(self.database, self.week)["days"])
+
     def test_move_a_day_keeps_its_time(self):
         turn = self.turn("Move tomorrow's study time to Monday.")
         draft = latest_plan(self.database)

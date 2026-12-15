@@ -604,11 +604,11 @@ class Workflow:
                 "period": period,
                 "dated": [
                     {"task_id": r["source_id"], "title": display_title(r), "due": r["due"], "category": r["category"],
-                     "source": r["source_subject"][:80]}
+                     "source": r["source_subject"][:80], "needs": missing_details(r)}
                     for r in rows if r["due"]
                 ],
                 "needs_review": [
-                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80]}
+                    {"task_id": r["source_id"], "title": display_title(r), "source": r["source_subject"][:80], "needs": missing_details(r)}
                     for r in rows if not r["due"]
                 ],
                 # Finished tasks in the period, for "show completed tasks"; the lists above are open tasks only.
@@ -639,7 +639,8 @@ class Workflow:
                        and (not course or identity(t)[0] == course)]
             matches = [t for t in matches if not t["completed"]] or matches
             if len(matches) > 1:  # Different courses or dates: never choose one deadline arbitrarily.
-                rows = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"]} for t in matches]
+                rows = [{"task_id": t["source_id"], "title": display_title(t), "course": task_course(t), "due": t["due"],
+                         "needs": [] if t["completed"] else missing_details(t)} for t in matches]
                 self.lookup = {"period": "all", "dated": [r for r in rows if r["due"]],
                                "needs_review": [r for r in rows if not r["due"]], "ambiguous": task_id}
                 return {"status": "ambiguous_task", "choices": rows,
@@ -654,7 +655,8 @@ class Workflow:
             for t in all_tasks if t["source_id"] != task["source_id"] and t["category"] == task["category"]
         ][:8]
         view = {"task_id": task["source_id"], "title": display_title(task), "due": task["due"], "category": task["category"],
-                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})"}
+                "completed": bool(task["completed"]), "review": task["review"], "estimate": f"{minutes} min ({basis})",
+                "needs": [] if task["completed"] else missing_details(task)}
         dated = [view] if task["due"] else []
         self.lookup = {"period": "all", "dated": dated, "needs_review": [] if task["due"] else [view],
                        "task": view, "similar": similar}

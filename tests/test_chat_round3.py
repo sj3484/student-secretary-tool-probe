@@ -126,7 +126,7 @@ class LookupTest(unittest.TestCase):
     # 6
     def test_how_many(self):
         turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
-        self.assertTrue(turn.text.startswith("You have 2 open tasks (1 without a due date):"))
+        self.assertTrue(turn.text.startswith("You have 1 open task (1 needs details separately):"))
 
     def test_an_off_topic_request_gets_help_instead_of_the_task_list(self):
         for model in (lookup(), scripted(text="Here's the weather forecast.")):
@@ -140,13 +140,27 @@ class LookupTest(unittest.TestCase):
         with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-10T09:00"}):
             turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
             overdue = run_turn("What tasks are overdue?", self.database, model=lookup())
-        self.assertTrue(turn.text.startswith("You have 1 open task (1 without a due date):"))
+        self.assertTrue(turn.text.startswith("You have 0 open tasks (1 needs details separately):"))
         self.assertNotIn("Databases Reading", turn.text)
         self.assertIn("Homework 3", turn.text)
         self.assertIn("Databases Reading · 2026-12-09", overdue.text)
         with patch.dict(os.environ, {"STUDENT_SECRETARY_TODAY": "2026-12-09T09:00"}):
             today = run_turn("List my open tasks", self.database, model=lookup())
         self.assertIn("Databases Reading · 2026-12-09", today.text)
+
+    def test_missing_course_keeps_known_date_but_is_not_an_open_task(self):
+        import_records(self.database, [
+            {"source_id": "reading-group", "title": "Reading group", "source_subject": "Group",
+             "excerpt": "Reading group due Dec 9.", "due": "2026-12-09"},
+        ])
+        turn = run_turn("How many open tasks do I have?", self.database, model=lookup())
+        self.assertTrue(turn.text.startswith("You have 1 open task (2 need details separately):"))
+        self.assertIn("Reading group · 2026-12-09 · missing course number", turn.text)
+        direct = run_turn("When is Reading group due?", self.database, model=lookup())
+        self.assertIn("Due 2026-12-09 · Needs details: course number", direct.text)
+        day = run_turn("Which tasks are due Dec 9?", self.database, model=lookup())
+        self.assertIn("Needs details (saved date 2026-12-09):", day.text)
+        self.assertIn("Reading group · 2026-12-09 · missing course number", day.text)
 
     # 7
     def test_one_day(self):

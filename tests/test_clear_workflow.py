@@ -125,7 +125,7 @@ class ClearWorkflowTest(unittest.TestCase):
             self.assertNotIn(first["plan_id"], ids)
             self.assertIn("Dec 6", " ".join(e.proto.body for e in app.get("html")))
 
-    def test_chat_hides_tool_trace_and_does_not_leave_a_stale_course_hint(self):
+    def test_chat_shows_tool_trace_and_does_not_leave_a_stale_course_hint(self):
         with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}):
             with patch("secretary.agent.secretary_agent.run_turn", side_effect=[
                 run_turn("Add HW3 due Dec 9", self.database, model=add("HW3")),
@@ -136,8 +136,29 @@ class ClearWorkflowTest(unittest.TestCase):
                 app.chat_input[0].set_value("List my tasks").run()
                 self.assertFalse(app.exception)
                 self.assertNotIn("Reply with the course number", app.chat_input[0].placeholder)
-                for msg in app.chat_message:
-                    self.assertFalse(any("retrieve_context" in c.value or "upsert_task" in c.value for c in msg.caption))
+                for _ in range(2):
+                    captions = [c.value for msg in app.chat_message for c in msg.caption]
+                    self.assertTrue(any("retrieve_context" in c for c in captions))
+                    self.assertTrue(any("upsert_task" in c for c in captions))
+                    app.run()
+                    self.assertFalse(app.exception)
+
+    def test_source_count_includes_pending_tasks(self):
+        import_records(self.database, [
+            {"source_id": "sample-ready", "title": "Ready", "course": "COMS 4995",
+             "source_subject": "Course", "excerpt": "Ready due Dec 20.", "due": "2026-12-20"},
+            {"source_id": "sample-pending", "title": "Pending", "source_subject": "Course",
+             "excerpt": "Pending due Dec 21.", "due": "2026-12-21"},
+            {"source_id": "gmail:pending", "title": "Reading group", "source_subject": "Reading group",
+             "excerpt": "Reading group soon.", "due": None},
+        ])
+        with patch.dict(os.environ, {"STUDENT_SECRETARY_DB": str(self.database)}):
+            app = AppTest.from_file(APP, default_timeout=30).run()
+            self.assertFalse(app.exception)
+            html = " ".join(e.proto.body for e in app.get("html"))
+            self.assertIn("2 tasks saved in total from the sample inbox · 1 needs details", html)
+            self.assertIn("1 task saved in total from Gmail · 1 needs details", html)
+            self.assertIn("Needs details (2)", [tab.label for tab in app.tabs])
 
     def test_task_detail_tabs_are_consistent_for_assignments_and_reminders(self):
         self.seed()
