@@ -124,6 +124,77 @@ Tasks persist in `.local/tasks.sqlite3`; set `STUDENT_SECRETARY_DB` to use a
 different file. Syncs are repeatable: emails already read are skipped, and a
 deleted task stays deleted.
 
+### Gmail sign-in on a new computer
+
+The real Gmail integration uses Google OAuth 2.0. The app needs a Desktop OAuth
+client JSON file before anyone can sign in. The sample inbox works without it.
+
+**Option 1: Reuse an existing OAuth client.** If the project owner has already
+created a Google Cloud OAuth client for Student Secretary, obtain its JSON
+through a private, trusted channel. Create a `.local` folder in the project root
+(next to `app.py`) and save the file as:
+
+```text
+student-secretary-tool-probe/
+  app.py
+  .local/
+    gmail_client.json
+```
+
+The same Desktop client can be used on another computer. In Testing mode, the
+Google account you want to sign in with must also be on that project's test-user
+list. Ask the project owner to add it if needed.
+
+**Option 2: Create your own OAuth client.** If you do not have the JSON file,
+follow these steps in the [Google Cloud Console](https://console.cloud.google.com/):
+
+1. Create or select a Google Cloud project.
+2. Go to **APIs & Services → Library**, search for **Gmail API**, and click **Enable**.
+3. Open **Google Auth Platform** and configure **Branding** with an app name
+   (e.g. Student Secretary), support email, and developer contact email.
+4. Under **Audience**, select **External**, keep the publishing status at
+   **Testing**, and add the Gmail address you want to use under **Test users**.
+5. Under **Data Access**, add the read-only Gmail scope
+   `https://www.googleapis.com/auth/gmail.readonly`.
+6. Under **Clients**, click **Create client**, select **Desktop app**, give it
+   a name, and create it. Download its JSON file and save it as
+   `.local/gmail_client.json` in the project root as shown above.
+
+See Google's [Gmail API Python quickstart](https://developers.google.com/workspace/gmail/api/quickstart/python)
+and [OAuth consent screen guide](https://developers.google.com/workspace/guides/configure-oauth-consent)
+for more details. You do not need to publish the OAuth app for the local demo.
+
+Alternatively, keep the JSON in a private folder outside the project and set
+its path in the terminal before starting the app:
+
+```sh
+# macOS / Linux
+export STUDENT_SECRETARY_GMAIL_CLIENT="/absolute/path/to/gmail_client.json"
+```
+
+```powershell
+# Windows
+$env:STUDENT_SECRETARY_GMAIL_CLIENT = "C:\path\to\gmail_client.json"
+```
+
+**Sign in and verify.** Start Student Secretary using the commands above, open
+[localhost:8730](http://127.0.0.1:8730), and click **Sign in with Google**.
+Select your test-user account in the browser and approve read-only Gmail access.
+Google may display a warning for your unverified test app; continue only if you
+recognize and trust that app. Return to Student Secretary after the browser
+shows the success message. The Gmail bar should display your email address and
+**Sync Gmail**, and sign-in automatically starts a sync for the last 7 days.
+
+If the app says Gmail is not set up, check the filename and the `.local` folder
+or environment-variable path. If Google denies access, check that the Gmail API
+is enabled and your exact account is listed under **Test users**. Use a Desktop
+app client, since the local sign-in uses a loopback redirect on `127.0.0.1`.
+
+Keep the OAuth client JSON private. `.local/` is Git-ignored; do not commit the
+file, put it in a submission ZIP, or transfer a saved login token. Each user
+authorizes their own mailbox in the browser. The app keeps the access token in
+memory and requests read-only access.
+
 ## Using it
 
 - **Sync.** **Sync Gmail** or **Sync sample inbox** (or "check my email" in
@@ -331,20 +402,10 @@ The current search is shown under the Gmail buttons. An email that arrives right
 the boundary of a check may not be searchable yet and can be missed (no overlap
 is read).
 
-**One-time setup per computer (the app's OAuth client, not each student's).**
-Sign-in goes through one Google Cloud OAuth client that belongs to the app.
-
-1. In Google Cloud, enable the Gmail API for the project.
-2. On the OAuth consent screen, choose External and keep the app in **Testing**.
-   Add every Gmail address that will sign in as a **test user** (up to 100).
-3. Create an OAuth client ID of type **Desktop app** and download its JSON.
-4. Save it as `.local/gmail_client.json` in this repository (git-ignored), or
-   set `STUDENT_SECRETARY_GMAIL_CLIENT` to its path. The app checks for the
-   file on each sign-in click, so no restart is needed.
-
-If the file is missing, **Sign in with Google** explains this setup instead of
-failing. In Testing mode Google shows an "unverified app" screen; choose
-Continue. Opening sign-in to any Gmail user would require Google's app
+For the one-time OAuth client configuration, see
+[Gmail sign-in on a new computer](#gmail-sign-in-on-a-new-computer) above.
+The app checks for the client file on each sign-in click, so adding it at the
+default location does not require a restart. Opening sign-in to any Gmail user would require Google's app
 verification, and `gmail.readonly` is a restricted scope that also needs a
 security assessment, so the project stays in Testing with listed users.
 
