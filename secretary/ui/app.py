@@ -26,7 +26,7 @@ from streamlit.runtime.scriptrunner_utils.exceptions import RerunException
 from secretary.agent.planner import approve_label, days_label, describe_plan, estimate, overlap_notice, plan_conflicts, replan_stale
 from secretary.agent.secretary_agent import record, run_turn, sync_gmail, sync_mailbox
 from secretary.agent.tools import Mailbox
-from secretary.config import DEFAULT_DATABASE, current_date, MAX_CHAT_CHARS
+from secretary.config import DEFAULT_DATABASE, current_date, current_time, MAX_CHAT_CHARS
 from secretary.models import model_label
 from secretary.pipeline import MAX_BACKFILL_DAYS, check_window
 from secretary.processing.courses import clean_course, course_key, course_number, display_title, missing_details, task_course
@@ -41,6 +41,7 @@ from secretary.storage.task_store import (
     correct_task,
     set_task_course,
     delete_task,
+    edit_plan_block,
     forget_sender_answer,
     last_gmail_check,
     get_plan,
@@ -1416,6 +1417,47 @@ def block_lines(blocks: list[dict], default_day: str) -> None:
             what.markdown(f"{safe(block['title'])}{detail}  \n:gray[due {short_day(block['due'])}{estimate_note}]")
 
 
+def schedule_editor(saved: list[dict]) -> None:
+    """Confirmed plans change only here, by hand: pick a block, give it a new time, or remove it.
+    The chat points here when the student says they are busy during planned study time."""
+    today = current_date().isoformat()
+    choices = [(plan["id"], index, {**block, "day": block.get("day", plan["day"])})
+               for plan in saved for index, block in enumerate(plan["blocks"])
+               if block.get("day", plan["day"]) >= today]
+    choices.sort(key=lambda item: (item[2]["day"], item[2]["start"]))
+    labels = {f"{short_day(b['day'])} · {b['start']}–{b['end']} · {b['title']}": (plan_id, index, b)
+              for plan_id, index, b in choices}
+    # A new picker after each save or removal, so it never shows a block that no longer exists.
+    picker = f"edit-block-{st.session_state.get('schedule-edits', 0)}"
+    with st.expander("Edit schedule", icon=":material/edit_calendar:"):
+        st.caption("Confirmed plans change only by hand. Pick a block, then save a new time or remove it.")
+        picked = st.selectbox("Study block", list(labels), key=picker)
+        plan_id, index, block = labels[picked]
+        with st.form(f"edit-block-{plan_id}-{index}-{block['start']}-{block['end']}", border=False):
+            left, right = st.columns(2)
+            start = left.text_input("Start", value=block["start"], help="HH:MM, 24-hour.")
+            end = right.text_input("End", value=block["end"], help="HH:MM, 24-hour.")
+            save, remove = st.columns(2)
+            saved_clicked = save.form_submit_button("Save time", type="primary", width="stretch")
+            removed_clicked = remove.form_submit_button("Remove block", width="stretch")
+        if saved_clicked or removed_clicked:
+            result = edit_plan_block(database, plan_id, index, block, start=start.strip(), end=end.strip(),
+                                     remove=removed_clicked, now=current_time().replace(tzinfo=None))
+            what = f"{block['title']} {short_day(block['day'])} {block['start']}–{block['end']}"
+            if result["status"] in ("saved", "removed"):
+                st.session_state["schedule-edits"] = st.session_state.get("schedule-edits", 0) + 1
+            if result["status"] == "saved":
+                log(f"Plan #{plan_id} edited by hand · {what} → {start.strip()}–{end.strip()}")
+                st.rerun()
+            elif result["status"] == "removed":
+                log(f"Plan #{plan_id} edited by hand · removed {what}")
+                st.rerun()
+            elif result["status"] == "stale":
+                st.warning("That block changed since you opened it. Nothing was saved; pick it again.")
+            else:
+                st.warning(result["reason"])
+
+
 # Daily / weekly / monthly views: deadlines from Tasks and blocks from confirmed plans.
 with needs_tab:
     # Tasks saved without a course number (COMS 4995) or a due date wait here until the student fills them in.
@@ -1602,6 +1644,7 @@ with plan_tab:
         st.caption("Confirmed sessions · new drafts leave these unchanged until approved.")
         with st.container(height=320 if len(upcoming) > 5 else "content", border=True):
             block_lines(upcoming, current_date().isoformat())
+        schedule_editor(saved)
     else:
         st.caption("No upcoming confirmed sessions.")
 

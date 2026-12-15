@@ -753,6 +753,16 @@ def describe_plan(result: dict) -> str:
     status = result["status"]
     hours = round(result.get("daily_max", MAX_DAILY_STUDY_MINUTES) / 60, 1)
     hours = int(hours) if hours == int(hours) else hours
+    if status == "manual_change":
+        busy = "; ".join(f"{day_label(day)} {', '.join(spans)}" for day, spans in result["busy"].items())
+        if not result["blocks"]:
+            return (f"None of your confirmed study blocks fall in your busy time ({busy}), so nothing needs to "
+                    "change.")
+        hits = ", ".join(f"{day_label(b['day'])} {b['start']}–{b['end']} {b['title']}" for b in result["blocks"])
+        count = len(result["blocks"])
+        return (f"{count} confirmed study block{'s' if count != 1 else ''} overlap{'s' if count == 1 else ''} your busy "
+                f"time ({busy}): {hits}. Confirmed plans are changed by hand, so I have not changed anything. "
+                "Move or remove these blocks in Plan → Edit schedule.")
     if status == "nothing_scheduled":
         return (f"You have no confirmed study sessions on {days_label(result['days'])}, so there is nothing to cancel. "
                 "Your Current schedule is in the Plan tab.")
