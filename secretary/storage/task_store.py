@@ -5,7 +5,7 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -403,6 +403,59 @@ def delete_selection(path: Path, items: list[dict], *, task_effects: dict | None
         for source_id in task_ids:
             connection.execute("UPDATE tasks SET deleted = 1 WHERE source_id = ?", (source_id,))
     return {"status": "deleted"}
+
+
+def edit_plan_block(path: Path, plan_id: int, index: int, before: dict, *, start: str | None = None,
+                    end: str | None = None, remove: bool = False, now: datetime | None = None) -> dict:
+    """Change one confirmed study block by hand: new start and end the same day, or remove it.
+
+    `before` is the block as the student saw it; if it changed since, nothing is written ("stale").
+    Returns {"status": "saved" | "removed" | "stale" | "invalid", "reason"?}.
+    """
+    def minutes(clock: str) -> int:
+        hour, minute = map(int, clock.split(":"))
+        return hour * 60 + minute
+
+    with closing(open_tasks(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT status, proposal FROM plans WHERE id = ?", (plan_id,)).fetchone()
+        if row is None or row["status"] != "confirmed":
+            return {"status": "stale"}
+        proposal = json.loads(row["proposal"])
+        blocks = proposal.get("blocks", [])
+        if not 0 <= index < len(blocks) or {**blocks[index], "day": blocks[index].get("day", proposal["day"])} != before:
+            return {"status": "stale"}
+        if remove:
+            status = _remove_plan_blocks(proposal, {index})
+            connection.execute("UPDATE plans SET status = ?, proposal = ? WHERE id = ?",
+                               (status, json.dumps(proposal), plan_id))
+            return {"status": "removed"}
+        if not all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", t or "") for t in (start, end)):
+            return {"status": "invalid", "reason": "Use HH:MM times, like 14:00."}
+        if minutes(end) <= minutes(start):
+            return {"status": "invalid", "reason": "The end must be after the start, on the same day."}
+        if minutes(end) - minutes(start) < 15:
+            return {"status": "invalid", "reason": "A study block must be at least 15 minutes."}
+        day = before["day"]
+        if now is not None and datetime.combine(date.fromisoformat(day), time.fromisoformat(start)) < now:
+            return {"status": "invalid", "reason": f"{start} on {day} has already passed."}
+        for other_plan in connection.execute("SELECT id, proposal FROM plans WHERE status = 'confirmed'"):
+            other = json.loads(other_plan["proposal"])
+            for other_index, block in enumerate(other.get("blocks", [])):
+                if other_plan["id"] == plan_id and other_index == index:
+                    continue
+                if block.get("day", other["day"]) == day and block["start"] < end and block["end"] > start:
+                    return {"status": "invalid",
+                            "reason": f"It overlaps {block['title']} ({block['start']}–{block['end']})."}
+        blocks[index] = {**blocks[index], "start": start, "end": end}
+        blocks.sort(key=lambda b: (b.get("day", proposal["day"]), b["start"]))
+        day_blocks = [b for b in blocks if b.get("day", proposal["day"]) == day]
+        budgets = proposal["budgets"] = proposal.get("budgets") or {}
+        budgets[day] = {"start": min(b["start"] for b in day_blocks),
+                        "minutes": sum(minutes(b["end"]) - minutes(b["start"]) for b in day_blocks)}
+        proposal["edited"] = True
+        connection.execute("UPDATE plans SET proposal = ? WHERE id = ?", (json.dumps(proposal), plan_id))
+    return {"status": "saved"}
 
 
 def confirmed_plans(path: Path) -> list[dict]:

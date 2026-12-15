@@ -67,7 +67,7 @@ evaluate.py     Extraction benchmark, offline tests (--tests), live agent eval (
 evaluation/     Benchmark data, agent cases, saved results, transcripts
 experiments/    Early probes kept as design evidence (not used by the app)
 tests/          Offline unittest suite
-docs/           Design document, demo script, handoff notes
+docs/           Design document and demo script
 .streamlit/     Streamlit theme
 ```
 
@@ -75,28 +75,37 @@ Each folder has its own README.
 
 ## Run the app
 
-### Windows (venv)
+Use Python 3.11 or newer. Run the following from the extracted project folder.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt -r experiment-requirements.txt
-$env:PYDANTIC_AI_NO_BANNER = "1"
-$env:STREAMLIT_GLOBAL_DEVELOPMENT_MODE = "false"
-python evaluate.py --tests
+### macOS / Linux
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r experiment-requirements.txt
+export STUDENT_SECRETARY_TODAY=2026-12-04T09:00
+export PYDANTIC_AI_NO_BANNER=1
+export STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false
+# For live chat, set GEMINI_API_KEY in your environment using your own key.
 python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
 ```
 
-### macOS (Conda)
+### Windows (PowerShell)
 
-```sh
-conda run -n llmagent python -m pip install --target .deps -r requirements.txt
-conda run -n llmagent python -m pip install --target .experiment-deps -r experiment-requirements.txt
-conda run --no-capture-output -n llmagent env PYTHONPATH=.deps:.experiment-deps \
-  STREAMLIT_GLOBAL_DEVELOPMENT_MODE=false PYDANTIC_AI_NO_BANNER=1 \
-  python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 \
-  --browser.gatherUsageStats false
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt -r experiment-requirements.txt
+$env:STUDENT_SECRETARY_TODAY = "2026-12-04T09:00"
+$env:PYDANTIC_AI_NO_BANNER = "1"
+$env:STREAMLIT_GLOBAL_DEVELOPMENT_MODE = "false"
+# For live chat, set GEMINI_API_KEY in your environment using your own key.
+python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8730 --browser.gatherUsageStats false
 ```
+
+Run the offline regression suite with `python -m unittest discover` from the project root.
+The demo date is fixed so the sample inbox and study plan can be replayed.
+Unset STUDENT_SECRETARY_TODAY to use the current time.
 
 Open [localhost:8730](http://127.0.0.1:8730), click **Sync sample inbox**, and
 ask **What is due this week?**, then **I have two hours on Saturday from 10:00.
@@ -135,6 +144,7 @@ deleted task stays deleted.
   or reply "confirm"; "cancel" keeps everything. Same-name tasks require a choice first. Deleting a
   calendar study block keeps its task; deleting a task removes its deadline and linked study blocks.
   Gmail emails are never deleted.
+- **Editing a time estimate.** "Add 30 minutes to COMS 4995 HW3" or "Set the estimate for HW3 to 2 hours." If multiple tasks match, choose one. Existing confirmed study blocks stay unchanged until a new plan is approved.
 - **Planning.** "Make a study plan. I have two hours on Saturday from 10:00",
   or "plan my week, 2 hours a day". Planning needs an explicit request; a time
   statement or a sync alone does not create a draft. Without a time budget the
@@ -148,6 +158,10 @@ deleted task stays deleted.
   Asking the chat to approve is refused without calling the model. A draft
   whose tasks changed before approval becomes stale and names what changed;
   **Replan** rebuilds it.
+- **Busy for part of a day.** "I'm busy from 12 to 2 tmr" lists the confirmed
+  blocks in that time and changes nothing. Confirmed plans are edited by hand
+  in **Plan → Edit schedule**: pick a block, then **Save time** or **Remove
+  block**. Overlaps, past times, and blocks shorter than 15 minutes are refused.
 - **Calendar.** Day, Week, and Month views of deadlines and confirmed blocks.
 - **Activity.** "Waiting for you" (drafts and questions), then every tool call
   with its arguments and result, who made it (agent or app), output checks,
@@ -191,10 +205,10 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
   graders check the first tool, the trajectory (for example
   `retrieve_context → build_plan`), arguments, the final database (the agent
   never confirms a plan), the clarifying question, that reply dates come from
-  saved data, and that the student got an answer. In the final run (2026-12-06) 51 of
+  saved data, and that the student got an answer. In the recorded live run (2026-12-06) 51 of
   52 trials passed and every trial without a provider error passed; the one
   failure was a sync the free tier stopped mid-turn, which the app finished. Results are in `evaluation/agent_results.json`
-  and section 6 of the design document.
+  and section 6 of the design document. This run predates the final chat deletion and estimate-editing changes.
 - **Offline tests**: scripted models and a fake Gmail session; every scenario
   in proposal section 6 is in `tests/test_proposal_criteria.py`.
 - **Transcripts**: three runs with the real model (successful, ambiguous,
@@ -203,8 +217,7 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
 ## Course architecture
 
 - **Week 6, The Agentic Harness.** The agent loop chooses the next tool from
-  the five; SQLite holds tasks, plans, and the activity log. A new deadline is
-  observed during a sync is reported. A revision is created only on the
+  the five; SQLite holds tasks, plans, and the activity log. A new deadline observed during a sync is reported. A revision is created only on the
   student's request, and waits for a new approval.
 - **Week 7, Tool Calling, Frameworks, and MCP.**
   [Pydantic AI](https://ai.pydantic.dev/agents/) runs Gemini, validates typed
@@ -266,9 +279,9 @@ conda run -n llmagent env PYTHONPATH=.experiment-deps \
 A self-addressed synthetic email, **Student Secretary Test - Homework 3**, was
 sent and read back through the existing Gmail connector. The message ID,
 subject, and body matched. A dedicated Google Cloud test project has Gmail API
-enabled and a Desktop OAuth client. The standalone Python flow reached Google's
+enabled and a Desktop OAuth client. In this early probe, the standalone Python flow reached Google's
 unverified test-app screen and was canceled before any mailbox access was granted. The Python Gmail
-API calls have a fixture test and still need a live authorized run.
+API calls have a fixture test. The current app sign-in implementation is described below.
 
 To run the direct test, keep a Desktop OAuth client JSON outside this repo.
 If using another inbox, send the sample in `secretary/sources/sample_inbox.py` to that inbox from

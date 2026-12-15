@@ -781,6 +781,12 @@ class Workflow:
                       for day, (minutes, start) in sorted(request["budgets"].items())]
             if request["move_to"] is not None:
                 parts.append(f"move to {request['move_to'].isoformat()}")
+            parts += [f"busy {day.isoformat()} {low}-{high}" for day, spans in sorted((request.get("busy") or {}).items())
+                      for low, high in spans]
+            if result["status"] == "manual_change":  # Nothing drafted: the student edits the plan by hand.
+                self.log("retrieve_context", "plan check · " + "; ".join(parts),
+                         f"{len(result['blocks'])} confirmed block(s) overlap · no change, edit by hand")
+                return True
             if result["status"] == "draft":
                 summary = (f"draft #{result['plan_id']} · {len(result['blocks'])} block(s)"
                            + (f" · clears {len(result.get('cleared', []))} day(s)" if result.get("cleared") else "")

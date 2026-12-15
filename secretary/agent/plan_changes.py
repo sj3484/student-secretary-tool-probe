@@ -7,6 +7,9 @@ Three kinds, read by rules from the student's words, never by the model:
 - change a day's time: "I only have 1 hour tomorrow now", "Start tomorrow's sessions at 4pm instead",
   "Override my plan for tomorrow: 2 hours from 19:00".
 
+Busy for part of a day ("I'm busy from 12 to 2 tomorrow") is not changed in chat: study blocks are edited by
+hand in Plan → Edit schedule, so the reply says which sessions overlap and where to change them.
+
 Each change is an ordinary draft built by make_plan. Approving it replaces only the days it names
 (resolve_plan), so these requests need no new tool, no delete permission and no second approval path:
 the Approve button still makes every change.
@@ -43,6 +46,47 @@ CLAUSES = r"[.;!?\n]|,\s*(?:so|and|but|then)?\b|\b(?:and|so|but|then)\b"
 SENTENCE_END = re.compile(r"[.!?;\n](?=\s|$)")
 
 
+# A time span someone is busy: "12 to 2", "from 12pm-2pm", "between 1:30 and 3", "noon to 2".
+CLOCK = r"(noon|\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?"
+SPAN = re.compile(r"\b(?:from\s+|between\s+)?" + CLOCK + r"\s*(?:to|until|till|-|–|and)\s*" + CLOCK
+                  + r"(?!\s*(?:hours?|hrs?|h\b|min))", re.I)
+
+
+def span_hour(hour: str, minute: str | None, meridiem: str | None) -> int | None:
+    """Minutes after midnight. A bare hour is read as a waking hour: 8–11 morning, 12 noon, 1–7 afternoon."""
+    if hour.lower() == "noon":
+        return 12 * 60
+    value, minutes = int(hour), int(minute or 0)
+    if value > 23 or minutes > 59:
+        return None
+    if meridiem:
+        if value > 12 or value == 0:
+            return None
+        value = value % 12 + (12 if meridiem.lower().startswith("p") else 0)
+    elif 1 <= value <= 7:
+        value += 12
+    return value * 60 + minutes
+
+
+def busy_span(text: str) -> tuple[str, str] | None:
+    """The (start, end) a clause says the student is busy, as HH:MM, or None."""
+    if not (match := SPAN.search(text)):
+        return None
+    h1, m1, p1, h2, m2, p2 = match.groups()
+    if p2 and not p1 and h1.lower() != "noon" and int(h1) <= 12:
+        # "11 to 1pm" is 11am; "1 to 3pm" is 1pm.
+        same = (int(h1) % 12) * 60 + int(m1 or 0) < (int(h2) % 12) * 60 + int(m2 or 0)
+        p1 = p2 if same else ("am" if p2.lower().startswith("p") else "pm")
+    start, end = span_hour(h1, m1, p1), span_hour(h2, m2, p2)
+    if start is None or end is None:
+        return None
+    if end <= start and end < 12 * 60:
+        end += 12 * 60
+    if end <= start or end > 24 * 60:
+        return None
+    return clock_text(start), clock_text(min(end, 24 * 60 - 1))
+
+
 def clock_text(minute: int | None) -> str | None:
     return None if minute is None else f"{minute // 60:02d}:{minute % 60:02d}"
 
@@ -75,7 +119,8 @@ def move_time(text: str, move: re.Match, target: date) -> tuple[tuple[int | None
 
 def named_days(text: str) -> list[date]:
     """The days a piece of the student's words names, in order."""
-    text = re.sub(r"\btonight\b", "today", relative_days(text.casefold()))
+    text = re.sub(r"\b(?:tmr|tmrw|tmw|2moro|2morrow)\b", "tomorrow", text.casefold())
+    text = re.sub(r"\btonight\b", "today", relative_days(text))
     name = days_named(text)
     return list(horizon_days(name) or []) if name else []
 
@@ -102,8 +147,9 @@ def change_request(message: str) -> dict | None:
     {"clear": [days], "budgets": {day: (minutes or None, start or None)}, "move_to": day or None,
      "move_time": (minutes or None, start or None), "explicit": bool}
     """
-    text = " ".join(message.split())
-    clear, budgets, move_to, new_time, rest = [], {}, None, (None, None), text
+    # "between 11 and 1" is one span: keep its "and" from splitting the clause.
+    text = re.sub(r"\bbetween\s+(\S+(?:\s*(?:am|pm))?)\s+and\s+", r"from \1 to ", " ".join(message.split()), flags=re.I)
+    clear, budgets, busy, move_to, new_time, rest = [], {}, {}, None, (None, None), text
     if move := MOVE.search(text):
         target = named_days(move["to"])
         source = named_days(text[:move.start("to")])
@@ -118,6 +164,11 @@ def change_request(message: str) -> dict | None:
         days = named_days(clause)
         if not days:
             continue
+        span = busy_span(clause) if CLEAR.search(clause) else None
+        if span and not move_to:
+            for day in days:
+                busy.setdefault(day, []).append(span)
+            continue
         budget = parse_availability(clause)
         start, _, _ = read_clock(clause.casefold())
         if budget is not None or (start is not None and CHANGE.search(clause)):
@@ -127,12 +178,12 @@ def change_request(message: str) -> dict | None:
                 budgets[day] = (minutes, begin)
         elif CLEAR.search(clause) and not move_to:
             clear += [day for day in days if day not in clear]
-    if not clear and not budgets:
+    if not clear and not budgets and not busy:
         return None
     if budgets and not clear and not CHANGE.search(text):
         return None  # "Plan Saturday 3 hours" is an ordinary plan request.
     bad = BAD_CLOCK.search(text)
-    return {"clear": clear, "budgets": budgets, "move_to": move_to, "move_time": new_time,
+    return {"clear": clear, "budgets": budgets, "busy": busy, "move_to": move_to, "move_time": new_time,
             "explicit": bool(EXPLICIT_CLEAR.search(text)), "bad_time": bad[0] if bad else None}
 
 
@@ -142,6 +193,8 @@ def apply_change(database, request: dict) -> dict | None:
     sessions = scheduled(database)
     if request.get("bad_time"):
         return invalid(f"{request['bad_time']} is not a time of day; give a start like 15:00 or 3pm.")
+    if request.get("busy") and not request["clear"] and not request["budgets"] and request["move_to"] is None:
+        return busy_reply(database, request["busy"])
     clear = [day for day in request["clear"] if day.isoformat() in sessions]
     budgets = dict(request["budgets"])
     if request["move_to"] is not None:
@@ -170,3 +223,18 @@ def apply_change(database, request: dict) -> dict | None:
         # A new day's budget with nothing confirmed anywhere it touches is a plan request, not a change.
         return None
     return make_plan(database, None, None, budgets=budgets or None, clear=clear)
+
+
+def busy_reply(database, busy: dict[date, list[tuple[str, str]]]) -> dict | None:
+    """"I'm busy from 12 to 2 tomorrow": find the confirmed blocks in that time. Nothing is changed or drafted;
+    the student edits the plan by hand. None when nothing is confirmed on those days (the turn goes on)."""
+    blocks = [{**block, "day": block.get("day", plan["day"])} for plan in confirmed_plans(database)
+              for block in plan.get("blocks", [])]
+    days = [day for day in busy if any(b["day"] == day.isoformat() for b in blocks)]
+    if not days:
+        return None
+    hits = [b for b in blocks for day in days if b["day"] == day.isoformat()
+            and any(b["start"] < high and b["end"] > low for low, high in busy[day])]
+    return {"status": "manual_change", "days": [day.isoformat() for day in days],
+            "busy": {day.isoformat(): [f"{low}–{high}" for low, high in busy[day]] for day in days},
+            "blocks": sorted(hits, key=lambda b: (b["day"], b["start"]))}

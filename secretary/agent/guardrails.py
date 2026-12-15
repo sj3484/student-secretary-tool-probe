@@ -257,7 +257,7 @@ RETRACTION = re.compile(
     r"actually,?\s+(?:no[.!]?$|don['’]?t\s+(?:add|plan|do)|do not\s+(?:add|plan|do))|"
     # "I'm busy" alone takes the request back; "busy on Sunday morning" is a constraint, not a refusal.
     r"i(?:['’]m| am)\s+(?:actually\s+)?(?:not free|not available|busy)\b(?!\s+(?:on|in|at|from|until|till|before|after|"
-    r"this|next|during|between|until|\w+day|morning|afternoon|evening|tonight|tomorrow|today)\b)|"
+    r"this|next|during|between|until|\w+day|morning|afternoon|evening|tonight|tomorrow|today|tmrw?|noon)\b|\s+\d)|"
     r"i\s+(?:can['’]?t|cannot)\s+(?:make it|do it)|"
     # "Add HW due Dec 9. Wait, no." / "... Cancel." at the very end of the message.
     r"(?:^|[.!?,;]\s*)(?:wait,?\s+no|no,?\s+wait|no|cancel(?:\s+(?:it|that))?)[.!]*\s*$)",
