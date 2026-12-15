@@ -55,7 +55,7 @@ from secretary.agent.guardrails import (
     task_lookup_requested,
     unsupported_change,
 )
-from secretary.agent.plan_changes import change_request
+from secretary.agent.plan_changes import change_request, plan_change_help
 from secretary.agent.deletions import handle_deletion
 from secretary.agent.planner import DEFAULT_HORIZON, describe_plan, parse_availability
 from secretary.agent.tools import Mailbox, Workflow, finish_sync, planning_declined, planning_requested, sync_report
@@ -298,6 +298,10 @@ def answer_turn(
                 turn.text = (SICK_CARE + " " + turn.text
                              + " To ask for extensions, “What's due this week?” lists your deadlines.")
             return turn
+    # Rule: a plan edit chat cannot make ("move the 12pm block to 4pm", "swap Saturday and Monday") or "keep
+    # the plan" gets a rule reply, never the model's "can't help".
+    if not pending_plan and not retracted(message) and (reply := plan_change_help(message, database)):
+        return Turn(reply)
     # Rule: being sick, with no request to act on, gets care, help lines and what chat can do next.
     if (SICK.search(message) and not planning_requested(message) and not task_creation_requested(message)
             and not task_lookup_requested(message) and not pending_plan):
