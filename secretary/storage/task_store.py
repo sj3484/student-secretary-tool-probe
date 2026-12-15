@@ -168,7 +168,7 @@ def manual_id(deadline: str | None, title: str, course: str | None) -> str:
 
 
 def save_manual_task(path: Path, title: str, due: date | None, course: str | None = None) -> dict:
-    """Insert one chat task; without a date it waits under "Needs a date". A retry with the same
+    """Insert one chat task; without a date it waits under "Needs details". A retry with the same
     title, course, and date is safe. The same homework of two courses ("Algebra" and "Physics" HW3) is two tasks."""
     title = " ".join(title.split())
     if not 1 <= len(title) <= 160:

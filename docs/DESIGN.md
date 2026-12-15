@@ -39,7 +39,7 @@ the student.
   after the student requests one; nothing is moved until the student approves;
 - a turn ends when the student approves or rejects a plan, or when the agent
   asks one clarifying question (a missing date or a missing time budget); a
-  task added without a date is saved under Needs a date first, so nothing is
+  task added without a date is saved under Needs details first, so nothing is
   lost if the student never answers;
 - the dashboard has the chat, daily/weekly/monthly views, task estimates, and an
   activity panel that logs every tool call, what was extracted and saved, and
@@ -558,7 +558,7 @@ plan for tomorrow over a confirmed weekly plan) says so before approval: the
 reply and the approval bar name the confirmed plan, the shared days, how many
 study blocks there would be replaced, and any task the confirmed plan also
 schedules on its other days, which would then be studied twice. The buttons
-become **Replace Tue Dec 8** and **Keep plan #1** instead of Approve and
+become **Replace Tue Dec 8** and **Keep current schedule** instead of Approve and
 Reject. Replacing changes the confirmed plan on the shared days only; its other
 days stay confirmed, and the plan records which days were taken by which plan
 (shown under Confirmed sessions). A draft that covers all of a confirmed plan's
@@ -986,7 +986,7 @@ the output check's verdict.
 > *Tool result:* upsert_task: needs date · Algorithms reflection  
 > **Assistant:** What is the exact due date for Algorithms reflection?  
 > *model requests 3 · 3.14s · output check n/a · ends with a question (due_date)*  
-> *(Recorded before the change in 4.1: the app now saves the task under Needs a date at this point and replies "Added Algorithms reflection under Needs a date. What is the due date for Algorithms reflection?"; the answer below then updates it.)*  
+> *(Recorded before the change in 4.1: the app now saves the task under Needs details at this point and replies "Added Algorithms reflection under Needs details. What is the due date for Algorithms reflection?"; the answer below then updates it.)*  
 >
 > **Student:** 2026-12-13  
 > *Tool result:* extract_action_items (app): c1 · due 2026-12-13  
