@@ -1,5 +1,5 @@
-"""The ten chat cases from team testing on 2026-12-07, one test (or more) each. The tests fix today at
-Friday 2026-12-04, 08:00."""
+"""Chat adds with several dates, take-backs, missing dates asked in turn, task counts, and
+per-day study budgets. Today is fixed at Friday 2026-12-04, 08:00."""
 import os
 import unittest
 from pathlib import Path

@@ -1,10 +1,8 @@
-"""Corner cases from the live Gmail test of 2026-12-06 (two rounds of emails sent to the test inbox and
-synced with Gemini), replayed offline through the real sync path with a fake mailbox.
+"""Syncing course mail through a fake mailbox and the real sync path.
 
-The live run found: a Databases "HW 3" silently merged into COMS 4995's "HW 3" (its date dropped), an old
-deadline quoted in a reply saved as a new task, "HW3" not matching "HW 3", "extended by two days"
-ignored, and a Chinese date flagged as relative. HTML-only email bodies were read as empty (found
-offline). These tests pin the fixes."""
+Tasks with the same name from different courses stay apart, a later notice updates the right task,
+a deadline quoted in a reply is not saved, "HW3" matches "HW 3", an extension without a date flags the
+task, and HTML-only emails and Chinese dates are read."""
 
 import base64
 import tempfile

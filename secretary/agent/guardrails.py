@@ -22,7 +22,7 @@ WEEKDAY_LOOKUP = re.compile(
     rf"(?:what(?:'s|’s| is)|(?:what|which) (?:open )?tasks are|(?:(?:is there|is) )?anything)"
     rf" due (?:on )?{WEEKDAY_DATE}[?.!]?", re.I,
 )
-# Words a casual message may start with before the request ("yo add ...", "ugh can u ..."). From PR #29.
+# Words a casual message may start with before the request ("yo add ...", "ugh can u ...").
 OPENER = r"(?:(?:yo|hey|hi|hello|ok(?:ay)?|um+|uh+|ugh|so|oh|well)[\s,!.]+)*"
 PERIOD_WORDS = {"today": "today", "this_week": "this week", "next_week": "next week", "this_month": "this month"}
 LOOKUP_REQUEST = re.compile(

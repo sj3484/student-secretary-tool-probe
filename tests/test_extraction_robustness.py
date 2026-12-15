@@ -1,5 +1,5 @@
-"""Extraction gaps found in team testing on 2026-12-07: cancellation notices saved as tasks, tasks lost
-for good after one model failure, and dates the rule parser could not read."""
+"""Extraction: cancelled deadlines are not saved, an email the model failed on is read again, and
+more date formats are understood."""
 import os
 import tempfile
 import unittest

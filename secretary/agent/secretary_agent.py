@@ -226,7 +226,7 @@ ERRORS = {
 REPLY_TIME = r"(?:,?\s+(?:at|by|before)?\s*(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|noon|midnight|end of (?:the )?day))?"
 DATE_REPLY = (rf"(?:(?:it'?s|on|due|by)\s+)?(?:{ISO_DATE}|{MONTH_DATE}|{DAY_MONTH_DATE}|{SLASH_DATE}|{SHORT_DASH_DATE}|{WEEKDAY_DATE}|"
               rf"{RELATIVE_DAY}|{ORDINAL_DAY}|\d{{1,2}}\.\d{{1,2}}){REPLY_TIME}[.!]?")
-# "approve", "Approve it", "Looks good, confirm it": a decision with nothing else in the message (PR #29).
+# "approve", "Approve it", "Looks good, confirm it": a decision with nothing else in the message.
 BARE_DECISION = (r"(?:(?:yes|yeah|ok(?:ay)?|sure|great|looks\s+good|lgtm|sounds\s+good)[,.!\s]+)?(?:please\s+)?"
                  # Not "cancel": "Cancel that" takes back the last request (see guardrails.retracted).
                  r"(?:go\s+ahead\s+and\s+)?(?:confirm|approve|accept|reject)(?:\s+(?:it|this|that|that\s+one))?"
@@ -309,7 +309,7 @@ def answer_turn(
     # "Cancel my plan" asks to delete a confirmed plan, which chat cannot do: say how to change it instead.
     if PLAN_REMOVAL.match(" ".join(message.split())):
         return Turn(unsupported_change(message))
-    # A quoted task title ("Add 'approve plan review' due Dec 10") is not a decision (PR #29).
+    # A quoted task title ("Add 'approve plan review' due Dec 10") is not a decision.
     unquoted = re.sub(r"(['\"“‘]).*?(['\"”’])", " ", message)
     if (re.search(r"\b(?:confirm|approve|accept|cancel|reject)\b[^.!?]{0,36}\b(?:plan|draft|schedule)\b", unquoted, re.I)
             or re.fullmatch(BARE_DECISION, message, re.I)):

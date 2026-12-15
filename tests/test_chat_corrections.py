@@ -1,5 +1,5 @@
-"""Corner cases found by probing the 2026-12-07 fixes (P0 and P1). The tests fix today at Friday
-2026-12-04, 08:00."""
+"""Corrections and take-backs in chat, wording for cancelled tasks, busy days, and refused negative
+times. Today is fixed at Friday 2026-12-04, 08:00."""
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory

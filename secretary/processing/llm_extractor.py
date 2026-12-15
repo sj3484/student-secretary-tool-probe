@@ -166,7 +166,7 @@ def other_zone(text: str) -> bool:
     return bool(re.search(r"\b(?:" + "|".join(OTHER_ZONES) + r")\b", normalize(text)))
 
 
-# Words that make a sentence with two dates a choice, not a change ("Dec 11 or Dec 12, we will confirm"). PR #29.
+# Words that make a sentence with two dates a choice, not a change ("Dec 11 or Dec 12, we will confirm").
 TENTATIVE = r"\b(?:or|either|tbd|tba|tentative(?:ly)?|to be (?:confirmed|announced|decided)|will confirm|not sure|maybe)\b"
 
 
