@@ -68,8 +68,6 @@ tests/          Offline unittest suite
 .streamlit/     Streamlit theme
 ```
 
-Each folder has its own README.
-
 ## Run the app
 
 Use Python 3.11 or newer. Run the following from the extracted project folder.
@@ -192,8 +190,8 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
 
 - **Extraction benchmark**: 50 labeled synthetic messages (10 irrelevant)
   against the proposal's targets (recall ≥ 0.90, precision ≥ 0.85, date and
-  link accuracy ≥ 0.90), for the rule extractor. See `evaluation/README.md` for
-  why these are coverage numbers, not a held-out score. `--llm` grades the
+  link accuracy ≥ 0.90), for the rule extractor. The messages were written
+  alongside the rules, so these are coverage numbers, not a held-out score. `--llm` grades the
   same 50 messages with Gemini extraction (checked by `verify`) and scores the
   school-mail screen on 24 school and personal emails; results go to
   `evaluation/llm_results.json`.
@@ -205,11 +203,11 @@ python evaluate.py --llm              # Gemini extraction + school-mail screen (
   saved data, and that the student got an answer. In the recorded live run (2026-12-06) 51 of
   52 trials passed and every trial without a provider error passed; the one
   failure was a sync the free tier stopped mid-turn, which the app finished. Results are in `evaluation/agent_results.json`
-  and section 6 of the design document. This run predates the final chat deletion and estimate-editing changes.
+  and the design document. This run predates the final chat deletion and estimate-editing changes.
 - **Offline tests**: scripted models and a fake Gmail session; every scenario
   in proposal section 6 is in `tests/test_proposal_criteria.py`.
 - **Transcripts**: three runs with the real model (successful, ambiguous,
-  safety) in `evaluation/transcripts.json` and section 7 of the design document.
+  safety) in `evaluation/transcripts.json` and the design document.
 
 ## Course architecture
 
@@ -404,3 +402,12 @@ If several tasks match, reply with the listed number, course, or full task name;
 
 This edits the existing estimate field only: actual time, deadlines and confirmed sessions are preserved.
 A subsequent study plan uses the new duration and still requires approval. Estimates must total 5–1,440 minutes.
+
+## Credits
+
+- `secretary/ui/assets/gmail.svg` and `google-g.svg`: the Gmail and Google logos
+  (trademarks of Google LLC), from Wikimedia Commons, used only to label the
+  Gmail connection and the Google sign-in button.
+- `secretary/ui/assets/ion-*.svg`: [Ionicons](https://ionic.io/ionicons) 7.4.0,
+  MIT license (see `secretary/ui/assets/IONICONS-LICENSE.txt`). The app icon is
+  drawn with the Ionicons calendar glyph.

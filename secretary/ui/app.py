@@ -63,7 +63,7 @@ from secretary.storage.task_store import (
 )
 
 ASSETS = Path(__file__).parent / "assets"
-# Logos and icons the stylesheet uses, by CSS variable name (--ic-<name>). See assets/README.md.
+# Logos and icons the stylesheet uses, by CSS variable name (--ic-<name>). Sources: the Credits section of README.md.
 ICONS = {
     "app": "app-icon.svg", "gmail": "gmail.svg", "google": "google-g.svg", "calendar": "ion-calendar.svg",
     "alert": "ion-alert-bold.svg", "help": "ion-help-bold.svg", "check": "ion-checkmark-bold.svg", "alarm": "ion-alarm.svg",
