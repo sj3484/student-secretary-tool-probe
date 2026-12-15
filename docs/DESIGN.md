@@ -900,7 +900,7 @@ because `strftime` follows the Windows locale.
 ### 6.4 Offline tests
 
 The offline unittest suite (`python -m unittest discover`) runs with scripted models
-(Pydantic AI `FunctionModel`) and a fake Gmail session, with no network. The December 14 submission ZIP was extracted into a separate directory and all 487 tests passed in 11.5 seconds (Python 3.13).
+(Pydantic AI `FunctionModel`) and a fake Gmail session, with no network. The December 14 submission ZIP was extracted into a separate directory and all 487 tests passed in 11.9 seconds (Python 3.14).
 `tests/test_proposal_criteria.py` covers each proposal section 6 scenario:
 duplicate announcements, vague dates filled by a later notice, "moved to"
 updates, time-zone conversion, missing and suspicious payment links, payments
