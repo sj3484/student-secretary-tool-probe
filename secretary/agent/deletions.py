@@ -47,6 +47,9 @@ def deletion_request(message: str) -> re.Match | None:
             return None
         if re.fullmatch(r"(?:it|that|this|what I said)", target, re.I):
             return None
+        from secretary.agent.plan_changes import CLEAR_DAY
+        if CLEAR_DAY.match(" ".join(message.split())):
+            return None  # "Cancel tomorrow" clears that day's study through a draft, like "cancel tomorrow's study".
     return match
 
 

@@ -40,8 +40,30 @@ MOVE = re.compile(
     re.I,
 )
 CHANGE = re.compile(
-    r"\b(?:only have|only got|instead|change|replace|override|update|start|make it|shorten|extend|now)\b", re.I
+    r"\b(?:only have|only got|instead|change|replace|override|update|start|make it|shorten|extend|lengthen|cut|reduce|trim|now|more|extra)\b",
+    re.I,
 )
+# "Cancel tomorrow", "skip Monday, ...": a bare day after the verb, not "cancel tomorrow's quiz".
+CLEAR_DAY = re.compile(r"\b(?:cancel|clear|skip|scrap|call off|drop)\s+(?:my\s+|the\s+)?(?:" + DAY_WORDS
+                       + r")(?=\s*(?:$|[.,;!?]|and\b|then\b|so\b|but\b))", re.I)
+# "Extend tomorrow's study by an hour", "1 more hour on Monday", "cut Monday by 30 minutes": a change relative
+# to the confirmed session, never a new total.
+LONGER = re.compile(r"\b(?:extend|lengthen)\b[^.!?]*\bby\b|\b(?:\d+|an?|one|two|three|half an?)\s+(?:more|extra)\s+"
+                    r"(?:hours?|minutes?|mins?|hrs?)\b|\b(?:hours?|minutes?|mins?)\s+(?:more|longer)\b", re.I)
+SHORTER = re.compile(r"\b(?:shorten|cut|reduce|trim)\b[^.!?]*\bby\b|\b(?:hours?|minutes?|mins?)\s+(?:less|shorter)\b",
+                     re.I)
+MORE_TIME = re.compile(r"\b(?:more|extra)\s+(?=hours?|minutes?|mins?|hrs?)", re.I)
+# Plan edits the rules cannot make in chat ("move the 12pm block to 4pm", "swap Saturday and Monday").
+PLAN_EDIT = re.compile(
+    r"\b(?:move|shift|push|reschedule|switch|swap|extend|shorten|change|edit|rearrange)\b[^.!?]{0,60}?\b" + STUDY_WORDS
+    + r"\b|\b" + STUDY_WORDS + r"\b[^.!?]{0,40}?\b(?:move|shift|push|reschedule|swap|earlier|later)\b", re.I)
+KEEP_PLAN = re.compile(r"\bkeep (?:the|my|this|that) (?:plan|schedule|sessions?|study)\b|\bi['’]?m (?:actually )?free\b"
+                       r"|\bnever ?mind\b[^.!?]*\b(?:plan|schedule|study)\b", re.I)
+PAST_MOVE = re.compile(r"\b(?:move|shift|push|reschedule|switch)\b[^.!?]{0,60}?\bto\s+(?:yesterday|last\s+\w+)\b", re.I)
+EDIT_HELP = ("I can change a whole day of your confirmed plan in chat: for example “Move Saturday's study to Sunday”, "
+             "“Start Monday's sessions at 5pm instead”, “Extend tomorrow's study by an hour”, or “Cancel tomorrow's "
+             "study”; you approve each change. To move or remove one block, use Plan → Edit schedule. "
+             "Nothing has changed.")
 CLAUSES = r"[.;!?\n]|,\s*(?:so|and|but|then)?\b|\b(?:and|so|but|then)\b"
 SENTENCE_END = re.compile(r"[.!?;\n](?=\s|$)")
 
@@ -173,6 +195,9 @@ def change_request(message: str) -> dict | None:
     # "between 11 and 1" is one span: keep its "and" from splitting the clause.
     text = re.sub(r"\bbetween\s+(\S+(?:\s*(?:am|pm))?)\s+and\s+", r"from \1 to ", " ".join(message.split()), flags=re.I)
     clear, budgets, busy, move_to, new_time, rest = [], {}, {}, None, (None, None), text
+    relative, problem = {}, None
+    if PAST_MOVE.search(text):
+        problem = "That day has already passed; choose today or a later day."
     if move := MOVE.search(text):
         target = named_days(move["to"])
         source = named_days(text[:move.start("to")])
@@ -181,6 +206,10 @@ def change_request(message: str) -> dict | None:
             # The move and its new time are read here; the source days are only ever cleared.
             new_time, end = move_time(text, move, move_to)
             rest = f"{text[:move.start()]} . {text[end:]}"
+            again = re.compile(r"\b(?:" + DAY_WORDS + r")['’]s\b[^.!?]{0,40}?\bto\s+(?:" + DAY_WORDS + r")\b", re.I)
+            if MOVE.search(text, move.end()) or again.search(text, move.end()):
+                problem = problem or ("I can move one day per message. Send the first move, approve or reject "
+                                      "its draft, then send the next.")
     bad_span, busy_days = None, []
     for clause in re.split(CLAUSES, rest, flags=re.I):
         if not clause or not clause.strip():
@@ -200,23 +229,26 @@ def change_request(message: str) -> dict | None:
             busy_days = days
             continue
         busy_days = []
-        budget = parse_availability(clause)
+        budget = parse_availability(MORE_TIME.sub("", clause))
         start, _, _ = read_clock(clause.casefold())
         if budget is not None or (start is not None and CHANGE.search(clause)):
             minutes = budget["available_minutes"] if budget else None
             begin = (budget or {}).get("start_time") or clock_text(start)
+            sign = 1 if LONGER.search(clause) else -1 if SHORTER.search(clause) else 0
             for day in days:
                 budgets[day] = (minutes, begin)
-        elif CLEAR.search(clause) and not move_to:
+                if sign and minutes:
+                    relative[day] = sign
+        elif (CLEAR.search(clause) or CLEAR_DAY.search(clause)) and not move_to:
             clear += [day for day in days if day not in clear]
-    if not clear and not budgets and not busy and not bad_span:
+    if not clear and not budgets and not busy and not bad_span and not problem:
         return None
     if budgets and not clear and not CHANGE.search(text):
         return None  # "Plan Saturday 3 hours" is an ordinary plan request.
     bad = BAD_CLOCK.search(text)
     return {"clear": clear, "budgets": budgets, "busy": busy, "move_to": move_to, "move_time": new_time,
             "explicit": bool(EXPLICIT_CLEAR.search(text)), "bad_time": bad[0] if bad else None,
-            "bad_span": bad_span}
+            "bad_span": bad_span, "relative": relative, "refused": problem, "problem": time_problem(text)}
 
 
 def apply_change(database, request: dict) -> dict | None:
@@ -227,6 +259,10 @@ def apply_change(database, request: dict) -> dict | None:
         return invalid(f"{request['bad_time']} is not a time of day; give a start like 15:00 or 3pm.")
     if request.get("bad_span"):
         return invalid(request["bad_span"])
+    if request.get("refused"):
+        return {"status": "change_refused", "reason": request["refused"]}
+    if request.get("problem"):
+        return invalid(request["problem"])
     if request.get("busy") and not request["clear"] and not request["budgets"] and request["move_to"] is None:
         return busy_reply(database, request["busy"])
     clear = [day for day in request["clear"] if day.isoformat() in sessions]
@@ -244,6 +280,17 @@ def apply_change(database, request: dict) -> dict | None:
         minutes = asked_minutes or sum(sessions[day.isoformat()][0] for day in clear) + (kept[0] if kept else 0)
         start = asked_start or (kept[1] if kept else sessions[clear[0].isoformat()][1])
         budgets.setdefault(target, (minutes, start))
+    for day, sign in (request.get("relative") or {}).items():
+        saved = sessions.get(day.isoformat())
+        name = f"{day:%a %b} {day.day}"
+        if saved is None:
+            return {"status": "change_refused", "reason": f"You have no confirmed study on {name} to make longer or "
+                                                          f"shorter; to add some, ask “Plan {day:%A} 1 hour”."}
+        minutes = saved[0] + sign * budgets[day][0]
+        if minutes <= 0:
+            return {"status": "change_refused", "reason": f"That leaves no study time on {name}; to cancel the day, "
+                                                          f"ask “Cancel {day:%A}'s study”."}
+        budgets[day] = (minutes, budgets[day][1])
     for day, (minutes, start) in list(budgets.items()):
         saved = sessions.get(day.isoformat())
         if minutes is None and saved is None:
@@ -272,3 +319,40 @@ def busy_reply(database, busy: dict[date, list[tuple[str, str]]]) -> dict | None
     return {"status": "manual_change", "days": [day.isoformat() for day in days],
             "busy": {day.isoformat(): [f"{low}–{high}" for low, high in busy[day]] for day in days},
             "blocks": sorted(hits, key=lambda b: (b["day"], b["start"]))}
+
+
+# "What's my study schedule tomorrow?", "When are my study sessions this week?", "Show my plan".
+SCHEDULE_QUESTION = re.compile(
+    r"^(?:what(?:['’]s| is| are)?|when|which|show|list|do i have)\b(?![^.!?]*\b(?:should|make|create|build|draft)\b)[^.!]{0,40}?\b(?:schedule|plan|"
+    r"study (?:sessions?|blocks?|time)|sessions?|blocks?)\b(?![^.!?]*\b(?:due|deadline)\b)"
+    r"(?<!\bnew plan)(?![^.!?]*\b(?:should|make|create|build|draft|new)\b)", re.I)
+
+
+def schedule_reply(text: str, database) -> str:
+    """The confirmed study blocks, for the days the question names (or all upcoming), read from saved plans."""
+    from secretary.agent.planner import day_label
+    today = current_date().isoformat()
+    blocks = sorted(({**b, "day": b.get("day", plan["day"])} for plan in confirmed_plans(database)
+                     for b in plan.get("blocks", [])), key=lambda b: (b["day"], b["start"]))
+    days = {day.isoformat() for day in named_days(text)}
+    shown = [b for b in blocks if (b["day"] in days if days else b["day"] >= today)]
+    where = ", ".join(day_label(day) for day in sorted(days)) if days else "the coming days"
+    if not shown:
+        return f"You have no confirmed study blocks on {where}. Ask me to plan study time if you want some."
+    lines = "\n".join(f"- {day_label(b['day'])} {b['start']}–{b['end']} · {b['title']}" for b in shown)
+    return f"Your confirmed study blocks ({where}):\n{lines}\nTo change one, use Plan → Edit schedule."
+
+
+def plan_change_help(message: str, database) -> str | None:
+    """A rule reply to a plan edit chat cannot make, to "keep the plan", or to a question about the confirmed
+    schedule, when a plan is confirmed; else None."""
+    if not scheduled(database):
+        return None
+    text = " ".join(message.split())
+    if SCHEDULE_QUESTION.search(text):
+        return schedule_reply(text, database)
+    if KEEP_PLAN.search(text):
+        return "OK, your confirmed plan stays as it is; nothing changed."
+    if PLAN_EDIT.search(text):
+        return EDIT_HELP
+    return None

@@ -763,6 +763,8 @@ def describe_plan(result: dict) -> str:
         return (f"{count} confirmed study block{'s' if count != 1 else ''} overlap{'s' if count == 1 else ''} your busy "
                 f"time ({busy}): {hits}. Confirmed plans are changed by hand, so I have not changed anything. "
                 "Move or remove these blocks in Plan → Edit schedule.")
+    if status == "change_refused":
+        return f"{result['reason']} Nothing has changed."
     if status == "nothing_scheduled":
         return (f"You have no confirmed study sessions on {days_label(result['days'])}, so there is nothing to cancel. "
                 "Your Current schedule is in the Plan tab.")
